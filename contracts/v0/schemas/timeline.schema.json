@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pfc.local/contracts/v0/timeline.schema.json",
+  "title": "PFC Timeline",
+  "type": "object",
+  "required": ["date", "schema_version", "generated_at", "refresh_interval_minutes", "next_refresh_at", "stale", "summary", "items", "gaps"],
+  "properties": {
+    "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "schema_version": { "const": 1 },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "refresh_interval_minutes": { "const": 15 },
+    "next_refresh_at": { "type": "string", "format": "date-time" },
+    "stale": { "type": "boolean" },
+    "summary": { "type": "object" },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "start", "end", "title", "summary", "ref", "confidence"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": {
+            "enum": ["stay", "trip", "voice", "task", "calendar", "notification", "workout", "sleep", "reading", "browser_highlight", "window_focus", "ai_doc"]
+          },
+          "start": { "type": "string", "format": "date-time" },
+          "end": { "type": "string", "format": "date-time" },
+          "title": { "type": "string" },
+          "summary": { "type": "string" },
+          "ref": { "type": "string" },
+          "confidence": { "enum": ["high", "medium", "low"] },
+          "important": { "type": "boolean" }
+        }
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["start", "end", "source", "reason"],
+        "properties": {
+          "start": { "type": "string", "format": "date-time" },
+          "end": { "type": "string", "format": "date-time" },
+          "source": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    }
+  }
+}

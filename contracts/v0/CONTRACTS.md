@@ -1,0 +1,145 @@
+# PFC Contracts v0（2026-12-18 冻结）
+
+本目录是四产物（Obsidian 插件、Android App、Windows 程序、Skill）与内部 `PFC Hub` 的共同契约。任何端修改字段前必须先更新本目录并提升版本；v0 兼容规则：**只增可选字段，不改字段语义，不删字段**。
+
+## 1. 四产物边界
+
+| 产物 | 负责 | 不负责 |
+| --- | --- | --- |
+| `pfc-obsidian` | Vault Markdown 唯一写入者：任务/项目/标签、`PFC/trace/YYYYMMDD.md` 日页归档、提醒计划生成、AI 提案的应用与撤销 | 不直接采集系统行为；不接收原始音频；不手改 Hub 数据库 |
+| `pfc-desktop` | Windows 活跃窗口/AFK、浏览器历史只读、AI 导出目录摘要；本机队列批量上报 | 不写 Vault、不截屏、不记键鼠内容、不读聊天数据库 |
+| `pfc-android` | 手机使用统计/位置/通知白名单/提醒响铃/行程时间轴；可选本机 VAD 录音与转写（默认关，音频不上传） | 不做任务编辑、不保存 Hub Token 到 Vault、不上传原始音频 |
+| `pfc-setup`（Skill + `pfcctl`） | 预检、部署/升级/配对/验证/备份/恢复/修复/卸载的可重复编排 | 不常驻采集、不代替用户授权、无确认不执行破坏性动作 |
+| `PFC Hub`（内部） | 单用户 API、设备配对/令牌、事件 ingest 去重与脱敏、15 分钟聚合、快照/时间轴/提醒/计划摘要/规则草稿、保留与备份 | 不写 Vault、不改任务、不生成 Markdown、不接收音频、不做多用户 |
+
+## 2. 写入所有权与冲突规则
+
+| 数据 | 唯一写入者 | 存放 | 一致性规则 |
+| --- | --- | --- | --- |
+| 任务/项目/标签 | Obsidian 插件 | `PFC/Todo.md`、`PFC/items/*.md`、`PFC/projects/*.md`、`PFC/tags/*.md` | 既有 schema v2：`pfc_id` 稳定，Todo 任务行是结构权威，items `## 备注` 是备注权威 |
+| 行程时间轴日页 | Obsidian 插件 | `PFC/trace/YYYYMMDD.md` | 受管区块 `<!-- pfc:managed:start ... -->` 与用户区分离；哈希未变不重写；归档前脱敏（无坐标/通知正文/完整 URL/完整转写） |
+| 原始事件/快照/时间轴/提醒/草稿 | Hub | `hub/data/pfc.sqlite` + `files/` | 事件 `event_id` 幂等；聚合失败保留上次成功并标 `stale`；不反写 Vault |
+| 提醒计划 | 插件生成并 `PUT /api/v1/reminders` | Hub | 全量替换指定设备/窗口未来 14 天计划；Android 只读；稍后提醒仅本地 |
+| Trace 归档输入 | 插件读 Hub `GET /timeline/{date}` | Vault | Hub 不可达时保留上次缓存并标 `stale`；历史日期优先读 Vault 归档 |
+
+**外部编辑冲突**：客户端永不静默覆盖其他写入者。Markdown 冲突由插件沿用 `TaskConflictError` 重载/提示策略；Hub 端以 `event_id` 去重、`updated_at` + 版本号做乐观检查；同一天时间轴重算以数据库事件为准，可重建。
+
+## 3. Markdown 契约
+
+### 3.1 `PFC/trace/YYYYMMDD.md`
+
+- 文件名：本地日期 + 8 位数字（例：`PFC/trace/20261218.md`）
+- frontmatter：`type: trace`、`pfc_schema: 2`、`date: YYYY-MM-DD`、`generated_at`、`source: pfc-hub|local`
+- `## 当天总结`：项目符号列睡眠、位置、设备使用、录音、待办完成情况；缺失项写明「无数据」而不是伪造。
+- `## 时间轴`：按时间顺序的列表，每条以 `- **HH:MM–HH:MM** [类型] 标题 — 摘要` 开头，引用 `ref` 放行内注释 `%% pfc:ref=... %%`。
+- `## 数据缺口`：以 `- HH:MM–HH:MM 来源：原因` 记录 `gaps`。
+- `## 待办完成情况`：由插件从本地任务快照生成 `- [x]` / `- [ ]` 清单。
+- `## 用户备注`：用户可自由编辑；重写受管区块永不触碰该区。
+- 受管区块包裹为 `<!-- pfc:managed:start sha256=<hash> -->` … `<!-- pfc:managed:end -->`；hash 基于区块正文计算，未变化不重写。归档内容**脱敏**：地点只用标签、不含精确坐标；通知只留类别/条数/摘要；语音只留 120 字内摘要或截断转写；URL 去查询串。
+
+### 3.2 任务行
+
+保持 v0.1.0 schema v2 不变：标准 Markdown 复选框 + 行尾 `%% pfc: {...} %%`，备注在 `PFC/items/<id>.md` 的 `## 备注`。
+
+## 4. Event 信封（`POST /api/v1/ingest/batch`）
+
+```json
+{
+  "device_id": "dev_xxx",
+  "sent_at": "2026-12-18T07:30:00+08:00",
+  "events": [
+    {
+      "event_id": "uuid-or-stable-hash",
+      "type": "usage | location | notification | voice.segment | health | reading | browser | window | ai_doc | task | calendar",
+      "ts": "2026-12-18T07:00:00+08:00",
+      "end_ts": "2026-12-18T07:30:00+08:00",
+      "source": "android | desktop | plugin",
+      "payload": {}
+    }
+  ]
+}
+```
+
+- 单批 ≤ 500 条 / 1 MB；`event_id` 全局幂等（重复返回 `duplicates` 计数）。
+- 脱敏在 Hub 入库前二次执行：验证码/长数字/URL 查询串移除；通知正文截断 200 字并只接受白名单应用（微信/飞书/短信）；`voice.segment` 只接收元数据 + ≤ 1000 字截断转写，拒绝音频字段。
+- 拒绝未知类型（`400 unsupported_event_type`），拒绝越界时间戳（未来 >10 分钟或早于 365 天前）。
+
+## 5. 时间轴与快照（核心响应）
+
+`GET /api/v1/timeline/{date}`：
+
+```json
+{
+  "date": "2026-12-18",
+  "schema_version": 1,
+  "generated_at": "2026-12-18T15:30:00+08:00",
+  "refresh_interval_minutes": 15,
+  "next_refresh_at": "2026-12-18T15:45:00+08:00",
+  "stale": false,
+  "summary": {
+    "sleep_minutes": 420,
+    "first_place": "家",
+    "last_place": "公司",
+    "stay_minutes": 300,
+    "trip_minutes": 35,
+    "trip_modes": ["地铁"],
+    "places_visited": ["家", "公司"],
+    "voice_count": 1,
+    "voice_minutes": 4,
+    "tasks_done": 2,
+    "tasks_total": 5,
+    "workout_minutes": 20,
+    "reading_minutes": 25,
+    "pc_minutes": 95,
+    "phone_minutes": 60,
+    "notifications": 3,
+    "sources": {"health": "ok", "location": "ok", "usage": "ok", "voice": "partial"}
+  },
+  "items": [
+    {
+      "id": "stay-0700-0830",
+      "kind": "stay | trip | voice | task | calendar | notification | workout | sleep | reading | browser_highlight | window_focus | ai_doc",
+      "start": "2026-12-18T07:00:00+08:00",
+      "end": "2026-12-18T08:30:00+08:00",
+      "title": "在家",
+      "summary": "停留 1 小时 30 分",
+      "ref": "events:...",
+      "confidence": "high | medium | low",
+      "important": true
+    }
+  ],
+  "gaps": [
+    {"start": "2026-12-18T12:00:00+08:00", "end": "2026-12-18T13:00:00+08:00", "source": "location", "reason": "位置事件缺失"}
+  ]
+}
+```
+
+- `refresh_interval_minutes` 固定 15；`next_refresh_at` 为下一个 15 分钟边界（:00/:15/:30/:45）+ 聚合延迟，客户端据此安排单次定时器。
+- `stale=true` 仅在最新聚合失败且返回上次成功结果时出现；无任何数据返回 `items=[]`、`gaps` 覆盖当天并说明缺口，不伪造条目。
+- 聚合输入去重、按 `start` 升序；`important` 默认由置信度、时长或用户标记决定。
+
+`GET /api/v1/snapshots/{date}` 返回与时间轴同源的日快照字段（sleep/usage/location/voice/tasks/reading/notifications）。
+
+## 6. 提醒与计划摘要
+
+- `PUT /api/v1/reminders` 请求：`{"window_start":"...","window_end":"...","items":[{"id":"taskid:start","task_id":"...","kind":"start|due|alarm","at":"ISO8601","title":"..."}]}`，全量覆盖；`GET /api/v1/reminders` 返回最新计划。
+- `PUT /api/v1/plan-context` 请求：白名单摘要 JSON（不含坐标、通知正文、语音转写）；关闭开关即 `DELETE`。
+- `POST /api/v1/agent/brief`（或 `GET /api/v1/brief/{date}`）返回规则/模型建议草稿，必须带 `evidence` 数组（时间轴 item id 或 task id），永不自动写回。
+
+## 7. 安全与错误码
+
+- 首次 `POST /api/v1/bootstrap` 使用一次 `setup_secret`（env `PFC_SETUP_SECRET`）创建 owner 并返回 admin token，随后返回 `409 already_bootstrapped`。setup 接口关闭。
+- 配对码 6 位数字、10 分钟过期、5 次失败锁定；`POST /api/v1/pair/redeem` 换取设备 token（256-bit，仅存 SHA-256 哈希）；`DELETE /api/v1/devices/{id}` 立即生效。
+- 除 `/health`、`/bootstrap`、`/pair/redeem`、静态前端与 `/openapi.json` 外，所有 `/api/v1/*` 需要 `Authorization: Bearer <token>`；支持设备令牌与 admin 令牌。
+- 错误响应统一：`{"error":{"code":"...","message":"...","details":{}}}`。错误码：`unauthorized`(401)、`forbidden`(403)、`not_found`(404)、`already_bootstrapped`(409)、`pair_locked`(423)、`rate_limited`(429)、`invalid_request`(400)、`unsupported_event_type`(400)、`payload_too_large`(413)、`internal_error`(500)。
+- CORS 默认同源；`/api/v1` 只经 HTTPS/Tunnel 暴露到公网；本地 demo 仅绑定 `127.0.0.1`。日志不打印 token、Key、通知正文、URL、转写与音频。
+
+## 8. 版本兼容矩阵
+
+| 组件 | v0 契约版本 | 最低版本 |
+| --- | --- | --- |
+| PFC Hub API | `/api/v1`（schema_version 1） | 0.2.0-demo |
+| pfc-obsidian | schema v2 + trace v1 | 0.2.0 起 |
+| pfc-setup | contracts `v0` | 0.1.0 |
+| pfc-desktop | event envelope v1 | 0.1.0-demo |
+| pfc-android | event envelope v1 + timeline v1 | 0.1.0-demo（PWA 演示版） |

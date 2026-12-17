@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pfc.local/contracts/v0/event.schema.json",
+  "title": "PFC Event Envelope",
+  "type": "object",
+  "required": ["event_id", "type", "ts", "source", "payload"],
+  "properties": {
+    "event_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "type": {
+      "enum": ["usage", "location", "notification", "voice.segment", "health", "reading", "browser", "window", "ai_doc", "task", "calendar"]
+    },
+    "ts": { "type": "string", "format": "date-time" },
+    "end_ts": { "type": "string", "format": "date-time" },
+    "source": { "enum": ["android", "desktop", "plugin"] },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "app": { "type": "string" },
+        "minutes": { "type": "number", "minimum": 0 },
+        "place": { "type": "string" },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "mode": { "type": "string" },
+        "title": { "type": "string", "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 1000 },
+        "app_group": { "enum": ["微信", "飞书", "短信"] },
+        "duration_sec": { "type": "number", "minimum": 0 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "transcript": { "type": "string", "maxLength": 1000 },
+        "audio_path": { "type": "string" },
+        "hours": { "type": "number" },
+        "steps": { "type": "number" },
+        "minutes_read": { "type": "number" },
+        "minutes_workout": { "type": "number" },
+        "url": { "type": "string", "maxLength": 300 },
+        "domain": { "type": "string" },
+        "task_id": { "type": "string" },
+        "task_title": { "type": "string" },
+        "task_done": { "type": "boolean" },
+        "status": { "type": "string" },
+        "provider": { "type": "string" },
+        "source_type": { "type": "string" }
+      }
+    }
+  }
+}

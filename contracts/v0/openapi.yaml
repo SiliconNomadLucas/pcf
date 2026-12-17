@@ -1,0 +1,175 @@
+openapi: 3.1.0
+info:
+  title: PFC Hub API
+  version: 0.2.0-demo
+  description: 单用户本地/ECS PFC Hub，Markdown-first 架构中的聚合只读与事件接入服务。
+servers:
+  - url: http://127.0.0.1:8765
+paths:
+  /api/v1/health:
+    get:
+      summary: 健康检查（无需鉴权，只返回版本与状态）
+      responses:
+        '200': { description: ok }
+  /api/v1/bootstrap:
+    post:
+      summary: 使用一次性 setup_secret 初始化 owner 并返回 admin_token（仅首次）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [setup_secret]
+              properties:
+                setup_secret: { type: string }
+      responses:
+        '200': { description: bootstrapped }
+        '409': { description: already_bootstrapped }
+  /api/v1/pair/codes:
+    post:
+      summary: 生成 6 位配对码（admin，10 分钟有效）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: code }
+  /api/v1/pair/redeem:
+    post:
+      summary: 配对码兑换设备令牌（5 次失败锁定）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, device_name]
+              properties:
+                code: { type: string }
+                device_name: { type: string }
+      responses:
+        '200': { description: device token }
+        '423': { description: pair_locked }
+  /api/v1/devices:
+    get:
+      summary: 设备列表（admin）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: devices }
+  /api/v1/devices/{deviceId}:
+    delete:
+      summary: 撤销设备（admin）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: deviceId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: revoked }
+  /api/v1/ingest/batch:
+    post:
+      summary: 批量事件入库（幂等 + 二次脱敏）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                device_id: { type: string }
+                sent_at: { type: string, format: date-time }
+                events:
+                  type: array
+                  maxItems: 500
+                  items: { $ref: './schemas/event.schema.json' }
+      responses:
+        '200': { description: accepted/duplicates }
+        '400': { description: unsupported_event_type or invalid_request }
+  /api/v1/timeline/{date}:
+    get:
+      summary: 获取某日时间轴（按需触发聚合）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: date
+          required: true
+          schema: { type: string, pattern: '^\d{4}-\d{2}-\d{2}$' }
+      responses:
+        '200': { description: timeline }
+  /api/v1/snapshots/{date}:
+    get:
+      summary: 获取某日快照
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: date
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: snapshot }
+  /api/v1/days:
+    get:
+      summary: 历史日期索引（90 天内）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, default: 30, maximum: 90 }
+      responses:
+        '200': { description: days }
+  /api/v1/aggregate/{date}:
+    post:
+      summary: 手动触发聚合（admin）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: date
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: aggregated }
+  /api/v1/reminders:
+    get:
+      summary: 读取最新提醒计划
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: reminders }
+    put:
+      summary: 全量替换提醒计划（插件）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: saved }
+  /api/v1/plan-context:
+    put:
+      summary: 保存白名单计划摘要（不含坐标/通知正文/语音转写）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: saved }
+    delete:
+      summary: 清除计划摘要
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: cleared }
+  /api/v1/agent/brief/{date}:
+    post:
+      summary: 生成规则/模型建议草稿（带 evidence，不自动写回）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: date
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: brief }
+  /api/v1/backup:
+    post:
+      summary: 创建 SQLite 与文件备份（admin）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: backup path }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
