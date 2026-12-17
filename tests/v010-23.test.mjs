@@ -162,7 +162,7 @@ test('顶栏与导航：右上角只有一个添加任务按钮，侧栏没有�
     const primaryLabels = Array.from(root.querySelectorAll('.pfc-nav > .pfc-nav-item .pfc-nav-item__label')).map(
       (el) => el.textContent,
     );
-    assert.deepEqual(primaryLabels, ['今天', '收件箱', '规划表', '日程']);
+    assert.deepEqual(primaryLabels, ['今天', '收件箱', '规划表', '日程', '行程时间轴']);
   } finally {
     await cleanup();
   }

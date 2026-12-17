@@ -185,7 +185,7 @@ test('设置页：字段齐全、备份提示、修改即保存并立即生效�
     // 界面不显示“即将推出”占位入口，也不注册占位命令
     assert.equal(root.querySelectorAll('.pfc-placeholder-btn').length, 0);
     assert.equal(root.querySelector('.pfc-placeholders'), null);
-    assert.deepEqual(plugin._commands.map((c) => c.id), ['open-todo-view']);
+    assert.deepEqual(plugin._commands.map((c) => c.id), ['open-todo-view', 'open-timeline-view']);
 
     // “保存设置”按钮：收集全部字段一次保存
     field(settingsRoot, 'defaultProject').value = '生活';

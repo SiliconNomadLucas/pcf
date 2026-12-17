@@ -49,12 +49,13 @@ test('SP 布局：左侧栏导航/分区 + 头部标题与绿色添加按钮 + �
     assert.ok(main.querySelector(':scope > .pfc-toolbar.pfc-toolbar'));
     assert.ok(main.querySelector(':scope > .pfc-list'));
 
-    // 顶部主范围：今天 / 收件箱 / 规划表 / 日程（不再有“习惯”占位入口）
+    // 顶部主范围：今天 / 收件箱 / 规划表 / 日程 + 行程时间轴入口（不再有“习惯”占位入口）
     const primary = Array.from(sidebar.querySelectorAll('.pfc-nav > .pfc-nav-item'));
     assert.deepEqual(
       primary.map((b) => b.querySelector('.pfc-nav-item__label')?.textContent),
-      ['今天', '收件箱', '规划表', '日程'],
+      ['今天', '收件箱', '规划表', '日程', '行程时间轴'],
     );
+    assert.equal(primary[4].dataset.action, 'open-timeline');
     assert.equal(primary[0].getAttribute('aria-selected'), 'true');
     assert.equal(primary[0].classList.contains('is-active'), true);
     assert.equal(primary[1].querySelector('.pfc-nav-item__count').textContent, '1', '收件箱徽标显示无项目未完成任务数');

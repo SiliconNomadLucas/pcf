@@ -168,6 +168,42 @@ async function installHelpers(page) {
   });
 }
 
+// 本地 PFC Hub demo：配对临时测试设备，供行程时间轴端到端验收使用；Hub 未运行时不阻塞原有用例。
+async function pairLocalHub() {
+  const base = (process.env.PFC_HUB_URL || 'http://127.0.0.1:8765').replace(/\/+$/, '');
+  try {
+    const health = await fetch(`${base}/api/v1/health`, { signal: AbortSignal.timeout(1500) });
+    if (!health.ok) return null;
+    const session = await (await fetch(`${base}/api/v1/demo/session`, { signal: AbortSignal.timeout(1500) })).json();
+    if (!session?.admin_token) return null;
+    const codeRes = await fetch(`${base}/api/v1/pair/codes`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${session.admin_token}`, 'Content-Type': 'application/json' },
+      body: '{}',
+      signal: AbortSignal.timeout(2000),
+    });
+    const code = await codeRes.json();
+    if (!codeRes.ok || !code?.code) return null;
+    const redeemRes = await fetch(`${base}/api/v1/pair/redeem`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: code.code, device_name: 'Obsidian E2E', source: 'obsidian' }),
+      signal: AbortSignal.timeout(2000),
+    });
+    const redeem = await redeemRes.json();
+    if (!redeemRes.ok || !redeem?.device_token) return null;
+    const days = await (await fetch(`${base}/api/v1/days?limit=7`, {
+      headers: { Authorization: `Bearer ${redeem.device_token}` },
+      signal: AbortSignal.timeout(2000),
+    })).json();
+    const latest = (days?.days ?? []).find((d) => (d.items ?? 0) > 0);
+    return { url: base, token: redeem.device_token, latestDate: latest?.date ?? null };
+  } catch {
+    return null;
+  }
+}
+
+const hubCreds = await pairLocalHub();
 const h = await launchObsidian({ projectRoot, port: PORT });
 let resultWritten = false;
 try {
@@ -856,10 +892,10 @@ try {
     const hasShortcutText = el.textContent.includes('快捷键');
     try { app.setting.close(); } catch {}
     await a.sleep(350);
-    return { opened: true, tabs, sections, fieldCount: fields.length, hasFileField: fields.includes('taskFilePath'), hasDayBoundary: fields.includes('dayBoundary'), searchCount, emptyDisplay, clearWorks, hasShortcutText };
+    return { opened: true, tabs, sections, fieldCount: fields.length, hasFileField: fields.includes('taskFilePath'), hasDayBoundary: fields.includes('dayBoundary'), hasHubFields: ['hubUrl', 'hubToken', 'traceFolder', 'hubAutoArchive'].every((k) => fields.includes(k)), searchCount, emptyDisplay, clearWorks, hasShortcutText };
   }));
   if (settingsFlow) {
-    check('H1 真实 Obsidian 设置页插件标签可打开：4 个分类页签、8 个分组、字段齐全且无快捷键残留', settingsFlow.opened && settingsFlow.tabs.join(',') === 'general,tasks,time,data' && settingsFlow.sections === 8 && settingsFlow.fieldCount >= 20 && settingsFlow.hasFileField && settingsFlow.hasDayBoundary && settingsFlow.hasShortcutText === false, JSON.stringify(settingsFlow));
+    check('H1 真实 Obsidian 设置页插件标签可打开：4 个分类页签、9 个分组（含 PFC Hub）、字段齐全且无快捷键残留', settingsFlow.opened && settingsFlow.tabs.join(',') === 'general,tasks,time,data' && settingsFlow.sections === 9 && settingsFlow.fieldCount >= 20 && settingsFlow.hasFileField && settingsFlow.hasDayBoundary && settingsFlow.hasHubFields && settingsFlow.hasShortcutText === false, JSON.stringify(settingsFlow));
     check('H2 设置搜索可过滤「备份」并显示匹配计数，清除按钮恢复', /项匹配/.test(settingsFlow.searchCount || '') && settingsFlow.clearWorks && settingsFlow.emptyDisplay !== '', JSON.stringify({ count: settingsFlow.searchCount, clear: settingsFlow.clearWorks, empty: settingsFlow.emptyDisplay }));
   }
 
@@ -918,6 +954,85 @@ try {
   }
   await shot('current-07-after-reload.png');
 
+  // ============================================================ J. 行程时间轴（PFC Hub / PFC/trace 归档）
+  let timelineFlowOk = false;
+  if (!hubCreds) {
+    check('J 行程时间轴（PFC Hub 本地闭环）', false, '本地 Hub 未运行，跳过时间轴端到端验收');
+  } else {
+    // 在隔离 Vault 里预置用户手写备注，验证自动归档不会覆盖用户备注
+    if (hubCreds.latestDate) {
+      const traceDir = path.join(h.vaultDir, 'PFC', 'trace');
+      fs.mkdirSync(traceDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(traceDir, `${hubCreds.latestDate.replace(/-/g, '')}.md`),
+        `# 旧手动归档\n\n## 用户备注\n\nE2E 用户手写备注\n`,
+        'utf8',
+      );
+    }
+    const timelineFlow = await attempt('J 行程时间轴', async () => h.page(async (url, token, latestDate) => {
+      const a = window.__e2e;
+      const app = window.app;
+      const plugin = app.plugins.plugins['pfc-obsidian'];
+      await plugin.services?.preferences?.updateSettings?.({ hubUrl: url, hubToken: token, hubAutoArchive: true });
+      plugin.refreshForSettingsChange?.();
+      await app.commands.executeCommandById('pfc-obsidian:open-timeline-view');
+      await a.sleep(600);
+      const leaf = app.workspace.getLeavesOfType('pfc-timeline-view')[0];
+      if (leaf) app.workspace.setActiveLeaf(leaf, { focus: true });
+      const ok = await a.waitFor(() => {
+        const view = app.workspace.getLeavesOfType('pfc-timeline-view')[0]?.view;
+        const root = view?.contentEl;
+        return root && root.querySelector('[data-role="tl-status"]')?.textContent?.includes('Hub 在线') && root.querySelectorAll('.pfc-tl-row').length > 0;
+      }, 8000);
+      const view = app.workspace.getLeavesOfType('pfc-timeline-view')[0]?.view;
+      const root = view?.contentEl;
+      const selectedDate = view?.state?.date ?? null;
+      const rowCount = root?.querySelectorAll('.pfc-tl-row').length ?? 0;
+      const summaryCards = root?.querySelectorAll('[data-role="tl-summary"] .pfc-tl-card').length ?? 0;
+      const sourceRows = root?.querySelectorAll('[data-role="tl-sources"] .pfc-tl-source-row').length ?? 0;
+      const statusText = root?.querySelector('[data-role="tl-status"]')?.textContent ?? '';
+      const generatedText = root?.querySelector('[data-role="tl-generated"]')?.textContent ?? '';
+      const archivePath = selectedDate ? `PFC/trace/${selectedDate.replace(/-/g, '')}.md` : '';
+      const archiveRaw = archivePath ? await a.readFile(archivePath) : null;
+      const archiveInfo = root?.querySelector('[data-role="tl-archive-info"]')?.textContent ?? '';
+      // 隐私模式
+      root?.querySelector('[data-action="tl-privacy"]')?.click();
+      await a.sleep(350);
+      const privacyText = view?.contentEl?.textContent ?? '';
+      const privacyActive = view?.contentEl?.querySelector('[data-action="tl-privacy"]')?.classList.contains('is-active') === true;
+      const privacyMasksLocation = privacyText.includes('地点已隐藏') && !privacyText.includes('深圳·家');
+      view?.contentEl?.querySelector('[data-action="tl-privacy"]')?.click();
+      await a.sleep(250);
+      // 过滤：录音
+      view?.contentEl?.querySelector('[data-action="tl-filter"][data-filter="voice"]')?.click();
+      await a.sleep(300);
+      const voiceRows = view?.contentEl?.querySelectorAll('.pfc-tl-row[data-kind="voice"]').length ?? 0;
+      view?.contentEl?.querySelector('[data-action="tl-filter"][data-filter="all"]')?.click();
+      await a.sleep(250);
+      return {
+        ok, selectedDate, expectedLatest: latestDate, rowCount, summaryCards, sourceRows, statusText, generatedText,
+        archivePath, archiveHasManaged: typeof archiveRaw === 'string' && /<!-- pfc:managed:start sha256=[0-9a-f]{64} -->/.test(archiveRaw),
+        archiveHasHeading: typeof archiveRaw === 'string' && /## 当天总结/.test(archiveRaw) && /## 时间轴/.test(archiveRaw),
+        archivePreservedNotes: typeof archiveRaw === 'string' && archiveRaw.includes('E2E 用户手写备注'),
+        archiveInfo, privacyActive, privacyMasksLocation, voiceRows,
+      };
+    }, hubCreds.url, hubCreds.token, hubCreds.latestDate));
+    if (timelineFlow) {
+      check('J1 打开行程时间轴视图：从本地 Hub 拉取时间轴并展示摘要/时间轴/来源状态', timelineFlow.ok && timelineFlow.rowCount > 0 && timelineFlow.summaryCards === 6 && timelineFlow.sourceRows === 6 && /Hub 在线/.test(timelineFlow.statusText) && /数据截至/.test(timelineFlow.generatedText), JSON.stringify({ ok: timelineFlow.ok, rows: timelineFlow.rowCount, cards: timelineFlow.summaryCards, sources: timelineFlow.sourceRows, status: timelineFlow.statusText }));
+      check('J2 自动归档到 PFC/trace/YYYYMMDD.md（受管区块 + 可读 Markdown），保留用户手写备注', timelineFlow.archiveHasManaged && timelineFlow.archiveHasHeading && timelineFlow.archivePreservedNotes && /已写入|无变化/.test(timelineFlow.archiveInfo), JSON.stringify({ date: timelineFlow.selectedDate, path: timelineFlow.archivePath, managed: timelineFlow.archiveHasManaged, heading: timelineFlow.archiveHasHeading, notes: timelineFlow.archivePreservedNotes, info: timelineFlow.archiveInfo }));
+      check('J3 隐私模式隐藏地点/录音摘要，过滤芯片可筛选录音事件', timelineFlow.privacyActive && timelineFlow.privacyMasksLocation && timelineFlow.voiceRows >= 1, JSON.stringify({ active: timelineFlow.privacyActive, masked: timelineFlow.privacyMasksLocation, voiceRows: timelineFlow.voiceRows }));
+    }
+    await shot('current-08-timeline.png');
+    timelineFlowOk = Boolean(timelineFlow);
+    // 回到 Todo 视图，供后续卸载检查
+    await h.page(async () => {
+      const leaf = window.app.workspace.getLeavesOfType('pfc-todo-view')[0];
+      if (leaf) window.app.workspace.setActiveLeaf(leaf, { focus: true });
+      await new Promise((r) => setTimeout(r, 250));
+      return true;
+    });
+  }
+
   // 卸载：停用后从临时 Vault 删除插件目录，确认 Markdown 仍完整
   const uninstall = await attempt('H 卸载', async () => {
     const rawBefore = h.page(() => window.__e2e.file());
@@ -946,8 +1061,10 @@ try {
 
   // ============================================================ I. 运行时错误 / 网络
   const httpExternal = h.networkUrls.filter((u) => /^https?:\/\//i.test(u) && !u.startsWith('devtools://'));
+  const localHubRequests = httpExternal.filter((u) => /^https?:\/\/(127\.0\.0\.1|localhost):8765\//i.test(u));
+  const externalOther = httpExternal.filter((u) => !localHubRequests.includes(u));
   check('I1 全程无未捕获异常/控制台错误', h.runtimeErrors.length === 0 && h.consoleErrors.length === 0, JSON.stringify({ runtimeErrors: h.runtimeErrors.slice(0, 5), consoleErrors: h.consoleErrors.slice(0, 5) }));
-  check('I2 插件运行过程无外部 HTTP(S) 网络请求', httpExternal.length === 0, httpExternal.slice(0, 5).join(' | '));
+  check('I2 插件运行过程无外部 HTTP(S) 请求（仅允许本地 PFC Hub demo 127.0.0.1:8765）', externalOther.length === 0 && (!hubCreds || localHubRequests.length >= 1), JSON.stringify({ externalOther: externalOther.slice(0, 5), localHub: localHubRequests.slice(0, 5), timelineFlowOk }));
 
   const failed = checks.filter((c) => !c.ok);
   const result = {

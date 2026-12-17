@@ -36,14 +36,14 @@ function metaOf(raw, id) {
   return { line, meta: JSON.parse(m[1]) };
 }
 
-test('V010-26 设置页：页签切换、搜索过滤、分组折叠，保留 10 个既有分组与字段钩子', async () => {
+test('V010-26 设置页：页签切换、搜索过滤、分组折叠，保留既有分组与字段钩子（含 PFC Hub 分组）', async () => {
   const env = await openPlugin({ files: { 'PFC/Todo.md': '' } });
   try {
     const { root, win, plugin } = env;
     const tab = plugin.settingTab;
     tab.display();
     const el = tab.containerEl;
-    assert.equal(el.querySelectorAll('.pfc-settings__section').length, 8, 'V010-29：移除侧栏与外观、快捷键后保留 8 个分组');
+    assert.equal(el.querySelectorAll('.pfc-settings__section').length, 9, 'V010-29 后保留 8 个分组 + 行程时间轴 PFC Hub 分组');
     const tabs = el.querySelectorAll('[data-action="settings-tab"]');
     assert.equal(tabs.length, 4, '4 个 SP 风格分类页签');
     assert.ok(el.querySelector('[data-role="settings-search"]'), '顶部搜索框存在');

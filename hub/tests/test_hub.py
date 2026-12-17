@@ -60,6 +60,17 @@ class HubApiTests(unittest.TestCase):
         st, body = self.req("GET", "/api/v1/demo/session")
         self.assertEqual(st, 200)
         self.assertEqual(body["admin_token"], self.admin)
+        # Obsidian (origin app://obsidian.md) 带 Authorization 的 fetch 会先发 CORS 预检
+        preflight = urllib.request.Request(self.base + "/api/v1/timeline/2026-12-18", method="OPTIONS")
+        preflight.add_header("Origin", "app://obsidian.md")
+        preflight.add_header("Access-Control-Request-Method", "GET")
+        preflight.add_header("Access-Control-Request-Headers", "authorization")
+        with urllib.request.urlopen(preflight, timeout=5) as resp:
+            self.assertEqual(resp.status, 204)
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
+            self.assertIn("Authorization", resp.headers.get("Access-Control-Allow-Headers", ""))
+        with urllib.request.urlopen(urllib.request.Request(self.base + "/api/v1/health"), timeout=5) as resp:
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
 
     def test_02_pair_and_revoke(self):
         st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)

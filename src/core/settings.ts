@@ -138,6 +138,14 @@ export interface PfcSettings {
   shortcuts: ShortcutSettings;
   /** 任务行为开关：完成后自动开始下一任务、子任务进 Inbox 等。 */
   taskBehavior: TaskBehaviorSettings;
+  /** PFC Hub 地址（留空表示离线，仅查看本地 PFC/trace 归档）。v0.2 行程时间轴。 */
+  hubUrl: string;
+  /** PFC Hub 设备令牌（保存在本机 data.json，不写入 Markdown）。 */
+  hubToken: string;
+  /** 行程时间轴归档目录（默认 PFC/trace，文件为 YYYYMMDD.md）。 */
+  traceFolder: string;
+  /** 从 Hub 成功获取时间轴后是否自动归档到 PFC/trace/YYYYMMDD.md。 */
+  hubAutoArchive: boolean;
 }
 
 export type FocusModeKind = 'flowtime' | 'pomodoro' | 'countdown';
@@ -397,6 +405,10 @@ export const DEFAULT_SETTINGS: PfcSettings = {
   shortSyntax: { ...DEFAULT_SHORT_SYNTAX },
   shortcuts: { ...DEFAULT_SHORTCUTS },
   taskBehavior: { ...DEFAULT_TASK_BEHAVIOR },
+  hubUrl: 'http://127.0.0.1:8765',
+  hubToken: '',
+  traceFolder: 'PFC/trace',
+  hubAutoArchive: true,
 };
 
 const SORT_BY_VALUES = ['manual', 'priority', 'scheduled', 'due', 'title', 'created'] as const;
@@ -551,5 +563,13 @@ export function normalizeSettings(raw: unknown): PfcSettings {
     shortSyntax: normalizeShortSyntax(src.shortSyntax),
     shortcuts: normalizeShortcuts(src.shortcuts),
     taskBehavior: normalizeTaskBehavior(src.taskBehavior),
+    hubUrl: typeof src.hubUrl === 'string' ? src.hubUrl.trim().replace(/\/+$/, '') : DEFAULT_SETTINGS.hubUrl,
+    hubToken: typeof src.hubToken === 'string' ? src.hubToken.trim() : DEFAULT_SETTINGS.hubToken,
+    traceFolder:
+      typeof src.traceFolder === 'string' && src.traceFolder.trim() !== ''
+        ? src.traceFolder.trim().replace(/\\/g, '/').replace(/^\.?\//, '').replace(/\/+$/, '')
+        : DEFAULT_SETTINGS.traceFolder,
+    hubAutoArchive:
+      typeof src.hubAutoArchive === 'boolean' ? src.hubAutoArchive : DEFAULT_SETTINGS.hubAutoArchive,
   };
 }

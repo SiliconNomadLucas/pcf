@@ -934,11 +934,27 @@ class HubHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
+        # Obsidian 桌面端页面 origin 为 app://obsidian.md，带 Authorization 的 fetch 会触发 CORS 预检。
+        # 所有 API 都要求 Bearer token（无 Cookie 会话），因此允许任意 origin 读取响应是安全的。
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
         try:
             self.wfile.write(body)
         except BrokenPipeError:
             pass
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.end_headers()
 
     def _json(self, status: int, payload: Any) -> None:
         self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"))

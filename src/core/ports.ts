@@ -179,4 +179,6 @@ export interface PluginServices {
   readonly attachments?: AttachmentPort;
   /** 设置导出/导入备份（由 main.ts 注入）。 */
   readonly backup?: BackupPort;
+  /** 打开行程时间轴视图（由 main.ts 注入）。 */
+  readonly openTimeline?: () => void;
 }

@@ -43,7 +43,7 @@ interface TextFieldOptions {
   description: string;
   value: string;
   placeholder?: string;
-  inputType?: 'text' | 'time' | 'number';
+  inputType?: 'text' | 'time' | 'number' | 'password';
 }
 
 interface SelectFieldOptions {
@@ -182,6 +182,51 @@ export class PfcSettingTab extends PluginSettingTab {
     actionsRow.appendChild(fileActions);
     fileSection.appendChild(actionsRow);
     cards.appendChild(fileSection);
+
+    // ---- 行程时间轴（PFC Hub） ----
+    const hubSection = this.createSection(doc, {
+      id: 'hub',
+      title: '行程时间轴（PFC Hub）',
+      icon: 'activity',
+      description: '连接自托管的 PFC Hub 获取每日时间轴；归档写入 PFC/trace/YYYYMMDD.md，Hub 不可达时只读本地归档。',
+    });
+    hubSection.appendChild(
+      this.createTextField(doc, {
+        key: 'hubUrl',
+        label: 'Hub 地址',
+        description: '默认 http://127.0.0.1:8765；留空表示离线模式，仅查看本地 PFC/trace 归档。',
+        value: settings.hubUrl,
+        placeholder: 'http://127.0.0.1:8765',
+      }),
+    );
+    hubSection.appendChild(
+      this.createTextField(doc, {
+        key: 'hubToken',
+        label: '设备 Token',
+        description: '由 pfcctl pair 或 Web 端 bootstrap 获取；仅保存在本机 data.json，不写入 Markdown 或 Vault。',
+        value: settings.hubToken,
+        placeholder: 'pfc_dev_… 或 pfc_admin_…',
+        inputType: 'password',
+      }),
+    );
+    hubSection.appendChild(
+      this.createTextField(doc, {
+        key: 'traceFolder',
+        label: '时间轴归档目录',
+        description: '默认 PFC/trace；每天一个 YYYYMMDD.md（如 PFC/trace/20261218.md），保留“用户备注”区不被自动归档覆盖。',
+        value: settings.traceFolder,
+        placeholder: 'PFC/trace',
+      }),
+    );
+    hubSection.appendChild(
+      this.createCheckboxField(doc, {
+        key: 'hubAutoArchive',
+        label: '自动归档到 Vault',
+        description: '每次从 Hub 成功加载时间轴后写入/更新当天归档；受管区块哈希未变时不重写。',
+        checked: settings.hubAutoArchive,
+      }),
+    );
+    cards.appendChild(hubSection);
 
     // ---- 任务与视图行为 ----
     const behaviorSection = this.createSection(doc, {
@@ -635,7 +680,7 @@ export class PfcSettingTab extends PluginSettingTab {
 
   private applySettingsLayout(cards: HTMLElement, nav: HTMLElement, doc: Doc): void {
     const tabMap: Record<string, 'general' | 'tasks' | 'time' | 'data'> = {
-      file: 'general', behavior: 'general',
+      file: 'general', behavior: 'general', hub: 'data',
       plan: 'tasks', shortSyntax: 'tasks',
       day: 'time', focus: 'time', reminder: 'time',
       data: 'data',
@@ -1101,6 +1146,28 @@ export class PfcSettingTab extends PluginSettingTab {
     if (key === 'showDailyRepeatInMonth') {
       return { showDailyRepeatInMonth: (target as HTMLInputElement).checked };
     }
+    if (key === 'hubUrl') {
+      const value = target.value.trim().replace(/\/+$/, '');
+      if (value !== '' && !/^https?:\/\//i.test(value)) {
+        this.setStatus('保存失败：Hub 地址需以 http:// 或 https:// 开头', true);
+        return null;
+      }
+      return { hubUrl: value };
+    }
+    if (key === 'hubToken') {
+      return { hubToken: target.value.trim() };
+    }
+    if (key === 'traceFolder') {
+      const value = target.value.trim().replace(/\\/g, '/').replace(/^\.?\//, '').replace(/\/+$/, '');
+      if (!value) {
+        this.setStatus('保存失败：归档目录不能为空', true);
+        return null;
+      }
+      return { traceFolder: value };
+    }
+    if (key === 'hubAutoArchive') {
+      return { hubAutoArchive: (target as HTMLInputElement).checked };
+    }
     return null;
   }
 
@@ -1120,6 +1187,10 @@ export class PfcSettingTab extends PluginSettingTab {
     const showLunar = q<HTMLInputElement>('showLunarCalendar');
     const showDailyRepeat = q<HTMLInputElement>('showDailyRepeatInMonth');
     const worklogMin = q<HTMLInputElement>('worklogMinMinutes');
+    const hubUrl = q<HTMLInputElement>('hubUrl');
+    const hubToken = q<HTMLInputElement>('hubToken');
+    const traceFolder = q<HTMLInputElement>('traceFolder');
+    const hubAutoArchive = q<HTMLInputElement>('hubAutoArchive');
     const patch: Partial<PfcSettings> = {};
     if (path) {
       if (!path.value.trim()) throw new Error('任务文件路径不能为空');
@@ -1158,6 +1229,18 @@ export class PfcSettingTab extends PluginSettingTab {
       if (!Number.isFinite(n) || n < 0 || n > 240) throw new Error('工作日志最小计入需在 0–240 分钟');
       patch.worklogMinMinutes = Math.round(n);
     }
+    if (hubUrl) {
+      const value = hubUrl.value.trim().replace(/\/+$/, '');
+      if (value !== '' && !/^https?:\/\//i.test(value)) throw new Error('Hub 地址需以 http:// 或 https:// 开头');
+      patch.hubUrl = value;
+    }
+    if (hubToken) patch.hubToken = hubToken.value.trim();
+    if (traceFolder) {
+      const value = traceFolder.value.trim().replace(/\\/g, '/').replace(/^\.?\//, '').replace(/\/+$/, '');
+      if (!value) throw new Error('归档目录不能为空');
+      patch.traceFolder = value;
+    }
+    if (hubAutoArchive) patch.hubAutoArchive = hubAutoArchive.checked;
     // 嵌套分组（专注/提醒/短语法等）从当前设置出发叠加 DOM 控件值
     const current = this.host.getSettings() as unknown as Record<string, unknown>;
     const nestedPatch: Record<string, Record<string, unknown>> = {};

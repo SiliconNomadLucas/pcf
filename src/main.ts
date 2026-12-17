@@ -1,5 +1,5 @@
 import { Plugin, type WorkspaceLeaf } from 'obsidian';
-import { COMMAND_OPEN_TODO, PLUGIN_ID, VIEW_TYPE_TODO } from './core/constants';
+import { COMMAND_OPEN_TIMELINE, COMMAND_OPEN_TODO, PLUGIN_ID, VIEW_TYPE_TIMELINE, VIEW_TYPE_TODO } from './core/constants';
 import { normalizeVaultPath, resolvePfcPaths } from './core/paths';
 import type { AttachmentPort, BackupPort, PluginServices } from './core/ports';
 import {
@@ -32,6 +32,7 @@ import { readFrontmatterField } from './storage/notes-section';
 import { PluginPreferences, PFC_DATA_SCHEMA_VERSION } from './storage/plugin-preferences';
 import { PfcSettingTab } from './ui/pfc-setting-tab';
 import { PfcTodoView } from './ui/pfc-todo-view';
+import { PfcTimelineView } from './ui/pfc-timeline-view';
 
 /**
  * 外置前额叶（pfc-obsidian）插件入口 —— v0.1.0 纯本地 Todo。
@@ -40,7 +41,8 @@ import { PfcTodoView } from './ui/pfc-todo-view';
  * - 生命周期装配：加载设置、创建存储/偏好实现并注入视图；注册视图、命令、功能区图标、设置页。
  * - 设置（V010-06）：设置持久化、路径切换（重建存储并加载/创建文件）、外部文件 modify/rename/delete
  *   监听（防抖刷新视图，不丢内容）、打开任务文件/重新加载。
- * - 无网络请求、无密钥/系统权限申请；不直接实现业务逻辑（领域在 src/domain，存储在 src/storage）。
+ * - 行程时间轴（v0.2）：独立视图从 PFC Hub 拉取聚合结果并归档 PFC/trace/YYYYMMDD.md；
+ *   只有用户点击刷新/打开时间轴时访问配置的 Hub，不自动上传任务或 Markdown。
  */
 
 export default class PfcPlugin extends Plugin implements PfcSettingsHost {
@@ -163,6 +165,9 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       attachments,
       backup,
       openTaskItemFile: (pfcId: string) => this.openTaskItemFile(pfcId),
+      openTimeline: () => {
+        void this.activateTimelineView();
+      },
       openPluginSettings: () => {
         const setting = (this.app as unknown as {
           setting?: { open?: () => void; openTabById?: (id: string) => void };
@@ -173,6 +178,7 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
     };
 
     this.registerView(VIEW_TYPE_TODO, (leaf: WorkspaceLeaf) => new PfcTodoView(leaf, this.services));
+    this.registerView(VIEW_TYPE_TIMELINE, (leaf: WorkspaceLeaf) => new PfcTimelineView(leaf, this.services));
 
     this.addRibbonIcon('list-todo', '外置前额叶：打开本地 Todo', () => {
       void this.activateView();
@@ -183,6 +189,13 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       name: '打开本地 Todo 视图',
       callback: () => {
         void this.activateView();
+      },
+    });
+    this.addCommand({
+      id: COMMAND_OPEN_TIMELINE,
+      name: '打开行程时间轴',
+      callback: () => {
+        void this.activateTimelineView();
       },
     });
     this.settingTab = new PfcSettingTab(this.app, this, this);
@@ -203,6 +216,7 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
     this.pendingNotesSync.clear();
     // 视图随插件卸载由 Obsidian 回收；这里只清理本插件声明的叶子，避免残留空白页。
     this.app.workspace.detachLeavesOfType(VIEW_TYPE_TODO);
+    this.app.workspace.detachLeavesOfType(VIEW_TYPE_TIMELINE);
   }
 
   /** 打开（或激活已有）本地 Todo 视图。 */
@@ -212,6 +226,17 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
     if (!leaf) {
       leaf = workspace.getLeaf('tab');
       await leaf.setViewState({ type: VIEW_TYPE_TODO, active: true });
+    }
+    workspace.revealLeaf(leaf);
+  }
+
+  /** 打开（或激活已有）行程时间轴视图。 */
+  async activateTimelineView(): Promise<void> {
+    const { workspace } = this.app;
+    let leaf: WorkspaceLeaf | null = workspace.getLeavesOfType(VIEW_TYPE_TIMELINE)[0] ?? null;
+    if (!leaf) {
+      leaf = workspace.getLeaf('tab');
+      await leaf.setViewState({ type: VIEW_TYPE_TIMELINE, active: true });
     }
     workspace.revealLeaf(leaf);
   }

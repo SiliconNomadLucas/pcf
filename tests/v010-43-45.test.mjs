@@ -1,7 +1,7 @@
 // V010-43/44/45：规划表单击打开详情栏、搜索栏常驻关闭按钮、项目全部完成后底部「完成项目」一键归档。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { click, flush, inputText, openPlugin } from './helpers/plugin-harness.mjs';
+import { click, flush, inputText, localTodayWithBoundary, openPlugin } from './helpers/plugin-harness.mjs';
 
 function taskLine(id, title, meta = {}) {
   const base = {
@@ -29,9 +29,10 @@ function mdFile(rows) {
 }
 
 test('V010-43 规划表：单击任务行直接打开任务详情栏，勾选完成不误弹详情', async () => {
+  const today = localTodayWithBoundary('00:00');
   const env = await openPlugin({
     files: {
-      'PFC/Todo.md': taskLine('pl1', '规划表任务', { scheduled: '2026-12-17' }) + '\n',
+      'PFC/Todo.md': taskLine('pl1', '规划表任务', { scheduled: today }) + '\n',
     },
     pluginData: { dayBoundary: '00:00' },
   });

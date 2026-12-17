@@ -945,6 +945,18 @@ export class PfcTodoView extends ItemView {
     );
     nav.appendChild(this.renderNavItem(doc, { scope: 'planned', icon: 'calendar', label: '规划表' }));
     nav.appendChild(this.renderNavItem(doc, { scope: 'schedule', icon: 'clock', label: '日程' }));
+    const timelineBtn = createEl(doc, 'button', {
+      cls: 'pfc-nav-item pfc-timeline-entry',
+      attrs: {
+        type: 'button',
+        'data-action': 'open-timeline',
+        'aria-label': '行程时间轴',
+        title: '行程时间轴（PFC Hub / PFC/trace 归档）',
+      },
+    });
+    timelineBtn.appendChild(createIcon(doc, 'activity'));
+    timelineBtn.appendChild(createEl(doc, 'span', { cls: 'pfc-nav-item__label', text: '行程时间轴' }));
+    nav.appendChild(timelineBtn);
     scroll.appendChild(nav);
 
     const views = this.renderSidebarSection(doc, 'views', '视图', [
@@ -13566,6 +13578,12 @@ private renderTagDialog(doc: Document): HTMLElement {
       }
       // V010-47：点击标签不改变当前视图筛选（仅侧栏展示；编辑请用行右侧编辑按钮）
       if (action === 'select-tag') return;
+      if (action === 'open-timeline') {
+        this.mobileSidebarOpen = false;
+        this.services.openTimeline?.();
+        this.render();
+        return;
+      }
       if (action === 'open-plugin-settings') {
         this.mobileSidebarOpen = false;
         if (this.services.openPluginSettings) this.services.openPluginSettings();

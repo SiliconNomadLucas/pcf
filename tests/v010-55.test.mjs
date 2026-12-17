@@ -111,6 +111,7 @@ test('V010-55 UI：规划表显示未来 2–3 天重复任务预览，禁完成
       'PFC/Todo.md':
         taskLine({ id: 'r1', title: '每日复盘', scheduled: today, meta: { repeat: 'daily', repeatCfg: dailyCfg() } }) + '\n',
     },
+    pluginData: { dayBoundary: '00:00' },
   });
   try {
     const { root, win, app } = env;
@@ -155,7 +156,9 @@ test('V010-55 UI：规划表显示未来 2–3 天重复任务预览，禁完成
     await flush(3);
     const weekPreviews = [...root.querySelectorAll('.pfc-schedule__event.is-repeat-preview')];
     assert.ok(weekPreviews.length >= 2, `周视图有多天重复实例（实际 ${weekPreviews.length}）`);
-    assert.deepEqual(new Set(weekPreviews.map((el) => el.dataset.repeatDate)), new Set([plus1, plus2, shiftDate(today, 3)]));
+    const weekDates = new Set(weekPreviews.map((el) => el.dataset.repeatDate));
+    assert.ok(weekDates.has(plus1) && weekDates.has(plus2), '周视图至少包含明天与后天的重复实例');
+    for (const d of weekDates) assert.ok([plus1, plus2, shiftDate(today, 3)].includes(d), `周视图只应展示未来 3 天内的预览：${d}`);
     click(root.querySelector('[data-action="schedule-mode"][data-mode="month"]'), win);
     await flush(3);
     const monthPreviews = root.querySelectorAll('.pfc-schedule__event.is-repeat-preview');

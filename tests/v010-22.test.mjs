@@ -530,7 +530,7 @@ test('设置页：分组卡片包含新增设置项与存储位置说明；视�
     const hint = settingsEl.querySelector('[data-role="task-path-hint"]');
     assert.ok(hint && /PFC\/Todo\.md/.test(hint.textContent) && /PFC\/items\//.test(hint.textContent));
     assert.equal(settingsEl.querySelectorAll('.pfc-settings__section-icon[data-icon]').length >= 5, true, '分组带图标');
-    assert.equal(settingsEl.querySelectorAll('.pfc-settings__section').length, 8, '8 个设置分组卡片（移除侧栏与外观、快捷键）');
+    assert.equal(settingsEl.querySelectorAll('.pfc-settings__section').length, 9, '9 个设置分组卡片（新增行程时间轴 PFC Hub）');
     // 修改默认视图并保存
     const scope = settingsEl.querySelector('[data-setting="defaultScope"]');
     scope.value = 'planned';

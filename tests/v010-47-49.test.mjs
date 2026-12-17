@@ -56,7 +56,7 @@ test('V010-47 点击侧栏标签不影响当前视图、不设置标签筛选', 
 });
 
 test('V010-48 完成一天评估：今天的工作影响为 1-5 星并保存 5 星', async () => {
-  const today = localTodayWithBoundary();
+  const today = localTodayWithBoundary('00:00');
   const env = await openPlugin({
     files: { 'PFC/Todo.md': taskLine('i1', '今天的任务', { scheduled: today }) + '\n' },
     pluginData: { dayBoundary: '00:00' },
