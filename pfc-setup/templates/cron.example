@@ -1,0 +1,6 @@
+# 每日 07:10 生成昨日复盘晨报到 Vault（不自动改任务）
+10 7 * * * /usr/bin/python3 /opt/pfc/pfc-setup/scripts/pfc_agent_brief.py --hub http://127.0.0.1:8765 --token "$PFC_TOKEN" --date yesterday --kind morning --vault "/path/to/ObsidianVault" >> /var/log/pfc-brief.log 2>&1
+# 每周日 20:00 生成周报草稿（可按需改为循环一周）
+0 20 * * 0 /usr/bin/python3 /opt/pfc/pfc-setup/scripts/pfc_agent_brief.py --hub http://127.0.0.1:8765 --token "$PFC_TOKEN" --date today --kind weekly --vault "/path/to/ObsidianVault" >> /var/log/pfc-brief.log 2>&1
+# 每天 03:30 备份 Hub 数据（保留由外部清理策略管理）
+30 3 * * * /usr/bin/python3 /opt/pfc/pfc-setup/scripts/pfcctl.py backup --hub http://127.0.0.1:8765 >> /var/log/pfc-backup.log 2>&1

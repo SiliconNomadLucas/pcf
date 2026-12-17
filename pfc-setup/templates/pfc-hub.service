@@ -1,0 +1,19 @@
+[Unit]
+Description=PFC Hub (single-user personal timeline & rules API)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/pfc
+EnvironmentFile=/etc/pfc/pfc-hub.env
+ExecStart=/usr/bin/python3 /opt/pfc/hub/pfc_hub.py --host 127.0.0.1 --port 8765 --data /var/lib/pfc-hub --no-demo-mode
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pfc-hub
+MemoryMax=900M
+
+[Install]
+WantedBy=multi-user.target

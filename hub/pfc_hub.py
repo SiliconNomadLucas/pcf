@@ -1028,7 +1028,7 @@ class HubHandler(BaseHTTPRequestHandler):
                 self._auth()
                 return self._json(200, self.hub.get_reminders())
             if path == "/api/v1/plan-context":
-                self._auth(admin=True)
+                self._auth()
                 return self._json(200, {"plan_context": self.hub.get_plan_context()})
             if path == "/api/v1/days":
                 self._auth()

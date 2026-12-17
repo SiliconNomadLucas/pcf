@@ -1,5 +1,7 @@
 # pfc-obsidian
 
+> **PFC 四产物 demo（2026-12-18）**：在 v0.1.0 本地 Todo 插件之上，已打通 **契约 v0 → PFC Hub API/看板 → Obsidian 行程时间轴与 `PFC/trace` 归档 → Windows 桌面采集器 → 移动端 PWA → pfc-setup Skill/pfcctl/规则晨报**。离线 Todo 行为与 Markdown 格式保持不变；Hub 是可选增强。详见文末「PFC 四产物 demo」章节与 `contracts/v0/CONTRACTS.md`、`hub/README.md`、`pfc-setup/SKILL.md`、`desktop/README.md`。
+
 外置前额叶（PFC）Obsidian 插件。**v0.1.0 为纯本地 Todo 插件**：任务只存在 Vault 的 Markdown 文件里，不联网、不申请密钥/系统权限；不依赖 Hub / 安卓 App / Windows 程序 / AI。UI、操作反馈与任务逻辑对齐 Super Productivity（详见 `01. 实施计划.md` 第 0 节）。**V010-09 按反馈复刻 SP 网页版界面布局**：左侧栏（今天/收件箱/规划表/日程/习惯 + 可折叠视图/项目/标签 + 底部搜索/帮助/设置）、顶栏（标题/日期 + 绿色圆形添加按钮与 tooltip + 工具图标）、居中 640px 任务列与圆角任务行、底部悬浮 Add Task bar。
 
 ## 安装与启用（v0.1.0 交接）
@@ -427,3 +429,55 @@ pfc-obsidian/
 - 命令面板不再注册 `open-my-day`/`open-timeline`/`open-suggestions`/`open-sources`/`open-ai-settings` 占位命令，只保留 `open-todo-view`。
 - 设置页移除「显示未开发功能入口」复选框及其保存逻辑；旧 `data.json` 的 `showPlaceholders` 字段保留兼容读取，设为任意值也不会恢复占位界面。
 - 验证：`npm run verify` → **206/206** 通过（`tests/placeholders.test.mjs` 重写为“无占位 UI/无占位命令”断言并更新布局/设置/架构测试）；隔离真实 Obsidian 1.15.1 桌面端 E2E → **58/58、0 失败**（新增 A8 断言无占位入口与「即将推出」文案），截图 `current-01-startup.png` 人工确认侧栏清爽无占位区；`npm run deploy` 三文件与 dist 一致（main `06570683…` 1329903B、styles `0b85cd20…` 245177B、manifest `b67a5ca6…` 624B）。
+
+## PFC 四产物 demo（2026-12-18）
+
+目标：在不破坏 v0.1.0 本地 Todo 与 schema v2 Markdown 数据模型的前提下，跑通“采集 → 15 分钟聚合 → 行程时间轴 → 规则建议草稿 → 人类/Agent 可读 Markdown”的最小闭环。**所有写入分工固定**：任务/项目/标签与 `PFC/trace` 只能由 Obsidian 插件写入；Hub 与采集端不改 Vault；规则草稿 `no_auto_write=true`。
+
+| 产物 | 位置 | 本次 demo 状态 |
+| --- | --- | --- |
+| 契约 v0 | `contracts/v0/CONTRACTS.md`、`openapi.yaml`、`schemas/` | 已冻结：事件信封、时间轴、security、兼容矩阵；已补 `workout` 与 CORS（支持 Obsidian `app://obsidian.md`）。 |
+| PFC Hub | `hub/pfc_hub.py`、`hub/web/`、`hub/seed_demo.py`、`hub/tests/test_hub.py` | 零第三方依赖 Python 3 服务：bootstrap/配对/吊销、Bearer 鉴权、批量 ingest 幂等与二次脱敏、拒绝音频字段、15 分钟聚合、时间轴/快照/缺口/来源状态、提醒计划、plan-context 白名单校验、规则 brief、SQLite+JSON 备份、Dashboard 与移动 PWA `/m`；5 项 API 测试全通过。 |
+| Obsidian 插件 | `src/core/trace.ts`、`src/ui/pfc-timeline-view.ts`、`src/styles/10-timeline.css`、设置页 | 新增「行程时间轴」视图与命令 `open-timeline-view`：从 Hub 拉取、跳过空聚合日回退最近有数据日期、隐私模式、来源状态/缺口/事件过滤、手动刷新；自动归档 `PFC/trace/YYYYMMDD.md`（受管区块 sha256 + 保留 `## 用户备注`，未变化不重写）；Hub 不可达只读回退本地归档。设置页新增「行程时间轴（PFC Hub）」分组（Hub 地址/设备 Token/归档目录/自动归档）。 |
+| Windows 桌面采集器 | `desktop/pfc_desktop_agent.py`、`desktop/README.md` | Python 3 零依赖 demo：前台窗口/应用名/空闲检测（不截屏不记键盘）、Chrome/Edge 历史只读副本、可选 AI 导出 `.md/.txt` 摘要；离线 `~/.pfc/queue.jsonl` 重试。正式 Tauri 托盘形态为后续生产化项，事件契约不变。 |
+| 移动端 | `hub/web/mobile.html`（`/m`） | PWA 原型：设备配对、手动上报睡眠/使用/地点/语音摘要、查看时间轴；正式 Android APK（UsageStats/定位/通知白名单/本地转写）需 Android SDK 打包，本次不覆盖真机验收。 |
+| Skill / 自动规则 | `pfc-setup/SKILL.md`、`pfc-setup/scripts/pfcctl.py`、`pfc_agent_brief.py`、`pfc-setup/templates/` | `pfcctl` 支持 doctor/bootstrap/pair/status/brief/backup/verify/install-plugin；`pfc_agent_brief.py` 定时生成 `PFC/briefs/YYYYMMDD.md`（受管区块+用户备注，不自动改任务）；提供 systemd/Caddy/cron/Windows 计划任务模板。 |
+
+### 本地快速体验
+
+```powershell
+# 1) 启动 Hub（本地 demo，数据在 hub/data）
+python hub\pfc_hub.py --host 127.0.0.1 --port 8765 --data hub\data --setup-secret pfc-demo-setup
+
+# 2) 灌入演示日 2026-12-17（26 条事件，含睡眠/位置/窗口/浏览器/录音/通知/任务/阅读/运动）
+python hub\seed_demo.py --hub-url http://127.0.0.1:8765 --date 2026-12-17
+
+# 3) 看板 / 移动 PWA
+#    http://127.0.0.1:8765/?date=2026-12-17
+#    http://127.0.0.1:8765/m
+
+# 4) 配对设备 / 验证 / 生成晨报草稿
+python pfc-setup\scripts\pfcctl.py --hub http://127.0.0.1:8765 bootstrap --setup-secret pfc-demo-setup --save
+python pfc-setup\scripts\pfcctl.py pair --hub http://127.0.0.1:8765 --device-name "Obsidian 桌面" --source obsidian
+python pfc-setup\scripts\pfcctl.py doctor --hub http://127.0.0.1:8765 --json
+python pfc-setup\scripts\pfcctl.py verify --hub http://127.0.0.1:8765 --json
+python pfc-setup\scripts\pfcctl.py brief --hub http://127.0.0.1:8765 --date yesterday --kind morning
+python pfc-setup\scripts\pfc_agent_brief.py --hub http://127.0.0.1:8765 --token <device_token> --date yesterday --kind morning --vault "<Vault路径>"
+
+# 5) 桌面采集器单次验证（持续运行去掉 --once；--ai-export-dir 可选）
+python desktop\pfc_desktop_agent.py --once --hub-url http://127.0.0.1:8765 --token <device_token> --json
+```
+
+### Markdown 数据格式
+
+- **`PFC/trace/YYYYMMDD.md`**：`type: trace` frontmatter + 受管区块 `<!-- pfc:managed:start sha256=... --> ... <!-- pfc:managed:end -->` + `## 用户备注`；受管区含当天总结、时间轴、来源状态、缺口。Agent 可直接读取 frontmatter、表格化/列表化受管区；用户手写备注永不被覆盖。
+- **`PFC/briefs/YYYYMMDD.md`**：`type: pfc-brief` + `no_auto_write: true` + 受管区块 + `## 用户备注`；包含当天摘要、带 evidence 的建议草案、近 7 天概览与待确认清单。
+- **插件设置 `data.json`**：新增 `hubUrl`、`hubToken`、`traceFolder`、`hubAutoArchive`（Token 不写入 Markdown）；`dataSchemaVersion: 2` 的实体剥离策略不变。
+
+### 验证记录（2026-12-18）
+
+- 插件 `npm run verify`：**213/213** 通过（含新增 `tests/trace-timeline.test.mjs` 4 项：归档哈希/备注保留/往返、Hub 拉取与隐私/过滤、空聚合日回退最近有数据日期、Hub 不可达离线归档）；`verify.mjs` 构建与主题约束通过。
+- 真实 Obsidian 1.15.1 桌面端隔离 Vault E2E：**63/63、0 运行错误、0 控制台错误**；仅允许本地 Hub `127.0.0.1:8765` 请求（新增 J1 打开时间轴、J2 自动归档保留手写备注、J3 隐私模式与过滤）；截图 `acceptance/screenshots/current-08-timeline.png`；移动端未测试。
+- Hub：`python hub\tests\test_hub.py` → **5/5** 通过（含 CORS 预检断言）。
+- 工具链路：`pfcctl doctor/verify/status/brief/backup` 与 `pfc_agent_brief.py` 实测通过（重复运行幂等、用户备注保留）；桌面采集器对临时 Hub 真实采集当前前台窗口并 `ingest/batch` 成功（`window_focus` 进入时间轴，摘要 `usage=ok`）。
+- **尚未完成/明确边界**：ECS 公网部署与 HTTPS 远程实测（模板已备，本地 loopback 实测通过）；正式 Tauri 托盘程序；正式 Android APK；插件自动向 Hub 推送 plan-context/reminders 与真实 Agent 定时任务接入；移动端真机验收。这些不影响当前本地 demo 闭环，后续按 `01. 实施计划.md` 生产化。

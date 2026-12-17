@@ -1,0 +1,145 @@
+---
+name: pfc-setup
+description: 部署、配对、验证、备份与定时运行外置前额叶（PFC / pfc-obsidian）。当用户说“部署并连接外置前额叶”“启动 PFC Hub”“配对 PFC 设备”“检查 PFC 状态/行程时间轴/晨报”“配置 PFC 定时 Agent 规则”时使用。
+---
+
+# PFC 部署与联通（pfc-setup）
+
+本 Skill 编排 4 个产物的联通：**Obsidian 插件 `pfc-obsidian`**、**Windows 采集器 `pfc-desktop`**、**移动端 PWA/安卓 `pfc-android`**、**PFC Hub**（ECS 内部服务）。所有脚本零第三方依赖（Python 3.10+），数据契约见仓库 `contracts/v0/CONTRACTS.md`。
+
+> 原则：Hub 与采集端**永远不改 Vault 任务**；唯一写入任务/项目/标签/`PFC/trace` 的是 Obsidian 插件。Agent 只生成带 `evidence` 的建议草稿，不自动写 Todo/日程，必须由用户确认后再写回；底层 Markdown 保持人类与 Agent 可读。
+
+## 路径约定
+
+在本 Skill 目录（仓库内为 `pfc-setup/`）执行：
+
+```bash
+PFCCTL="python pfc-setup/scripts/pfcctl.py"
+BRIEF="python pfc-setup/scripts/pfc_agent_brief.py"
+```
+
+配置默认保存到 `~/.pfc/config.json`（可用 `--config` 或 `PFC_CONFIG` 覆盖），包含 `hub_url`、`token`、`admin_token`、`device_id`。不要把 token 写入 Vault 或 Markdown。
+
+## 1. 预检（doctor）
+
+```bash
+python pfc-setup/scripts/pfcctl.py doctor --hub http://127.0.0.1:8765
+```
+
+确认 Python 3、Hub `/api/v1/health`、`/api/v1/version`、token 认证。自托管部署还检查 80/443、Caddy、防火墙与磁盘空间。
+
+## 2. 部署 PFC Hub（ECS Linux）
+
+1. 复制仓库 `hub/` 到服务器 `/opt/pfc/hub`（或直接 `git clone` 仓库）。
+2. 写环境文件 `/etc/pfc/pfc-hub.env`（参考 `templates/pfc-hub.env.example`）：生产务必设置强随机 `PFC_SETUP_SECRET`，公网环境加 `--no-demo-mode`，数据目录 `/var/lib/pfc-hub`，只监听 `127.0.0.1:8765`。
+3. 安装 systemd 服务：复制 `templates/pfc-hub.service` 到 `/etc/systemd/system/pfc-hub.service`，`systemctl daemon-reload && systemctl enable --now pfc-hub`。
+4. Caddy/Cloudflare 反代 HTTPS：参考 `templates/Caddyfile`，只反代到 `127.0.0.1:8765`，不直接暴露端口。
+5. 初始化 owner：
+
+```bash
+PFC_SETUP_SECRET='<强随机密钥>' python pfc-setup/scripts/pfcctl.py bootstrap --hub https://pfc.example.com --save
+```
+
+返回的 admin token 只保存在服务器/本机 `~/.pfc/config.json`，不要贴到聊天或 Markdown。
+
+验证：`python pfc-setup/scripts/pfcctl.py doctor --hub https://pfc.example.com --json`。
+
+## 3. 配对设备（pair）
+
+- 自动配对（推荐，本地已有 admin token）：
+
+```bash
+python pfc-setup/scripts/pfcctl.py pair --hub http://127.0.0.1:8765 --device-name "Lucas Obsidian" --source obsidian
+```
+
+- 手机配对（人工输入 6 位码）：
+
+```bash
+python pfc-setup/scripts/pfcctl.py pair-code --hub https://pfc.example.com
+# 在手机 /m 页面输入 6 位配对码
+```
+
+设备令牌可用 `pfcctl devices` 查看，`pfcctl devices --revoke <device_id>` 立即吊销。
+
+## 4. 安装 Obsidian 插件与配置 Hub
+
+```bash
+python pfc-setup/scripts/pfcctl.py install-plugin \
+  --vault "/path/to/ObsidianVault" \
+  --hub-url http://127.0.0.1:8765 \
+  --token "<device_token>"
+```
+
+- 只复制 `dist/main.js`、`manifest.json`、`styles.css` 到 `.obsidian/plugins/pfc-obsidian/`；保留既有 `data.json`，只有传 `--hub-url/--token` 时才更新插件设置中的 Hub 地址与 Token。
+- 插件内：侧栏「行程时间轴」或命令“打开行程时间轴”；从 Hub 拉取 15 分钟聚合并在成功后归档到 `PFC/trace/YYYYMMDD.md`（受管区块 + 用户备注）；`PFC/` 下的 Todo/items/projects/tags 仍由插件按 schema v2 管理。
+- 若插件未自动启用：Obsidian → 设置 → 第三方插件 → 启用 `pfc-obsidian`，并在插件设置→数据与隐私确认 Hub 地址/设备 Token。
+
+## 5. 安装 Windows 桌面采集器（pfc-desktop demo）
+
+```bash
+python desktop/pfc_desktop_agent.py --once --hub-url http://127.0.0.1:8765 --token "<device_token>" --json
+# 常驻运行（每 10 秒采样窗口，60 秒内合并会话；可选 --ai-export-dir 指定 AI 导出目录）
+python desktop/pfc_desktop_agent.py --hub-url http://127.0.0.1:8765 --token "<device_token>" --interval 10 --ai-export-dir "D:/AI导出"
+```
+
+采集范围：前台窗口/应用名/空闲（不截屏、不记键盘）、Chrome/Edge 历史只读副本、可选 AI 导出 `.md/.txt` 摘要。失败自动写入 `~/.pfc/queue.jsonl`，恢复后自动重试。开机自启可用任务计划程序或快捷方式；正式 Tauri 托盘程序为后续生产形态，事件契约不变。
+
+## 6. 移动端（PWA / 安卓）
+
+Hub 自带移动端 PWA：`https://<hub-host>/m`（本地 `http://127.0.0.1:8765/m`）。支持设备配对、手动上报睡眠/使用/地点/语音摘要、查看时间轴。Android 正式 APK（UsageStats/定位/通知白名单/本地 VAD 转写）需要 Android SDK 构建，当前 demo 不采集真实通知或上传音频。
+
+## 7. 定时 Agent / 规则闭环（只出草稿）
+
+- 生成规则建议（带 evidence，不自动写任务）：
+
+```bash
+python pfc-setup/scripts/pfcctl.py brief --hub http://127.0.0.1:8765 --date yesterday --kind morning
+```
+
+- 写入 Vault 可读晨报 `PFC/briefs/YYYYMMDD.md`（受管区块 + `## 用户备注`，可重复执行且无变化不重写）：
+
+```bash
+python pfc-setup/scripts/pfc_agent_brief.py \
+  --hub http://127.0.0.1:8765 --token "<device_token>" \
+  --date yesterday --kind morning \
+  --vault "/path/to/ObsidianVault"
+```
+
+定时建议：
+- 每日 07:10 生成昨日复盘晨报（cron/Windows 任务计划程序/Agent 定时任务均可；参考 `templates/cron.example` 与 `templates/register_windows_tasks.ps1`）。
+- 周日 20:00 可对当周每天调用 `pfc_agent_brief.py --kind weekly` 汇总。
+- Agent 管理待办/日程时：先读 `pfcctl status`、`pfcctl brief` 与 `PFC/trace/YYYYMMDD.md`，提出 1–2 条最小改动，列出 evidence 与将修改的 Markdown 行；**得到用户确认后**才以插件格式（复选框 + `%% pfc: {...} %%`）写入 `PFC/Todo.md` 或让用户在插件中修改。绝不在未经确认时重写任务文件。
+
+## 8. 验证 / 备份 / 升级 / 卸载
+
+```bash
+# 全链路只读验证（health / auth / timeline / plan-context / reminders / agent brief）
+python pfc-setup/scripts/pfcctl.py verify --hub http://127.0.0.1:8765 --json
+
+# 备份（SQLite 一致性快照 + 时间轴 JSON，zip 到 hub/data/backups）
+python pfc-setup/scripts/pfcctl.py backup --hub http://127.0.0.1:8765
+
+# 查看状态
+python pfc-setup/scripts/pfcctl.py status --hub http://127.0.0.1:8765
+
+# 升级：git pull 后重跑 bootstrap 不会重置（返回 409），重启 pfc-hub，再跑 verify
+# 卸载 Hub：systemctl disable --now pfc-hub，删除 /etc/pfc 与 /opt/pfc（先 backup）；Vault 中 PFC/trace 与 Todo.md 由用户保留
+```
+
+## 故障排查
+
+| 现象 | 处理 |
+| --- | --- |
+| 插件时间轴显示「Hub 不可达」但打开浏览器正常 | 确认 `hubUrl` 是 Obsidian 桌面可访问的地址（本地 `http://127.0.0.1:8765` 或 HTTPS 域名）；Hub 已允许 `app://obsidian.md` 的 CORS 预检；检查 Token 是否是有效设备令牌（`pfcctl devices`）。 |
+| 时间轴显示「离线归档」 | Hub 不可达时插件会只读回退 `PFC/trace/YYYYMMDD.md`，这是预期；恢复 Hub 后点刷新。 |
+| 今天没有事件但昨天有 | 插件会自动跳过 items=0 的空聚合日，回退到最近 7 天内有数据的日期；也可点「最近有数据」。 |
+| 401/403 | 重新 `pfcctl pair`；admin 专属命令（pair-code/devices --revoke/backup）需 admin token。 |
+| 端口占用/服务起不来 | `ss -ltnp`（Linux）或 `Get-NetTCPConnection -LocalPort 8765`（Windows）；查看 systemd/日志；确认 `--data` 目录可写。 |
+| 用户手写备注被覆盖？ | 受管区块（`PFC/trace` 与 `PFC/briefs`）永不改 `## 用户备注`；哈希未变不重写。若异常，检查备份与 Markdown diff。 |
+
+## 安全边界
+
+- 不接收/不上传音频文件；`voice.segment` 只同步摘要/截断转写，Hub 二次脱敏。
+- 不采集屏幕截图、键盘输入、剪贴板、通话、通讯录。
+- `/api/v1/demo/session` 仅 loopback 且 `--no-demo-mode` 时关闭；公网必须 HTTPS + 强 setup secret。
+- 所有会改 Vault 或删除数据的操作先向用户说明影响范围并确认；本 Skill 的默认动作只读/幂等。
