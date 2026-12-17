@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PFC · 我的一天与行程时间轴</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell" id="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">P</div>
+        <div>
+          <div class="brand-title">外置前额叶 <span>PFC</span></div>
+          <div class="brand-sub">我的一天 · 行程时间轴</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span class="connection-pill" id="connPill"><i></i><span id="connText">连接中…</span></span>
+        <button class="btn ghost" id="privacyBtn" title="隐藏地点、转写与通知摘要">隐私模式</button>
+        <button class="btn primary" id="refreshBtn" title="立即从 Hub 重新聚合">刷新</button>
+      </div>
+    </header>
+
+    <section class="datebar">
+      <div class="date-nav">
+        <button class="icon-btn" id="prevDay" aria-label="前一天">‹</button>
+        <div class="date-main">
+          <h1 id="dateTitle">今天</h1>
+          <p id="dateSub">—</p>
+        </div>
+        <button class="icon-btn" id="nextDay" aria-label="后一天">›</button>
+        <button class="btn small" id="todayBtn">回到有数据的最近一天</button>
+      </div>
+      <div class="sync-meta">
+        <span id="generatedText">数据截至 —</span>
+        <span class="dot">·</span>
+        <span id="nextRefreshText">下次更新 —</span>
+        <span class="stale-badge hidden" id="staleBadge">stale · 上次成功结果</span>
+      </div>
+    </section>
+
+    <div class="notice hidden" id="errorBanner"></div>
+    <div class="notice setup hidden" id="setupPanel">
+      <div>
+        <strong>需要连接 PFC Hub</strong>
+        <p>本地 demo 模式会自动登录；远程 Hub 请输入 admin/device token。</p>
+      </div>
+      <div class="setup-row">
+        <input id="tokenInput" placeholder="粘贴 token（pfc_admin_… / pfc_dev_…）" />
+        <button class="btn primary" id="saveTokenBtn">使用此 Token</button>
+      </div>
+    </div>
+
+    <main class="layout">
+      <section class="main-col">
+        <div class="summary-grid" id="summaryGrid">
+          <div class="summary-card skeleton"></div>
+          <div class="summary-card skeleton"></div>
+          <div class="summary-card skeleton"></div>
+          <div class="summary-card skeleton"></div>
+          <div class="summary-card skeleton"></div>
+          <div class="summary-card skeleton"></div>
+        </div>
+
+        <div class="section-head">
+          <div>
+            <h2>时间轴</h2>
+            <p class="muted" id="timelineCount">按时间顺序汇总停留、出行、录音、任务与健康数据</p>
+          </div>
+          <div class="filters" id="filters">
+            <button class="chip active" data-filter="all">全部</button>
+            <button class="chip" data-filter="important">只看重要</button>
+            <button class="chip" data-filter="trip">行程</button>
+            <button class="chip" data-filter="voice">录音</button>
+            <button class="chip" data-filter="task">任务</button>
+            <button class="chip" data-filter="health">健康</button>
+            <button class="chip" data-filter="reading">阅读</button>
+            <button class="chip" data-filter="pc">电脑</button>
+          </div>
+        </div>
+
+        <div class="timeline" id="timeline">
+          <div class="empty-card">正在加载当天时间轴…</div>
+        </div>
+      </section>
+
+      <aside class="side-col">
+        <div class="panel">
+          <h3>当天总结</h3>
+          <div class="fact-list" id="factList"></div>
+        </div>
+
+        <div class="panel ai-panel">
+          <div class="panel-head">
+            <div>
+              <h3>规则建议</h3>
+              <p class="muted small">只出草稿，不自动写入任务</p>
+            </div>
+            <button class="btn small" id="briefBtn">生成建议</button>
+          </div>
+          <div id="briefBox" class="brief-box">
+            <p class="muted small">点击“生成建议”，基于当天时间轴给出带证据的可执行建议。</p>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3>数据来源</h3>
+          <div class="source-list" id="sourceList"></div>
+        </div>
+
+        <div class="panel">
+          <h3>数据缺口</h3>
+          <div id="gapList" class="gap-list"></div>
+        </div>
+
+        <div class="panel history-panel">
+          <h3>历史日期</h3>
+          <div id="historyList" class="history-list"></div>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <span>PFC Hub demo · API v0.2.0 · 15 分钟自动刷新</span>
+      <span id="apiBaseText"></span>
+    </footer>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

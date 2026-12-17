@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#2f9e44" />
+<title>PFC 移动端 · 行程时间轴</title>
+<style>
+  :root { --green:#2f9e44; --bg:#f4f6f8; --card:#fff; --text:#1f2937; --muted:#6b7280; --border:#e5e7eb; --purple:#6d5bd0; --orange:#c76a15; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font-size:14px;padding-bottom:74px}
+  header{position:sticky;top:0;z-index:5;background:rgba(255,255,255,.94);backdrop-filter:blur(10px);border-bottom:1px solid var(--border);padding:12px 16px;display:flex;justify-content:space-between;align-items:center}
+  h1{font-size:16px;margin:0} .sub{font-size:11px;color:var(--muted);margin-top:2px}
+  .pill{font-size:11px;border-radius:999px;padding:4px 9px;background:#e9f7ed;color:var(--green);font-weight:600}
+  main{padding:12px;max-width:640px;margin:0 auto}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:13px;margin-bottom:10px;box-shadow:0 2px 10px rgba(16,24,40,.04)}
+  h2{font-size:14px;margin:0 0 8px} .muted{color:var(--muted);font-size:12px}
+  .row{display:flex;gap:8px;align-items:center} .row>*{flex:1}
+  input,select,button{font:inherit;border-radius:9px;border:1px solid var(--border);padding:9px 10px;background:#fff}
+  button{background:var(--green);border-color:var(--green);color:#fff;font-weight:600;cursor:pointer}
+  button.ghost{background:#fff;color:var(--text);border-color:var(--border)}
+  .stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+  .stat{background:#f8f9fb;border-radius:11px;padding:10px}.stat .v{font-size:17px;font-weight:700;margin-top:3px}
+  .item{display:grid;grid-template-columns:48px 10px 1fr;gap:8px;padding:9px 0;border-bottom:1px solid #f1f2f4}
+  .item:last-child{border-bottom:0}.time{font-size:11px;color:var(--muted);text-align:right}
+  .dot{width:8px;height:8px;border-radius:50%;background:#94a3b8;margin-top:4px}
+  .item.voice .dot{background:var(--purple)} .item.trip .dot{background:#2d6cdf} .item.stay .dot{background:var(--green)} .item.task .dot{background:var(--orange)}
+  .title{font-weight:600;font-size:13px} .summary{color:var(--muted);font-size:12px;margin-top:3px;line-height:1.45}
+  .tabs{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--border);display:flex;padding:8px 10px calc(8px + env(safe-area-inset-bottom));gap:8px;max-width:640px;margin:0 auto}
+  .tabs button{flex:1;background:#fff;color:var(--muted);border:0;font-size:11px;padding:7px 0;border-radius:10px}
+  .tabs button.active{background:#e9f7ed;color:var(--green)}
+  .panel{display:none}.panel.active{display:block}
+  .toast{position:fixed;top:64px;left:50%;transform:translateX(-50%);background:#1f2937;color:#fff;padding:8px 13px;border-radius:999px;font-size:12px;display:none;z-index:20}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>PFC 移动端</h1><div class="sub" id="deviceSub">行程时间轴 · PWA 演示版</div></div>
+  <span class="pill" id="statusPill">未配对</span>
+</header>
+<div class="toast" id="toast"></div>
+<main>
+  <section id="view-today" class="panel active">
+    <div class="card">
+      <div class="row" style="margin-bottom:8px">
+        <button class="ghost" id="prevDay" style="flex:0 0 38px">‹</button>
+        <div style="flex:1;text-align:center"><strong id="dateLabel">—</strong><div class="muted" id="genLabel">—</div></div>
+        <button class="ghost" id="nextDay" style="flex:0 0 38px">›</button>
+      </div>
+      <div class="stats" id="stats"></div>
+    </div>
+    <div class="card">
+      <div class="row" style="margin-bottom:6px"><div><h2 style="margin:0">时间轴</h2><div class="muted" id="tlMeta">—</div></div><button class="ghost" id="refreshBtn" style="flex:0 0 auto;padding:6px 10px;font-size:12px">刷新</button></div>
+      <div id="timeline"><div class="muted" style="padding:18px 0;text-align:center">加载中…</div></div>
+    </div>
+  </section>
+
+  <section id="view-sync" class="panel">
+    <div class="card">
+      <h2>模拟 / 手动上报</h2>
+      <div class="muted" style="margin-bottom:10px">演示手机采集：不会读取真实通知正文或上传音频，仅发送白名单摘要。</div>
+      <div class="grid2">
+        <label>睡眠（小时）<input id="sleepHours" type="number" step="0.1" value="7.2" /></label>
+        <label>手机使用（分钟）<input id="phoneMinutes" type="number" value="35" /></label>
+        <label>地点<input id="place" value="家" /></label>
+        <label>应用<input id="appName" value="微信读书" /></label>
+      </div>
+      <label style="display:block;margin-top:8px">语音摘要（手机端应本地转写，原文不上传）<input id="voiceSummary" placeholder="例如：下午三点设计评审" /></label>
+      <button id="ingestBtn" style="width:100%;margin-top:10px">上报到 Hub 并刷新时间轴</button>
+    </div>
+    <div class="card">
+      <h2>设备配对</h2>
+      <div class="muted" style="margin-bottom:8px">在电脑 Hub 执行 <code>python pfc-setup/scripts/pfcctl.py pair-code</code> 获取 6 位配对码。</div>
+      <div class="row"><input id="pairCode" inputmode="numeric" maxlength="6" placeholder="6 位配对码" /><button id="pairBtn" style="flex:0 0 96px">配对</button></div>
+      <div class="row" style="margin-top:8px"><input id="deviceName" placeholder="设备名（如 Lucas 手机）" value="Lucas 手机" /><button class="ghost" id="unpairBtn" style="flex:0 0 96px">清除</button></div>
+      <div class="muted" id="deviceInfo" style="margin-top:8px"></div>
+    </div>
+  </section>
+
+  <section id="view-about" class="panel">
+    <div class="card">
+      <h2>关于这份移动端演示</h2>
+      <p class="muted">这是计划中 Android App 的可运行 PWA 原型：包含配对、手动采集、时间轴查看与本地令牌保存，可直接添加到手机主屏。正式 APK（UsageStats / 定位 / 通知白名单 / 本地转写）需在 Android SDK 环境中打包；本演示不采集真实手机通知和原始音频。</p>
+    </div>
+  </section>
+</main>
+<nav class="tabs">
+  <button class="active" data-tab="today">今天</button>
+  <button data-tab="sync">上报 / 配对</button>
+  <button data-tab="about">说明</button>
+</nav>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const pad = (n) => String(n).padStart(2, '0');
+  const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
+  const state = { token: localStorage.getItem('pfc_dev_token') || '', deviceId: localStorage.getItem('pfc_dev_id') || '', date: new URLSearchParams(location.search).get('date') || today(), timeline: null };
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const toast = (msg) => { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t._timer); t._timer = setTimeout(() => t.style.display = 'none', 2200); };
+  const hhmm = (iso) => { const d = new Date(iso); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const dur = (m) => m == null ? '无数据' : m < 60 ? `${Math.round(m)} 分钟` : `${Math.floor(m/60)} 小时${Math.round(m%60) ? ` ${Math.round(m%60)} 分` : ''}`;
+  const shift = (s, delta) => { const [y,m,d] = s.split('-').map(Number); const dt = new Date(y, m-1, d + delta); return `${dt.getFullYear()}-${pad(dt.getMonth()+1)}-${pad(dt.getDate())}`; };
+
+  async function api(path, opts = {}) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    const r = await fetch(path, Object.assign({}, opts, { headers }));
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data?.error?.message || `请求失败 (${r.status})`);
+    return data;
+  }
+  function setStatus(ok, text) {
+    $('statusPill').textContent = text;
+    $('statusPill').style.background = ok ? '#e9f7ed' : '#fdf1e3';
+    $('statusPill').style.color = ok ? '#2f9e44' : '#c76a15';
+  }
+  async function init() {
+    if (!state.token) { try { const h = await fetch('/api/v1/health').then(r => r.json()); setStatus(false, '未配对'); $('deviceSub').textContent = `Hub ${h.api_version} · 只读预览`; } catch { setStatus(false, '离线'); } }
+    else { setStatus(true, '已配对'); $('deviceSub').textContent = `设备 ${state.deviceId}`; }
+    $('deviceInfo').textContent = state.token ? `已保存设备令牌：${state.deviceId}` : '尚未配对，可只读浏览 Hub 时间轴前先获取配对码。';
+    await loadDaysOrDate();
+  }
+  async function loadDaysOrDate() {
+    try {
+      if (!state.token) {
+        const s = await fetch('/api/v1/demo/session').then(r => r.json());
+        const token = s.admin_token; // preview only, not saved
+        const days = await fetch('/api/v1/days', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json());
+        if (!new URLSearchParams(location.search).get('date') && days.days?.[0]) state.date = days.days[0].date;
+        const tl = await fetch(`/api/v1/timeline/${state.date}`, { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json());
+        state.timeline = tl; render();
+      } else {
+        await loadTimeline();
+      }
+    } catch (e) { $('timeline').innerHTML = `<div class="muted" style="padding:18px;text-align:center">加载失败：${esc(e.message)}</div>`; }
+  }
+  async function loadTimeline(force = false) {
+    if (!state.token) return loadDaysOrDate();
+    const tl = await api(`/api/v1/timeline/${state.date}${force ? '?refresh=1' : ''}`);
+    state.timeline = tl; render();
+  }
+  function render() {
+    const tl = state.timeline; if (!tl) return;
+    $('dateLabel').textContent = tl.date;
+    $('genLabel').textContent = `生成 ${hhmm(tl.generated_at)} · 下次 ${hhmm(tl.next_refresh_at)}${tl.stale ? ' · stale' : ''}`;
+    const s = tl.summary || {};
+    const screen = (s.pc_minutes || 0) + (s.phone_minutes || 0);
+    $('stats').innerHTML = [
+      ['睡眠', dur(s.sleep_minutes)], ['屏幕使用', screen ? dur(screen) : '无数据'],
+      ['待办完成', s.tasks_total == null ? '无数据' : `${s.tasks_done || 0}/${s.tasks_total}`], ['录音', `${s.voice_count || 0} 条`],
+    ].map(([k,v]) => `<div class="stat"><div class="muted">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('');
+    $('tlMeta').textContent = `${tl.items.length} 条事件 · 15 分钟刷新`;
+    $('timeline').innerHTML = tl.items.length ? tl.items.map(i => `<div class="item ${esc(i.kind)}"><div class="time">${hhmm(i.start)}<br>${i.end && i.end !== i.start ? hhmm(i.end) : ''}</div><div><div class="dot"></div></div><div><div class="title">${esc(i.title)}</div><div class="summary">${esc(i.summary)}</div></div></div>`).join('') : '<div class="muted" style="padding:18px;text-align:center">当天暂无事件</div>';
+  }
+  async function pair() {
+    const code = $('pairCode').value.trim();
+    if (!/^\d{6}$/.test(code)) return toast('请输入 6 位配对码');
+    try {
+      const res = await api('/api/v1/pair/redeem', { method: 'POST', body: JSON.stringify({ code, device_name: $('deviceName').value.trim() || 'PFC 手机', source: 'android' }) });
+      state.token = res.device_token; state.deviceId = res.device_id;
+      localStorage.setItem('pfc_dev_token', state.token); localStorage.setItem('pfc_dev_id', state.deviceId);
+      setStatus(true, '已配对'); $('deviceInfo').textContent = `已保存设备令牌：${state.deviceId}`; toast('配对成功');
+      await loadTimeline();
+    } catch (e) { toast(e.message); }
+  }
+  async function ingest() {
+    if (!state.token) return toast('请先在“上报/配对”页配对设备');
+    const now = new Date(); const date = today();
+    const iso = (h, m = 0) => { const d = new Date(date + `T${pad(h)}:${pad(m)}:00`); return d.toISOString(); };
+    const stamp = `${date}-${Date.now()}`;
+    const events = [
+      { event_id: `m-${stamp}-health`, type: 'health', ts: new Date().toISOString(), source: 'android', payload: { hours: Number($('sleepHours').value || 7) } },
+      { event_id: `m-${stamp}-usage`, type: 'usage', ts: new Date(now.getTime() - 15 * 60000).toISOString(), end_ts: now.toISOString(), source: 'android', payload: { app: $('appName').value || '手机应用', minutes: Number($('phoneMinutes').value || 30), source_type: 'android' } },
+      { event_id: `m-${stamp}-loc`, type: 'location', ts: new Date(now.getTime() - 30 * 60000).toISOString(), end_ts: now.toISOString(), source: 'android', payload: { place: $('place').value || '未知', minutes: 30 } },
+    ];
+    if ($('voiceSummary').value.trim()) events.push({ event_id: `m-${stamp}-voice`, type: 'voice.segment', ts: now.toISOString(), source: 'android', payload: { duration_sec: 60, summary: $('voiceSummary').value.trim() } });
+    try {
+      const res = await api('/api/v1/ingest/batch', { method: 'POST', body: JSON.stringify({ device_id: state.deviceId, events }) });
+      state.date = date; await loadTimeline(true); switchTab('today'); toast(`已上报 ${res.accepted} 条事件`);
+    } catch (e) { toast(e.message); }
+  }
+  function switchTab(name) {
+    document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === `view-${name}`));
+    document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  }
+  document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+  $('prevDay').addEventListener('click', async () => { state.date = shift(state.date, -1); await loadTimeline(); });
+  $('nextDay').addEventListener('click', async () => { state.date = shift(state.date, 1); await loadTimeline(); });
+  $('refreshBtn').addEventListener('click', () => loadTimeline(true));
+  $('pairBtn').addEventListener('click', pair);
+  $('unpairBtn').addEventListener('click', () => { state.token = ''; state.deviceId = ''; localStorage.removeItem('pfc_dev_token'); localStorage.removeItem('pfc_dev_id'); setStatus(false, '未配对'); toast('已清除配对'); init(); });
+  $('ingestBtn').addEventListener('click', ingest);
+  init();
+})();
+</script>
+</body>
+</html>

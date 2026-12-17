@@ -2,3 +2,10 @@ node_modules/
 dist/
 *.log
 .DS_Store
+hub/data/
+hub/**/__pycache__/
+hub/tests/**/__pycache__/
+*.pyc
+demo-output/
+desktop/*.json
+desktop/*.log

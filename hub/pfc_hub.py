@@ -1,0 +1,1147 @@
+#!/usr/bin/env python3
+"""PFC Hub demo server (Python 3 stdlib only).
+
+Single-user local/ECS service implementing contracts/v0:
+- bootstrap + device pairing + bearer auth
+- idempotent event ingest with redaction
+- 15-minute timeline/snapshot aggregation + gaps/stale
+- reminders, plan-context, rule-based brief drafts, backups
+- static web dashboard (我的一天 / 行程时间轴)
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+from contextlib import closing, contextmanager
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import urllib.parse
+import zipfile
+from datetime import date as date_cls, datetime, timedelta, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+SCHEMA_VERSION = 1
+API_VERSION = "0.2.0-demo"
+REFRESH_MINUTES = 15
+EVENT_TYPES = {
+    "usage", "location", "notification", "voice.segment", "health", "workout",
+    "reading", "browser", "window", "ai_doc", "task", "calendar",
+}
+FORBIDDEN_PAYLOAD_KEYS = {"audio", "audio_bytes", "audio_base64", "audio_path", "audioData"}
+NOTIFICATION_WHITELIST = {"微信", "飞书", "短信"}
+MAX_BODY = 1024 * 1024
+
+
+def local_tz() -> timezone:
+    return datetime.now().astimezone().tzinfo or timezone(timedelta(hours=8))
+
+
+def now_iso() -> str:
+    return datetime.now(local_tz()).isoformat(timespec="seconds")
+
+
+def parse_dt(value: str) -> datetime:
+    if not isinstance(value, str) or not value:
+        raise ValueError("invalid datetime")
+    text = value.replace("Z", "+00:00")
+    dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=local_tz())
+    return dt.astimezone(local_tz())
+
+
+def date_of(value: str) -> str:
+    return parse_dt(value).date().isoformat()
+
+
+def next_refresh_at(now: datetime | None = None) -> str:
+    current = now or datetime.now(local_tz())
+    minute = (current.minute // REFRESH_MINUTES + 1) * REFRESH_MINUTES
+    base = current.replace(second=0, microsecond=0)
+    if minute >= 60:
+        base = base + timedelta(hours=1)
+        minute -= 60
+    return base.replace(minute=minute).isoformat(timespec="seconds")
+
+
+def sha256_hex(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def clean_text(value: Any, limit: int = 200) -> str:
+    text = "" if value is None else str(value)
+    text = re.sub(r"\s+", " ", text).strip()
+    # hide verification codes and long digit runs
+    text = re.sub(r"\b\d{4,8}\b", "[已脱敏]", text)
+    text = re.sub(r"\b\d{11,}\b", "[已脱敏]", text)
+    if len(text) > limit:
+        text = text[:limit] + "…"
+    return text
+
+
+def strip_url(raw: Any) -> tuple[str, str]:
+    text = "" if raw is None else str(raw)
+    try:
+        parsed = urllib.parse.urlsplit(text)
+        host = parsed.netloc or parsed.path.split("/")[0]
+        clean = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+        return clean[:300], strip_url_domain(host)
+    except Exception:
+        return clean_text(text, 300), ""
+
+
+def strip_url_domain(host: str) -> str:
+    host = (host or "").lower().strip()
+    if host.startswith("www."):
+        host = host[4:]
+    return host[:120]
+
+
+def redact_payload(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    data = dict(payload or {})
+    if any(key in data for key in FORBIDDEN_PAYLOAD_KEYS):
+        raise ValueError("audio_not_allowed")
+    if "title" in data:
+        data["title"] = clean_text(data.get("title"), 200)
+    if "task_title" in data:
+        data["task_title"] = clean_text(data.get("task_title"), 120)
+    if event_type == "notification":
+        body = clean_text(data.get("body"), 200)
+        body = re.sub(r"https?://\S+", "[链接已脱敏]", body)
+        data["body"] = body
+        group = str(data.get("app_group") or "")
+        if group not in NOTIFICATION_WHITELIST:
+            data["app_group"] = "其他"
+    elif event_type == "voice.segment":
+        data["summary"] = clean_text(data.get("summary"), 300)
+        data["transcript"] = clean_text(data.get("transcript"), 1000)
+        data.pop("audio_path", None)
+    elif event_type in {"browser", "ai_doc"}:
+        if data.get("url"):
+            clean_url, host = strip_url(data.get("url"))
+            data["url"] = clean_url
+            if not data.get("domain"):
+                data["domain"] = host
+        data["title"] = clean_text(data.get("title"), 200)
+    elif event_type == "window":
+        data["title"] = clean_text(data.get("title"), 200)
+    elif event_type == "location":
+        if data.get("place"):
+            data["place"] = clean_text(data.get("place"), 60)
+    return data
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, code: str, message: str, details: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+
+class PfcHub:
+    def __init__(self, data_dir: str | Path, setup_secret: str | None = None, demo_mode: bool = True):
+        self.data_dir = Path(data_dir).resolve()
+        self.files_dir = self.data_dir / "files" / "timeline"
+        self.backups_dir = self.data_dir / "backups"
+        self.secrets_dir = self.data_dir / "secrets"
+        for folder in (self.data_dir, self.files_dir, self.backups_dir, self.secrets_dir):
+            folder.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.data_dir / "pfc.sqlite"
+        self.setup_secret = setup_secret or os.environ.get("PFC_SETUP_SECRET") or "pfc-demo-setup"
+        self.demo_mode = demo_mode
+        self._lock = threading.RLock()
+        self._init_db()
+
+    @contextmanager
+    def _connect(self):
+        conn = sqlite3.connect(self.db_path, timeout=15, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS owners (
+                  id INTEGER PRIMARY KEY CHECK (id = 1),
+                  admin_token_hash TEXT NOT NULL,
+                  created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS devices (
+                  id TEXT PRIMARY KEY,
+                  name TEXT NOT NULL,
+                  source TEXT NOT NULL DEFAULT 'client',
+                  token_hash TEXT NOT NULL UNIQUE,
+                  created_at TEXT NOT NULL,
+                  revoked_at TEXT,
+                  last_seen_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS pairing_codes (
+                  code TEXT PRIMARY KEY,
+                  expires_at TEXT NOT NULL,
+                  used_at TEXT,
+                  attempts INTEGER NOT NULL DEFAULT 0,
+                  created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS events (
+                  event_id TEXT PRIMARY KEY,
+                  type TEXT NOT NULL,
+                  ts TEXT NOT NULL,
+                  end_ts TEXT,
+                  source TEXT NOT NULL,
+                  device_id TEXT,
+                  payload_json TEXT NOT NULL,
+                  day TEXT NOT NULL,
+                  received_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_events_day ON events(day, ts);
+                CREATE INDEX IF NOT EXISTS idx_events_type ON events(type, day);
+                CREATE TABLE IF NOT EXISTS source_status (
+                  source TEXT PRIMARY KEY,
+                  last_event_at TEXT,
+                  status TEXT NOT NULL DEFAULT 'ok',
+                  detail TEXT,
+                  updated_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS timeline_days (
+                  date TEXT PRIMARY KEY,
+                  generated_at TEXT NOT NULL,
+                  payload_json TEXT NOT NULL,
+                  stale INTEGER NOT NULL DEFAULT 0,
+                  error TEXT
+                );
+                CREATE TABLE IF NOT EXISTS daily_snapshots (
+                  date TEXT PRIMARY KEY,
+                  generated_at TEXT NOT NULL,
+                  payload_json TEXT NOT NULL,
+                  stale INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS reminders (
+                  id INTEGER PRIMARY KEY CHECK (id = 1),
+                  updated_at TEXT NOT NULL,
+                  payload_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS plan_context (
+                  id INTEGER PRIMARY KEY CHECK (id = 1),
+                  updated_at TEXT NOT NULL,
+                  payload_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS drafts (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  date TEXT NOT NULL,
+                  kind TEXT NOT NULL,
+                  created_at TEXT NOT NULL,
+                  payload_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS audit (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  ts TEXT NOT NULL,
+                  actor TEXT,
+                  action TEXT NOT NULL,
+                  detail TEXT
+                );
+                """
+            )
+
+    # ---------------- auth / audit ----------------
+    def audit(self, actor: str, action: str, detail: str = "") -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO audit(ts, actor, action, detail) VALUES (?,?,?,?)",
+                (now_iso(), actor, action, detail[:500]),
+            )
+
+    def has_owner(self) -> bool:
+        with self._connect() as conn:
+            return conn.execute("SELECT COUNT(*) c FROM owners").fetchone()["c"] > 0
+
+    def bootstrap(self, setup_secret: str) -> dict[str, Any]:
+        if self.has_owner():
+            raise HttpError(409, "already_bootstrapped", "Hub 已完成初始化，setup 接口已关闭")
+        if not setup_secret or not hmac.compare_digest(setup_secret, self.setup_secret):
+            raise HttpError(403, "forbidden", "setup_secret 不正确")
+        token = "pfc_admin_" + secrets.token_hex(24)
+        token_file = self.secrets_dir / "admin_token"
+        token_file.write_text(token, encoding="utf-8")
+        try:
+            os.chmod(token_file, 0o600)
+        except OSError:
+            pass
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO owners(id, admin_token_hash, created_at) VALUES (1, ?, ?)",
+                (sha256_hex(token), now_iso()),
+            )
+        self.audit("admin", "bootstrap")
+        return {"ok": True, "admin_token": token, "api_version": API_VERSION}
+
+    def _admin_token_hash(self) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT admin_token_hash FROM owners WHERE id=1").fetchone()
+            return row["admin_token_hash"] if row else None
+
+    def _device_by_token(self, token: str) -> dict[str, Any] | None:
+        if not token:
+            return None
+        th = sha256_hex(token)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM devices WHERE token_hash=? AND revoked_at IS NULL", (th,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def authenticate(self, token: str) -> dict[str, str]:
+        token = (token or "").strip()
+        if token.startswith("Bearer "):
+            token = token[7:].strip()
+        admin_hash = self._admin_token_hash()
+        if admin_hash and token and hmac.compare_digest(sha256_hex(token), admin_hash):
+            return {"role": "admin", "device_id": "admin"}
+        dev = self._device_by_token(token)
+        if dev:
+            with self._connect() as conn:
+                conn.execute("UPDATE devices SET last_seen_at=? WHERE id=?", (now_iso(), dev["id"]))
+            return {"role": "device", "device_id": dev["id"], "device_name": dev["name"], "source": dev["source"]}
+        raise HttpError(401, "unauthorized", "缺少或无效的设备令牌")
+
+    def demo_session(self, client_ip: str) -> dict[str, Any]:
+        if not self.demo_mode:
+            raise HttpError(403, "forbidden", "demo session disabled")
+        if client_ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            raise HttpError(403, "forbidden", "demo session only available on loopback")
+        token_file = self.secrets_dir / "admin_token"
+        if not token_file.exists():
+            raise HttpError(409, "not_bootstrapped", "请先调用 /api/v1/bootstrap 初始化")
+        return {"admin_token": token_file.read_text(encoding="utf-8").strip(), "api_version": API_VERSION}
+
+    def create_pair_code(self, actor: str) -> dict[str, Any]:
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        created = datetime.now(local_tz())
+        expires = created + timedelta(minutes=10)
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO pairing_codes(code, expires_at, used_at, attempts, created_at) VALUES (?,?,NULL,0,?)",
+                (code, expires.isoformat(timespec="seconds"), created.isoformat(timespec="seconds")),
+            )
+        self.audit(actor, "pair.code.create")
+        return {"code": code, "expires_at": expires.isoformat(timespec="seconds")}
+
+    def redeem_pair_code(self, code: str, device_name: str, source: str = "client") -> dict[str, Any]:
+        code = str(code or "").strip()
+        device_name = clean_text(device_name, 60) or "未命名设备"
+        source = clean_text(source, 20) or "client"
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM pairing_codes WHERE code=?", (code,)).fetchone()
+            latest = row or conn.execute(
+                "SELECT * FROM pairing_codes WHERE used_at IS NULL ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                if latest and latest["attempts"] + 1 >= 5:
+                    conn.execute("UPDATE pairing_codes SET attempts=attempts+1 WHERE code=?", (latest["code"],))
+                    conn.commit()
+                    raise HttpError(423, "pair_locked", "配对失败次数过多，配对码已锁定")
+                if latest:
+                    conn.execute("UPDATE pairing_codes SET attempts=attempts+1 WHERE code=?", (latest["code"],))
+                    conn.commit()
+                raise HttpError(400, "invalid_request", "配对码无效")
+            if row["used_at"] or parse_dt(row["expires_at"]) < datetime.now(local_tz()):
+                raise HttpError(400, "invalid_request", "配对码已过期或已使用")
+            if row["attempts"] >= 5:
+                raise HttpError(423, "pair_locked", "配对失败次数过多，配对码已锁定")
+            device_id = "dev_" + secrets.token_hex(6)
+            token = "pfc_dev_" + secrets.token_hex(32)
+            now = now_iso()
+            conn.execute(
+                "INSERT INTO devices(id, name, source, token_hash, created_at) VALUES (?,?,?,?,?)",
+                (device_id, device_name, source, sha256_hex(token), now),
+            )
+            conn.execute("UPDATE pairing_codes SET used_at=? WHERE code=?", (now, code))
+        self.audit("pair", "pair.redeem", f"{device_id}:{device_name}")
+        return {"device_id": device_id, "device_name": device_name, "device_token": token}
+
+    def list_devices(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, name, source, created_at, revoked_at, last_seen_at FROM devices ORDER BY created_at DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def revoke_device(self, device_id: str, actor: str) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT id FROM devices WHERE id=?", (device_id,)).fetchone()
+            if not row:
+                raise HttpError(404, "not_found", "设备不存在")
+            conn.execute("UPDATE devices SET revoked_at=? WHERE id=?", (now_iso(), device_id))
+        self.audit(actor, "device.revoke", device_id)
+        return {"ok": True, "device_id": device_id}
+
+    # ---------------- ingest ----------------
+    def ingest_batch(self, auth: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+        events = body.get("events")
+        if not isinstance(events, list):
+            raise HttpError(400, "invalid_request", "events 必须为数组")
+        if len(events) > 500:
+            raise HttpError(413, "payload_too_large", "单批事件不能超过 500 条")
+        device_id = body.get("device_id") or auth.get("device_id")
+        accepted, duplicates = 0, 0
+        now = datetime.now(local_tz())
+        with self._connect() as conn:
+            for ev in events:
+                if not isinstance(ev, dict):
+                    raise HttpError(400, "invalid_request", "event 必须是对象")
+                event_id = str(ev.get("event_id") or "").strip()
+                event_type = str(ev.get("type") or "").strip()
+                ts = str(ev.get("ts") or "").strip()
+                source = str(ev.get("source") or "").strip() or auth.get("source", "client")
+                if not event_id or len(event_id) > 128 or not ts:
+                    raise HttpError(400, "invalid_request", "event_id 与 ts 必填")
+                if event_type not in EVENT_TYPES:
+                    raise HttpError(400, "unsupported_event_type", f"不支持的事件类型：{event_type}")
+                try:
+                    dt = parse_dt(ts)
+                    end_ts = str(ev.get("end_ts") or "").strip() or None
+                    if end_ts:
+                        parse_dt(end_ts)
+                except Exception:
+                    raise HttpError(400, "invalid_request", "ts/end_ts 必须是 ISO 8601 时间")
+                if dt > now + timedelta(minutes=10) or dt < now - timedelta(days=365):
+                    raise HttpError(400, "invalid_request", "事件时间超出允许范围")
+                payload = ev.get("payload")
+                if not isinstance(payload, dict):
+                    raise HttpError(400, "invalid_request", "payload 必须是对象")
+                try:
+                    payload = redact_payload(event_type, payload)
+                except ValueError as exc:
+                    raise HttpError(400, "invalid_request", str(exc))
+                day = dt.date().isoformat()
+                cur = conn.execute(
+                    """INSERT OR IGNORE INTO events(event_id,type,ts,end_ts,source,device_id,payload_json,day,received_at)
+                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (event_id, event_type, ts, end_ts, source, device_id,
+                     json.dumps(payload, ensure_ascii=False), day, now_iso()),
+                )
+                if cur.rowcount:
+                    accepted += 1
+                    conn.execute(
+                        """INSERT INTO source_status(source,last_event_at,status,detail,updated_at) VALUES (?,?,?,?,?)
+                           ON CONFLICT(source) DO UPDATE SET last_event_at=excluded.last_event_at,
+                           status='ok', detail=excluded.detail, updated_at=excluded.updated_at""",
+                        (source, ts, "ok", event_type, now_iso()),
+                    )
+                else:
+                    duplicates += 1
+        self.audit(str(device_id), "ingest.batch", f"accepted={accepted},duplicates={duplicates}")
+        return {"ok": True, "accepted": accepted, "duplicates": duplicates, "received": len(events)}
+
+    # ---------------- timeline ----------------
+    def _load_events(self, day: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM events WHERE day=? ORDER BY ts ASC", (day,)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = json.loads(item.pop("payload_json"))
+            result.append(item)
+        return result
+
+    def _build_timeline(self, day: str) -> dict[str, Any]:
+        events = self._load_events(day)
+        tz = local_tz()
+        day_start = datetime.fromisoformat(day + "T00:00:00").replace(tzinfo=tz)
+        day_end = day_start + timedelta(days=1)
+        items: list[dict[str, Any]] = []
+        gaps: list[dict[str, Any]] = []
+        summary: dict[str, Any] = {
+            "sleep_minutes": None, "first_place": None, "last_place": None,
+            "stay_minutes": 0, "trip_minutes": 0, "trip_modes": [], "places_visited": [],
+            "voice_count": 0, "voice_minutes": 0, "tasks_done": None, "tasks_total": None,
+            "workout_minutes": 0, "reading_minutes": 0, "pc_minutes": 0, "phone_minutes": 0,
+            "notifications": 0, "sources": {},
+        }
+        seen_types: dict[str, int] = {}
+        places_seen: list[str] = []
+        trip_modes: set[str] = set()
+
+        def add_item(kind: str, start: datetime, end: datetime, title: str, text: str,
+                     ref: str, confidence: str = "high", important: bool | None = None) -> None:
+            if start < day_start:
+                start = day_start
+            if end > day_end:
+                end = day_end
+            if end < start:
+                end = start
+            idx = len(items) + 1
+            items.append({
+                "id": f"{kind}-{idx:03d}-{start.strftime('%H%M')}",
+                "kind": kind,
+                "start": start.isoformat(timespec="seconds"),
+                "end": end.isoformat(timespec="seconds"),
+                "title": title,
+                "summary": text,
+                "ref": ref,
+                "confidence": confidence,
+                "important": bool(important if important is not None else kind in {"voice", "task", "sleep", "workout"}),
+            })
+
+        # Track durations from consecutive location points
+        loc_events = [e for e in events if e["type"] == "location"]
+        for i, e in enumerate(events):
+            p = e["payload"]
+            ts = parse_dt(e["ts"])
+            end = parse_dt(e["end_ts"]) if e["end_ts"] else None
+            t = e["type"]
+            seen_types[t] = seen_types.get(t, 0) + 1
+            ref = f"event:{e['event_id']}"
+            if t == "health":
+                hours = p.get("hours")
+                sleep_min = int(round(float(hours) * 60)) if isinstance(hours, (int, float)) else None
+                if sleep_min:
+                    summary["sleep_minutes"] = sleep_min
+                detail = []
+                if sleep_min:
+                    detail.append(f"睡眠 {sleep_min // 60} 小时 {sleep_min % 60} 分")
+                if p.get("steps"):
+                    detail.append(f"步数 {int(p['steps'])}")
+                wake = end or ts
+                start = wake - timedelta(minutes=sleep_min or 0)
+                add_item("sleep", start, wake, "睡眠", " · ".join(detail) or "健康数据", ref)
+            elif t == "location":
+                mode = p.get("mode")
+                place = p.get("place") or "未知地点"
+                dur_min = p.get("minutes")
+                if end:
+                    minutes = int(round((end - ts).total_seconds() / 60))
+                elif isinstance(dur_min, (int, float)):
+                    minutes = int(round(float(dur_min)))
+                else:
+                    # derive from next event time, cap 180 min
+                    next_ts = parse_dt(events[i + 1]["ts"]) if i + 1 < len(events) else ts + timedelta(minutes=30)
+                    minutes = max(5, min(180, int(round((next_ts - ts).total_seconds() / 60))))
+                finish = end or (ts + timedelta(minutes=minutes))
+                if mode:
+                    trip_modes.add(str(mode))
+                    summary["trip_minutes"] += minutes
+                    add_item("trip", ts, finish, f"出行 · {mode}",
+                             f"前往{place}，约 {minutes} 分钟", ref, "medium", False)
+                else:
+                    summary["stay_minutes"] += minutes
+                    if place not in places_seen:
+                        places_seen.append(place)
+                    add_item("stay", ts, finish, f"停留 · {place}",
+                             f"停留约 {minutes} 分钟", ref, "high", minutes >= 45)
+            elif t == "usage":
+                minutes = int(round(float(p.get("minutes") or 0)))
+                app = p.get("app") or "未知应用"
+                if e["source"] == "android" or p.get("source_type") == "android":
+                    summary["phone_minutes"] += minutes
+                    platform = "手机"
+                else:
+                    summary["pc_minutes"] += minutes
+                    platform = "电脑"
+                add_item("window_focus", ts, end or ts + timedelta(minutes=minutes),
+                         f"{platform} · {app}", f"使用约 {minutes} 分钟", ref, "high", minutes >= 25)
+            elif t == "window":
+                title = p.get("title") or p.get("app") or "桌面窗口"
+                app = p.get("app") or "电脑"
+                minutes = int(round(float(p.get("minutes") or 0)))
+                summary["pc_minutes"] += minutes
+                add_item("window_focus", ts, end or ts + timedelta(minutes=max(minutes, 1)),
+                         f"窗口 · {app}", title, ref, "high", minutes >= 25)
+            elif t == "browser":
+                domain = p.get("domain") or ""
+                title = p.get("title") or domain or "网页"
+                minutes = max(int(p.get("minutes") or 1), 1)
+                summary["pc_minutes"] += minutes
+                add_item("browser_highlight", ts, end or ts + timedelta(minutes=minutes),
+                         f"浏览 · {domain or '网页'}", title, ref, "medium", False)
+            elif t == "voice.segment":
+                seconds = int(round(float(p.get("duration_sec") or 0)))
+                summary["voice_count"] += 1
+                summary["voice_minutes"] += int(round(seconds / 60))
+                snippet = p.get("summary") or p.get("transcript") or "语音记录"
+                add_item("voice", ts, end or ts + timedelta(seconds=max(seconds, 30)),
+                         "录音记录", clean_text(snippet, 160), ref, "high", True)
+            elif t == "notification":
+                summary["notifications"] += 1
+                group = p.get("app_group") or "通知"
+                body = p.get("body") or p.get("title") or ""
+                add_item("notification", ts, end or ts, f"{group}消息", clean_text(body, 120), ref, "medium", False)
+            elif t == "reading":
+                minutes = int(round(float(p.get("minutes_read") or 0)))
+                summary["reading_minutes"] += minutes
+                title = p.get("title") or p.get("app") or "阅读"
+                add_item("reading", ts, end or ts + timedelta(minutes=max(minutes, 1)),
+                         f"阅读 · {title}", f"阅读约 {minutes} 分钟", ref, "high", minutes >= 20)
+            elif t == "workout":
+                minutes = int(round(float(p.get("minutes_workout") or 0)))
+                summary["workout_minutes"] += minutes
+                add_item("workout", ts, end or ts + timedelta(minutes=max(minutes, 1)),
+                         "运动", f"运动约 {minutes} 分钟", ref, "high", True)
+            elif t == "task":
+                done = bool(p.get("task_done"))
+                title = p.get("task_title") or "任务"
+                if summary["tasks_total"] is None:
+                    summary["tasks_total"] = 0
+                    summary["tasks_done"] = 0
+                summary["tasks_total"] += 1
+                if done:
+                    summary["tasks_done"] += 1
+                add_item("task", ts, ts, ("已完成 · " if done else "任务 · ") + title,
+                         "任务" + ("完成" if done else "进行中"), ref, "high", True)
+            elif t == "calendar":
+                add_item("calendar", ts, end or ts + timedelta(minutes=30),
+                         p.get("title") or "日历事件", clean_text(p.get("summary") or "", 160), ref, "high", True)
+            elif t == "ai_doc":
+                title = p.get("title") or "AI 对话"
+                add_item("ai_doc", ts, end or ts, f"AI · {title}",
+                         clean_text(p.get("summary") or "", 160), ref, "medium", False)
+
+        # location endpoints
+        if loc_events:
+            first = loc_events[0]["payload"]
+            last = loc_events[-1]["payload"]
+            if first.get("mode"):
+                summary["first_place"] = "出行中"
+            else:
+                summary["first_place"] = first.get("place")
+            if last.get("mode"):
+                summary["last_place"] = "出行中"
+            else:
+                summary["last_place"] = last.get("place")
+            if not places_seen:
+                places_seen = sorted({str(e["payload"].get("place")) for e in loc_events
+                                      if not e["payload"].get("mode") and e["payload"].get("place")})
+        summary["places_visited"] = places_seen
+        summary["trip_modes"] = sorted(trip_modes)
+
+        # gaps for missing sources
+        source_groups = {
+            "health": {"health"},
+            "location": {"location"},
+            "usage": {"usage", "window", "browser"},
+            "voice": {"voice.segment"},
+            "reading": {"reading"},
+            "notification": {"notification"},
+        }
+        statuses: dict[str, str] = {}
+        present_types = {e["type"] for e in events}
+        for name, types in source_groups.items():
+            ok = bool(types & present_types)
+            statuses[name] = "ok" if ok else "missing"
+            if not ok and name in {"health", "location", "usage"}:
+                gaps.append({
+                    "start": day_start.isoformat(timespec="seconds"),
+                    "end": day_end.isoformat(timespec="seconds"),
+                    "source": name,
+                    "reason": {"health": "当天无睡眠/健康数据", "location": "当天无位置事件",
+                               "usage": "当天无电脑/手机使用数据"}[name],
+                })
+        summary["sources"] = statuses
+        if events:
+            # coarse event gaps > 4 hours between adjacent events (09:00-21:00)
+            pass
+
+        items.sort(key=lambda x: (x["start"], x["end"]))
+        gen = datetime.now(local_tz())
+        return {
+            "date": day,
+            "schema_version": SCHEMA_VERSION,
+            "generated_at": gen.isoformat(timespec="seconds"),
+            "refresh_interval_minutes": REFRESH_MINUTES,
+            "next_refresh_at": next_refresh_at(gen),
+            "stale": False,
+            "summary": summary,
+            "items": items,
+            "gaps": gaps,
+        }
+
+    def rebuild_day(self, day: str) -> dict[str, Any]:
+        validate_date(day)
+        with self._lock:
+            prev = self._get_stored_timeline(day)
+            try:
+                tl = self._build_timeline(day)
+                snap = {"date": day, "generated_at": tl["generated_at"], "summary": tl["summary"], "sources": tl["summary"]["sources"]}
+                with self._connect() as conn:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO timeline_days(date, generated_at, payload_json, stale, error) VALUES (?,?,?,0,NULL)",
+                        (day, tl["generated_at"], json.dumps(tl, ensure_ascii=False)),
+                    )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO daily_snapshots(date, generated_at, payload_json, stale) VALUES (?,?,?,0)",
+                        (day, tl["generated_at"], json.dumps(snap, ensure_ascii=False)),
+                    )
+                (self.files_dir / f"{day}.json").write_text(
+                    json.dumps(tl, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                return tl
+            except Exception as exc:
+                if prev is not None:
+                    prev["stale"] = True
+                    with self._connect() as conn:
+                        conn.execute(
+                            "UPDATE timeline_days SET stale=1, error=? WHERE date=?", (str(exc)[:300], day)
+                        )
+                    return prev
+                raise
+
+    def _get_stored_timeline(self, day: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM timeline_days WHERE date=?", (day,)).fetchone()
+        if not row:
+            return None
+        payload = json.loads(row["payload_json"])
+        payload["stale"] = bool(row["stale"])
+        if row["error"]:
+            payload["error"] = row["error"]
+        return payload
+
+    def get_timeline(self, day: str, force: bool = False) -> dict[str, Any]:
+        validate_date(day)
+        existing = self._get_stored_timeline(day)
+        if force or existing is None:
+            return self.rebuild_day(day)
+        # if today and next_refresh boundary passed, rebuild
+        if day == datetime.now(local_tz()).date().isoformat():
+            try:
+                if datetime.now(local_tz()) >= parse_dt(existing["next_refresh_at"]):
+                    return self.rebuild_day(day)
+            except Exception:
+                return self.rebuild_day(day)
+        return existing
+
+    def get_snapshot(self, day: str) -> dict[str, Any]:
+        tl = self.get_timeline(day)
+        return {
+            "date": day,
+            "generated_at": tl["generated_at"],
+            "stale": tl["stale"],
+            "summary": tl["summary"],
+            "sources": tl["summary"]["sources"],
+        }
+
+    def list_days(self, limit: int = 30) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT date, generated_at, payload_json, stale FROM timeline_days ORDER BY date DESC LIMIT ?",
+                (max(1, min(limit, 90)),),
+            ).fetchall()
+        result = []
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            result.append({
+                "date": row["date"],
+                "generated_at": row["generated_at"],
+                "stale": bool(row["stale"]),
+                "items": len(payload.get("items", [])),
+                "summary": payload.get("summary", {}),
+            })
+        return result
+
+    # ---------------- reminders / plan / brief ----------------
+    def put_reminders(self, payload: dict[str, Any]) -> dict[str, Any]:
+        items = payload.get("items")
+        if not isinstance(items, list):
+            raise HttpError(400, "invalid_request", "items 必须为数组")
+        clean_items = []
+        for item in items[:500]:
+            if not isinstance(item, dict):
+                continue
+            clean_items.append({
+                "id": clean_text(item.get("id"), 100),
+                "task_id": clean_text(item.get("task_id"), 100),
+                "kind": item.get("kind") if item.get("kind") in ("start", "due", "alarm") else "start",
+                "at": clean_text(item.get("at"), 40),
+                "title": clean_text(item.get("title"), 120),
+            })
+        stored = {"window_start": payload.get("window_start"), "window_end": payload.get("window_end"),
+                  "items": clean_items, "updated_at": now_iso()}
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO reminders(id, updated_at, payload_json) VALUES (1,?,?)",
+                (stored["updated_at"], json.dumps(stored, ensure_ascii=False)),
+            )
+        return stored
+
+    def get_reminders(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT payload_json FROM reminders WHERE id=1").fetchone()
+        if not row:
+            return {"window_start": None, "window_end": None, "items": [], "updated_at": None}
+        return json.loads(row["payload_json"])
+
+    def put_plan_context(self, payload: dict[str, Any]) -> dict[str, Any]:
+        raw = json.dumps(payload, ensure_ascii=False)
+        forbidden = ("\"lat\"", "\"lon\"", "\"transcript\"", "\"coordinates\"", "\"body\"")
+        if any(key in raw for key in forbidden):
+            raise HttpError(400, "invalid_request", "plan_context 不允许包含坐标、通知正文或语音转写")
+        if len(raw.encode("utf-8")) > 64 * 1024:
+            raise HttpError(413, "payload_too_large", "plan_context 超过 64KB")
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO plan_context(id, updated_at, payload_json) VALUES (1,?,?)",
+                (now_iso(), raw),
+            )
+        return {"ok": True, "updated_at": now_iso()}
+
+    def clear_plan_context(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM plan_context")
+        return {"ok": True}
+
+    def get_plan_context(self) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM plan_context WHERE id=1").fetchone()
+        return json.loads(row["payload_json"]) if row else None
+
+    def make_brief(self, day: str, kind: str = "rule") -> dict[str, Any]:
+        tl = self.get_timeline(day)
+        s = tl["summary"]
+        items = tl["items"]
+        suggestions: list[dict[str, Any]] = []
+        evidence = []
+
+        def add(title: str, detail: str, refs: list[str], confidence: str = "medium") -> None:
+            suggestions.append({
+                "id": f"sug-{len(suggestions) + 1}",
+                "title": title, "detail": detail, "evidence": refs, "confidence": confidence,
+                "auto_apply": False,
+            })
+            evidence.extend(refs)
+
+        sleep_item = next((i for i in items if i["kind"] == "sleep"), None)
+        if s.get("sleep_minutes") is not None and s["sleep_minutes"] < 360:
+            refs = [sleep_item["id"]] if sleep_item else []
+            add("上午安排轻量任务", f"昨晚睡眠约 {s['sleep_minutes']} 分钟，低于 6 小时。建议把高专注任务放到午后。", refs, "high")
+        totals = (s.get("pc_minutes") or 0) + (s.get("phone_minutes") or 0)
+        usage_items = [i["id"] for i in items if i["kind"] in ("window_focus", "browser_highlight")][:3]
+        if totals >= 480:
+            add("安排屏幕休息", f"当日屏幕使用约 {totals} 分钟，建议每 90 分钟起身活动 10 分钟。", usage_items, "medium")
+        if s.get("tasks_total") and (s.get("tasks_done") or 0) < s["tasks_total"]:
+            task_items = [i["id"] for i in items if i["kind"] == "task" and "已完成" not in i["title"]]
+            add("优先处理未完成任务", f"还有 {s['tasks_total'] - (s['tasks_done'] or 0)} 个任务未完成，建议只保留最重要的 1–2 项。", task_items, "high")
+        voice_item = next((i for i in items if i["kind"] == "voice"), None)
+        if voice_item:
+            add("整理语音记录", f"今天有 {s.get('voice_count', 0)} 条录音记录，可从中提取待办提案（需你确认后才写入）。", [voice_item["id"]], "medium")
+        if not suggestions:
+            add("保持当前节奏", "当天数据暂无明显风险，建议按计划推进并回顾完成情况。", [i["id"] for i in items[:2]], "low")
+        brief = {
+            "date": day, "kind": kind, "generated_at": now_iso(),
+            "summary": f"睡眠 {s.get('sleep_minutes') or 0} 分钟 · 完成任务 {s.get('tasks_done') or 0}/{s.get('tasks_total') or 0} · 屏幕 {(s.get('pc_minutes') or 0) + (s.get('phone_minutes') or 0)} 分钟",
+            "suggestions": suggestions,
+            "evidence": sorted(set(evidence)),
+            "no_auto_write": True,
+        }
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO drafts(date, kind, created_at, payload_json) VALUES (?,?,?,?)",
+                (day, kind, brief["generated_at"], json.dumps(brief, ensure_ascii=False)),
+            )
+        return brief
+
+    def backup(self) -> dict[str, Any]:
+        stamp = datetime.now(local_tz()).strftime("%Y%m%d-%H%M%S")
+        dest = self.backups_dir / f"pfc-backup-{stamp}.zip"
+        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+            if self.db_path.exists():
+                # use sqlite backup for consistent snapshot
+                tmp = self.data_dir / f".backup-{stamp}.sqlite"
+                with self._connect() as src, closing(sqlite3.connect(tmp)) as dst:
+                    src.backup(dst)
+                zf.write(tmp, arcname="data/pfc.sqlite")
+                tmp.unlink(missing_ok=True)
+            for f in self.files_dir.glob("*.json"):
+                zf.write(f, arcname=f"data/files/timeline/{f.name}")
+        self.audit("admin", "backup", dest.name)
+        return {"ok": True, "backup": str(dest), "bytes": dest.stat().st_size}
+
+    def health(self) -> dict[str, Any]:
+        return {"ok": True, "service": "pfc-hub", "api_version": API_VERSION,
+                "schema_version": SCHEMA_VERSION, "bootstrapped": self.has_owner(),
+                "time": now_iso()}
+
+    # ---------------- scheduler ----------------
+    def run_aggregation_once(self) -> None:
+        today = datetime.now(local_tz()).date()
+        for day in ((today - timedelta(days=1)).isoformat(), today.isoformat()):
+            try:
+                with self._connect() as conn:
+                    has_events = conn.execute("SELECT 1 FROM events WHERE day=? LIMIT 1", (day,)).fetchone()
+                if has_events:
+                    self.rebuild_day(day)
+            except Exception as exc:  # pragma: no cover - scheduler best effort
+                self.audit("scheduler", "aggregate.error", f"{day}:{exc}")
+
+    def start_scheduler(self) -> threading.Thread:
+        def loop() -> None:
+            while True:
+                now = datetime.now(local_tz())
+                nxt = parse_dt(next_refresh_at(now))
+                wait = max(1.0, (nxt - datetime.now(local_tz())).total_seconds() + 5)
+                time.sleep(min(wait, 60))
+                now2 = datetime.now(local_tz())
+                if now2 >= nxt:
+                    self.run_aggregation_once()
+        t = threading.Thread(target=loop, name="pfc-scheduler", daemon=True)
+        t.start()
+        return t
+
+
+def validate_date(day: str) -> None:
+    try:
+        parsed = date_cls.fromisoformat(day)
+        if parsed.isoformat() != day:
+            raise ValueError
+    except Exception:
+        raise HttpError(400, "invalid_request", "date 必须为 YYYY-MM-DD")
+
+
+class HubHandler(BaseHTTPRequestHandler):
+    server_version = "PFCHub/" + API_VERSION
+    hub: PfcHub
+    web_dir: Path
+
+    def log_message(self, fmt: str, *args: Any) -> None:  # quiet default logs (no payloads)
+        return
+
+    @property
+    def client_ip(self) -> str:
+        return self.client_address[0]
+
+    def _send(self, status: int, body: bytes, content_type: str = "application/json; charset=utf-8") -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except BrokenPipeError:
+            pass
+
+    def _json(self, status: int, payload: Any) -> None:
+        self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+    def _error(self, err: HttpError) -> None:
+        self._json(err.status, {"error": {"code": err.code, "message": err.message, "details": err.details}})
+
+    def _bearer(self) -> str:
+        return self.headers.get("Authorization", "")
+
+    def _auth(self, admin: bool = False) -> dict[str, str]:
+        try:
+            a = self.hub.authenticate(self._bearer())
+        except HttpError:
+            raise
+        if admin and a.get("role") != "admin":
+            raise HttpError(403, "forbidden", "需要 admin 令牌")
+        return a
+
+    def _read_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            raise HttpError(413, "payload_too_large", "请求体超过 1MB")
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            raise HttpError(400, "invalid_request", "JSON 格式错误")
+        if not isinstance(data, dict):
+            raise HttpError(400, "invalid_request", "请求体必须为 JSON 对象")
+        return data
+
+    def _serve_static(self, rel: str) -> None:
+        target = (self.web_dir / rel).resolve()
+        if not str(target).startswith(str(self.web_dir.resolve())) or not target.is_file():
+            self._json(404, {"error": {"code": "not_found", "message": "not found", "details": {}}})
+            return
+        ctype = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "application/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".svg": "image/svg+xml",
+        }.get(target.suffix.lower(), "application/octet-stream")
+        self._send(200, target.read_bytes(), ctype)
+
+    def do_GET(self) -> None:
+        try:
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+            if path == "/" or path == "/index.html":
+                return self._serve_static("index.html")
+            if path == "/m" or path == "/mobile.html":
+                return self._serve_static("mobile.html")
+            if path in ("/app.js", "/styles.css"):
+                return self._serve_static(path[1:])
+            if path == "/api/v1/health":
+                return self._json(200, self.hub.health())
+            if path == "/api/v1/demo/session":
+                return self._json(200, self.hub.demo_session(self.client_ip))
+            if path == "/api/v1/version":
+                return self._json(200, {"api_version": API_VERSION, "contract": "v0"})
+            if path == "/api/v1/auth/me":
+                return self._json(200, {"auth": self._auth()})
+            if path == "/api/v1/devices":
+                self._auth(admin=True)
+                return self._json(200, {"devices": self.hub.list_devices()})
+            if path == "/api/v1/reminders":
+                self._auth()
+                return self._json(200, self.hub.get_reminders())
+            if path == "/api/v1/plan-context":
+                self._auth(admin=True)
+                return self._json(200, {"plan_context": self.hub.get_plan_context()})
+            if path == "/api/v1/days":
+                self._auth()
+                limit = int((qs.get("limit") or ["30"])[0])
+                return self._json(200, {"days": self.hub.list_days(limit)})
+            m = re.fullmatch(r"/api/v1/timeline/(\d{4}-\d{2}-\d{2})", path)
+            if m:
+                self._auth()
+                force = (qs.get("refresh") or ["0"])[0] in ("1", "true")
+                return self._json(200, self.hub.get_timeline(m.group(1), force))
+            m = re.fullmatch(r"/api/v1/snapshots/(\d{4}-\d{2}-\d{2})", path)
+            if m:
+                self._auth()
+                return self._json(200, self.hub.get_snapshot(m.group(1)))
+            if path == "/api/v1/sources":
+                self._auth()
+                with self.hub._connect() as conn:
+                    rows = [dict(r) for r in conn.execute("SELECT * FROM source_status ORDER BY source").fetchall()]
+                return self._json(200, {"sources": rows})
+            if path == "/api/v1/audit":
+                self._auth(admin=True)
+                with self.hub._connect() as conn:
+                    rows = [dict(r) for r in conn.execute("SELECT ts,actor,action,detail FROM audit ORDER BY id DESC LIMIT 50").fetchall()]
+                return self._json(200, {"audit": rows})
+            if path == "/openapi.json":
+                contract = self.web_dir.parent.parent / "contracts" / "v0" / "openapi.yaml"
+                return self._json(200, {"openapi": "3.1.0", "info": {"title": "PFC Hub API", "version": API_VERSION},
+                                        "contract_file": str(contract.name) if contract.exists() else "contracts/v0/openapi.yaml"})
+            raise HttpError(404, "not_found", "路径不存在")
+        except HttpError as exc:
+            self._error(exc)
+        except Exception as exc:  # pragma: no cover
+            self._json(500, {"error": {"code": "internal_error", "message": str(exc)[:200], "details": {}}})
+
+    def do_POST(self) -> None:
+        try:
+            path = urllib.parse.urlsplit(self.path).path
+            body = self._read_json()
+            if path == "/api/v1/bootstrap":
+                return self._json(200, self.hub.bootstrap(str(body.get("setup_secret") or "")))
+            if path == "/api/v1/pair/redeem":
+                return self._json(200, self.hub.redeem_pair_code(
+                    body.get("code", ""), body.get("device_name", ""), body.get("source", "client")))
+            if path == "/api/v1/pair/codes":
+                auth = self._auth(admin=True)
+                return self._json(200, self.hub.create_pair_code(auth["device_id"]))
+            if path == "/api/v1/ingest/batch":
+                auth = self._auth()
+                return self._json(200, self.hub.ingest_batch(auth, body))
+            m = re.fullmatch(r"/api/v1/aggregate/(\d{4}-\d{2}-\d{2})", path)
+            if m:
+                self._auth(admin=True)
+                return self._json(200, self.hub.rebuild_day(m.group(1)))
+            m = re.fullmatch(r"/api/v1/agent/brief/(\d{4}-\d{2}-\d{2})", path)
+            if m:
+                self._auth()
+                return self._json(200, self.hub.make_brief(m.group(1), str(body.get("kind") or "rule")))
+            if path == "/api/v1/backup":
+                self._auth(admin=True)
+                return self._json(200, self.hub.backup())
+            raise HttpError(404, "not_found", "路径不存在")
+        except HttpError as exc:
+            self._error(exc)
+        except Exception as exc:  # pragma: no cover
+            self._json(500, {"error": {"code": "internal_error", "message": str(exc)[:200], "details": {}}})
+
+    def do_PUT(self) -> None:
+        try:
+            path = urllib.parse.urlsplit(self.path).path
+            body = self._read_json()
+            if path == "/api/v1/reminders":
+                self._auth()
+                return self._json(200, self.hub.put_reminders(body))
+            if path == "/api/v1/plan-context":
+                self._auth(admin=True)
+                return self._json(200, self.hub.put_plan_context(body))
+            raise HttpError(404, "not_found", "路径不存在")
+        except HttpError as exc:
+            self._error(exc)
+        except Exception as exc:  # pragma: no cover
+            self._json(500, {"error": {"code": "internal_error", "message": str(exc)[:200], "details": {}}})
+
+    def do_DELETE(self) -> None:
+        try:
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/api/v1/plan-context":
+                self._auth(admin=True)
+                return self._json(200, self.hub.clear_plan_context())
+            m = re.fullmatch(r"/api/v1/devices/([A-Za-z0-9_\-]+)", path)
+            if m:
+                auth = self._auth(admin=True)
+                return self._json(200, self.hub.revoke_device(m.group(1), auth["device_id"]))
+            raise HttpError(404, "not_found", "路径不存在")
+        except HttpError as exc:
+            self._error(exc)
+        except Exception as exc:  # pragma: no cover
+            self._json(500, {"error": {"code": "internal_error", "message": str(exc)[:200], "details": {}}})
+
+
+def create_server(host: str, port: int, data_dir: str | Path, setup_secret: str | None = None,
+                  demo_mode: bool = True) -> tuple[ThreadingHTTPServer, PfcHub]:
+    hub = PfcHub(data_dir, setup_secret=setup_secret, demo_mode=demo_mode)
+    handler_cls = type("BoundHubHandler", (HubHandler,), {
+        "hub": hub,
+        "web_dir": Path(__file__).parent / "web",
+    })
+    httpd = ThreadingHTTPServer((host, port), handler_cls)
+    httpd.daemon_threads = True
+    return httpd, hub
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="PFC Hub demo server")
+    parser.add_argument("--host", default=os.environ.get("PFC_HUB_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PFC_HUB_PORT", "8765")))
+    parser.add_argument("--data", default=os.environ.get("PFC_HUB_DATA", str(Path(__file__).parent / "data")))
+    parser.add_argument("--setup-secret", default=os.environ.get("PFC_SETUP_SECRET", "pfc-demo-setup"))
+    parser.add_argument("--no-demo-mode", action="store_true")
+    parser.add_argument("--no-scheduler", action="store_true")
+    args = parser.parse_args()
+    httpd, hub = create_server(args.host, args.port, args.data, args.setup_secret, not args.no_demo_mode)
+    if not args.no_scheduler:
+        hub.start_scheduler()
+    print(f"[pfc-hub] listening on http://{args.host}:{args.port} data={hub.data_dir}", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
