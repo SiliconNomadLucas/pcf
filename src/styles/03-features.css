@@ -1,0 +1,1559 @@
+/* pfc-obsidian 样式模块：03-features.css — 修改本文件后运行 npm run build 重新生成 styles.css */
+
+/* ==========================================================================
+   v0.2 扩展：实体颜色、拖拽、右键菜单、多选批量、撤销/回收站、搜索、
+   视图定制、项目分组、备注清单、提醒
+   ========================================================================== */
+
+.pfc-app .pfc-hue-red { --pfc-entity: var(--color-red, var(--pfc-priority-high)); }
+.pfc-app .pfc-hue-orange { --pfc-entity: var(--color-orange, var(--pfc-priority-med)); }
+.pfc-app .pfc-hue-yellow { --pfc-entity: var(--color-yellow, var(--pfc-priority-med)); }
+.pfc-app .pfc-hue-green { --pfc-entity: var(--color-green, var(--pfc-success)); }
+.pfc-app .pfc-hue-cyan { --pfc-entity: var(--color-cyan, var(--pfc-priority-low)); }
+.pfc-app .pfc-hue-blue { --pfc-entity: var(--color-blue, var(--pfc-priority-low)); }
+.pfc-app .pfc-hue-purple { --pfc-entity: var(--color-purple, var(--pfc-accent)); }
+.pfc-app .pfc-hue-pink { --pfc-entity: var(--color-pink, var(--pfc-accent)); }
+.pfc-app .pfc-hue-gray { --pfc-entity: var(--color-gray, var(--pfc-text-muted)); }
+
+.pfc-app .pfc-sidebar__list-item .svg-icon {
+  color: var(--pfc-entity, currentColor);
+}
+
+/* 拖拽 */
+.pfc-app .pfc-task__drag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 16px;
+  min-height: 24px;
+  margin-left: -4px;
+  color: var(--pfc-text-faint);
+  cursor: grab;
+  opacity: 0.5;
+}
+
+.pfc-app .pfc-task__drag:hover {
+  opacity: 1;
+  color: var(--pfc-text-muted);
+}
+
+.pfc-app .pfc-task.is-dragging {
+  opacity: 0.45;
+}
+
+.pfc-app .pfc-task.is-multi-selected {
+  background: color-mix(in srgb, var(--pfc-accent) 14%, transparent);
+  border-left-color: var(--pfc-accent);
+}
+
+.pfc-app .pfc-task.is-drop-before {
+  box-shadow: 0 -2px 0 0 var(--pfc-accent);
+}
+
+.pfc-app .pfc-task.is-drop-after {
+  box-shadow: 0 2px 0 0 var(--pfc-accent);
+}
+
+.pfc-app .pfc-group.is-drop-target {
+  outline: 2px dashed var(--pfc-accent);
+  outline-offset: -2px;
+  border-radius: var(--pfc-radius-md, 8px);
+  background: color-mix(in srgb, var(--pfc-accent) 6%, transparent);
+}
+
+.pfc-app .pfc-nav-item.is-drop-target {
+  outline: 2px dashed var(--pfc-accent);
+  outline-offset: -2px;
+}
+
+/* 扩展任务字段徽标 */
+.pfc-app .pfc-chip--estimate,
+.pfc-app .pfc-chip--spent,
+.pfc-app .pfc-chip--repeat,
+.pfc-app .pfc-chip--remind,
+.pfc-app .pfc-chip--section,
+.pfc-app .pfc-chip--notes {
+  background: var(--pfc-surface-muted);
+  color: var(--pfc-text-muted);
+}
+
+.pfc-app .pfc-chip--remind {
+  color: var(--pfc-warning);
+}
+
+/* 提醒横幅 */
+.pfc-app .pfc-reminders {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(640px, 100%);
+  margin: 0 auto;
+  padding: 8px 16px 0;
+  box-sizing: border-box;
+}
+
+.pfc-app .pfc-reminder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--pfc-border-strong);
+  border-left: 3px solid var(--pfc-warning);
+  border-radius: var(--pfc-radius-md, 8px);
+  background: color-mix(in srgb, var(--pfc-warning) 10%, var(--pfc-surface));
+}
+
+.pfc-app .pfc-reminder__text {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: var(--pfc-font-size);
+  color: var(--pfc-text);
+  overflow-wrap: anywhere;
+}
+
+.pfc-app .pfc-reminder__actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* 搜索栏 */
+.pfc-app .pfc-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(640px, 100%);
+  margin: 0 auto;
+  padding: 8px 16px 0;
+  box-sizing: border-box;
+}
+
+.pfc-app .pfc-search-bar__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--pfc-border);
+  border-radius: var(--pfc-radius-md, 8px);
+  background: var(--pfc-surface-muted);
+  color: var(--pfc-text);
+  font-size: var(--pfc-font-size);
+}
+
+.pfc-app .pfc-search-bar__input:focus {
+  outline: none;
+  border-color: var(--pfc-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pfc-accent) 25%, transparent);
+}
+
+.pfc-app .pfc-search-bar__count {
+  flex: 0 0 auto;
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+}
+
+.pfc-app .pfc-search-bar__close {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+}
+
+/* 视图选项浮层 */
+.pfc-app .pfc-view-panel {
+  position: absolute;
+  top: calc(var(--pfc-toolbar-height) + 4px);
+  right: 16px;
+  z-index: 25;
+  width: min(300px, calc(100% - 32px));
+  max-height: 70%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--pfc-border-strong);
+  border-radius: var(--pfc-radius-md, 8px);
+  background: var(--pfc-surface);
+  box-shadow: var(--shadow-l, 0 6px 24px rgba(0, 0, 0, 0.24));
+}
+
+.pfc-app .pfc-view-panel .pfc-popover__title {
+  font-weight: 600;
+  font-size: var(--pfc-font-size);
+}
+
+.pfc-app .pfc-view-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--pfc-font-size);
+}
+
+.pfc-app .pfc-view-row__label {
+  color: var(--pfc-text-muted);
+  flex: 0 0 auto;
+}
+
+.pfc-app .pfc-view-row select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+}
+
+.pfc-app .pfc-popover__wide-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+/* 批量操作栏 */
+.pfc-app .pfc-bulk-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: min(640px, 100%);
+  margin: 0 auto;
+  padding: 6px 16px;
+  box-sizing: border-box;
+  font-size: var(--pfc-font-size);
+}
+
+.pfc-app .pfc-bulk-bar__count {
+  margin-right: 4px;
+  color: var(--pfc-text-muted);
+  white-space: nowrap;
+}
+
+.pfc-app .pfc-btn--sm {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+/* 右键快捷菜单 */
+.pfc-app .pfc-context-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: min(300px, calc(100vw - 16px));
+  max-height: min(80vh, 520px);
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--pfc-border-strong);
+  border-radius: var(--pfc-radius-md, 8px);
+  background: var(--pfc-surface);
+  color: var(--pfc-text);
+  box-shadow: var(--shadow-l, 0 8px 28px rgba(0, 0, 0, 0.28));
+  font-size: var(--pfc-font-size);
+  cursor: default;
+}
+
+.pfc-app .pfc-context-menu__title {
+  padding: 2px 4px 4px;
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pfc-app .pfc-context-menu__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  padding: 3px 4px;
+}
+
+.pfc-app .pfc-context-menu__row--wrap {
+  flex-wrap: wrap;
+}
+
+.pfc-app .pfc-context-menu__label {
+  flex: 0 0 auto;
+  min-width: 42px;
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+}
+
+.pfc-app .pfc-context-menu__date {
+  height: 28px;
+  flex: 1 1 90px;
+  min-width: 0;
+}
+
+.pfc-app .pfc-context-menu__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--pfc-border);
+}
+
+.pfc-app .pfc-context-menu__item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--pfc-radius-sm, 6px);
+  background: transparent;
+  color: var(--pfc-text);
+  font-size: var(--pfc-font-size);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pfc-app .pfc-context-menu__item:hover {
+  background: var(--pfc-hover);
+}
+
+.pfc-app .pfc-context-menu__item--danger {
+  color: var(--pfc-danger);
+}
+
+.pfc-app .pfc-btn.is-active,
+.pfc-app .pfc-chip--toggle.is-active {
+  background: var(--pfc-accent);
+  color: var(--pfc-accent-text);
+  border-color: transparent;
+}
+
+/* 回收站 / 实体 / 分组弹窗 */
+.pfc-app .pfc-modal__card--wide {
+  width: min(560px, 100%);
+  max-height: 80vh;
+  overflow: auto;
+}
+
+.pfc-app .pfc-recent-list,
+.pfc-app .pfc-entity-list,
+.pfc-app .pfc-section-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pfc-app .pfc-recent-row,
+.pfc-app .pfc-entity-row,
+.pfc-app .pfc-section-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border: 1px solid var(--pfc-border);
+  border-radius: var(--pfc-radius-sm, 6px);
+  background: var(--pfc-surface-muted);
+}
+
+.pfc-app .pfc-recent-row__info {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pfc-app .pfc-recent-row__title {
+  color: var(--pfc-text);
+  font-size: var(--pfc-font-size);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pfc-app .pfc-recent-row__meta {
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+}
+
+.pfc-app .pfc-entity-row__name,
+.pfc-app .pfc-section-row input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.pfc-app .pfc-entity-color-select {
+  flex: 0 0 72px;
+  width: 72px;
+}
+
+.pfc-app .pfc-entity-category-select {
+  flex: 0 0 92px;
+  width: 92px;
+}
+
+.pfc-app .pfc-entity-group-title {
+  padding: 4px 2px 0;
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.pfc-app .pfc-entity-group-title:first-child {
+  padding-top: 0;
+}
+
+.pfc-app .pfc-tag-category-options {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pfc-app .pfc-tag-category-option {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--pfc-border);
+  border-radius: 999px;
+  background: var(--pfc-surface-muted);
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+}
+
+.pfc-app .pfc-tag-category-option:hover {
+  background: var(--pfc-hover);
+  color: var(--pfc-text);
+}
+
+.pfc-app .pfc-tag-category-option.is-active {
+  border-color: var(--pfc-primary);
+  background: color-mix(in srgb, var(--pfc-primary) 14%, transparent);
+  color: var(--pfc-primary);
+  font-weight: 600;
+}
+
+.pfc-app .pfc-entity-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--pfc-border);
+}
+
+.pfc-app .pfc-entity-add input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.pfc-app .pfc-empty--sm {
+  padding: 10px;
+  font-size: var(--pfc-font-size);
+}
+
+/* 备注 Markdown / 清单 */
+.pfc-app .pfc-notes-editor {
+  width: 100%;
+  min-height: 84px;
+  resize: vertical;
+  font-family: var(--font-monospace, monospace);
+  line-height: 1.45;
+}
+
+.pfc-app .pfc-notes-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px dashed var(--pfc-border);
+  border-radius: var(--pfc-radius-sm, 6px);
+  background: var(--pfc-surface-muted);
+  font-size: var(--pfc-font-size);
+  min-height: 32px;
+}
+
+.pfc-app .pfc-notes-preview__empty {
+  color: var(--pfc-text-faint);
+}
+
+.pfc-app .pfc-note-line {
+  color: var(--pfc-text);
+  overflow-wrap: anywhere;
+}
+
+.pfc-app .pfc-note-line--h1 { font-size: 1.25em; font-weight: 600; }
+.pfc-app .pfc-note-line--h2 { font-size: 1.15em; font-weight: 600; }
+.pfc-app .pfc-note-line--h3,
+.pfc-app .pfc-note-line--h4,
+.pfc-app .pfc-note-line--h5,
+.pfc-app .pfc-note-line--h6 { font-weight: 600; }
+.pfc-app .pfc-note-line--bullet { padding-left: 4px; }
+.pfc-app .pfc-note-line--blank { min-height: 6px; }
+
+.pfc-app .pfc-note-line--check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pfc-app .pfc-note-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--pfc-border-strong);
+  border-radius: 4px;
+  background: var(--pfc-surface);
+  color: var(--pfc-accent-text);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pfc-app .pfc-note-check.is-checked {
+  background: var(--pfc-accent);
+  border-color: var(--pfc-accent);
+}
+
+.pfc-app .pfc-notes-add {
+  width: 100%;
+  margin-top: 6px;
+}
+
+/* 移动端适配（新组件） */
+@media (max-width: 640px) {
+  .pfc-app .pfc-task__drag {
+    width: 20px;
+    min-height: 44px;
+  }
+
+  .pfc-app .pfc-search-bar__input,
+  .pfc-app .pfc-bulk-bar .pfc-btn--sm,
+  .pfc-app .pfc-context-menu .pfc-btn--sm {
+    min-height: 44px;
+  }
+
+  .pfc-app .pfc-context-menu {
+    left: 8px !important;
+    right: 8px;
+    top: auto !important;
+    bottom: 8px;
+    width: auto;
+    max-height: 70vh;
+  }
+
+  .pfc-app .pfc-context-menu__row {
+    flex-wrap: wrap;
+  }
+
+  .pfc-app .pfc-context-menu__item {
+    min-height: 44px;
+  }
+
+  .pfc-app .pfc-view-panel {
+    left: 8px;
+    right: 8px;
+    width: auto;
+  }
+
+  .pfc-app .pfc-modal__card--wide {
+    width: 100%;
+  }
+}
+
+
+/* ==========================================================================
+   窄窗口详情栏：与任务列同层挤压（不再 absolute 抽屉覆盖任务列）
+   ========================================================================== */
+
+.pfc-app {
+  position: relative;
+}
+
+/* 详情栏在任意窗口宽度下都与任务栏同层挤压（不再 absolute 覆盖任务栏右侧）；
+   只有侧栏收缩 / 隐藏与详情栏最大宽度按面板容器宽度分档。宽度用 cqw（面板宽度的百分比）
+   而不是 vw，避免 Obsidian 侧栏占位导致任务列被压成 0。 */
+.pfc-app.is-drawer-open {
+  flex-direction: row;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.pfc-app.is-drawer-open .pfc-shell {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  height: 100%;
+}
+
+.pfc-app.is-drawer-open .pfc-drawer-layer {
+  position: relative;
+  inset: auto;
+  z-index: 22;
+  display: flex;
+  flex: 0 0 min(var(--pfc-drawer-width, 360px), 42cqw);
+  width: min(var(--pfc-drawer-width, 360px), 42cqw);
+  min-width: 0;
+  height: 100%;
+  max-height: 100%;
+  pointer-events: auto;
+}
+
+.pfc-app.is-drawer-open .pfc-drawer-backdrop {
+  display: none;
+}
+
+.pfc-app.is-drawer-open .pfc-drawer {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: 100%;
+  border-left: 1px solid var(--pfc-border);
+  box-shadow: none;
+  background: var(--pfc-surface);
+}
+
+.pfc-app.is-drawer-open .pfc-drawer__body {
+  padding-left: 12px;
+  padding-right: 12px;
+}
+
+@container pfc-pane (max-width: 960px) {
+  /* 抽屉打开时压缩侧栏，给任务列保留可视空间（三栏均不重叠） */
+  .pfc-app.is-drawer-open .pfc-sidebar {
+    flex: 0 0 min(var(--pfc-sidebar-width), 26cqw);
+    width: min(var(--pfc-sidebar-width), 26cqw);
+    min-width: 0;
+  }
+}
+
+/* 面板 <= 760px：侧栏本身已是可开关的窄屏抽屉；若同时打开详情，隐藏侧栏把空间让给“任务列 + 详情”两栏 */
+@container pfc-pane (max-width: 760px) {
+  .pfc-app.is-drawer-open .pfc-sidebar {
+    display: none;
+  }
+
+  .pfc-app.is-drawer-open .pfc-drawer-layer {
+    flex-basis: min(var(--pfc-drawer-width, 320px), 46cqw);
+    width: min(var(--pfc-drawer-width, 320px), 46cqw);
+  }
+
+  .pfc-app.is-drawer-open .pfc-main {
+    min-width: 0;
+  }
+}
+
+/* 面板极窄（<= 520px）：详情栏最多占一半，其余留给任务列表 */
+@container pfc-pane (max-width: 520px) {
+  .pfc-app.is-drawer-open .pfc-drawer-layer {
+    flex-basis: 52cqw;
+    width: 52cqw;
+  }
+
+  .pfc-app.is-drawer-open .pfc-drawer__body {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}
+
+/* ==========================================================================
+   V010-11 ~ V010-19 视图与交互补齐样式
+   ========================================================================== */
+
+/* V010-11 视图选项分组 / 标签筛选 */
+.pfc-app .pfc-view-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+  border-top: 1px solid var(--pfc-border);
+}
+
+.pfc-app .pfc-view-group__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pfc-text-muted);
+}
+
+.pfc-app .pfc-view-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+.pfc-app .pfc-view-tags .pfc-view-row__label {
+  flex: 0 0 100%;
+}
+
+.pfc-app .pfc-chip--toggle {
+  cursor: pointer;
+  border: 1px solid var(--pfc-border);
+  background: var(--pfc-surface-muted);
+  color: var(--pfc-text-muted);
+  font-family: inherit;
+  font-size: inherit;
+  height: auto;
+  min-height: 22px;
+  padding: 2px 8px;
+}
+
+.pfc-app .pfc-chip--toggle.is-active {
+  background: var(--pfc-accent);
+  color: var(--pfc-accent-text);
+  border-color: transparent;
+}
+
+/* V010-12 任务行悬停操作 / 详情扩展 */
+.pfc-app .pfc-task__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.pfc-app .pfc-task:hover .pfc-task__actions,
+.pfc-app .pfc-task:focus-within .pfc-task__actions,
+.pfc-app .pfc-task.is-selected .pfc-task__actions,
+.pfc-app .pfc-task.is-running .pfc-task__actions {
+  opacity: 1;
+}
+
+.pfc-app .pfc-task__action {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  color: var(--pfc-text-muted);
+}
+
+.pfc-app .pfc-task__action:hover {
+  background: var(--pfc-hover);
+  color: var(--pfc-text);
+}
+
+.pfc-app .pfc-task__play.is-running {
+  color: var(--pfc-accent);
+}
+
+.pfc-app .pfc-task.is-wont-do .pfc-task__title {
+  text-decoration: line-through;
+  color: var(--pfc-text-faint);
+}
+
+.pfc-app .pfc-chip--wont-do {
+  background: color-mix(in srgb, var(--pfc-warning) 16%, transparent);
+  color: var(--pfc-warning);
+}
+
+.pfc-app .pfc-chip--timer-running {
+  background: color-mix(in srgb, var(--pfc-accent) 16%, transparent);
+  color: var(--pfc-accent);
+}
+
+.pfc-app .pfc-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: var(--pfc-radius-sm, 6px);
+  background: var(--pfc-surface-muted);
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+}
+
+.pfc-app .pfc-detail-meta__label {
+  color: var(--pfc-text-faint);
+}
+
+.pfc-app .pfc-detail-quick-dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: -2px;
+}
+
+.pfc-app .pfc-time-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pfc-app .pfc-time-progress__bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--pfc-surface-muted);
+  overflow: hidden;
+}
+
+.pfc-app .pfc-time-progress__fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--pfc-accent);
+  transition: width 120ms ease;
+}
+
+.pfc-app .pfc-time-progress__fill.is-over {
+  background: var(--pfc-danger);
+}
+
+.pfc-app .pfc-time-progress__text {
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+}
+
+.pfc-app .pfc-detail-attachment {
+  align-self: flex-start;
+}
+
+/* 顶栏计时指示器 */
+.pfc-app .pfc-timer-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--pfc-border);
+  border-radius: 999px;
+  background: var(--pfc-surface-muted);
+  color: var(--pfc-text);
+  font-size: 12px;
+  max-width: 190px;
+  cursor: pointer;
+}
+
+.pfc-app .pfc-timer-indicator__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 88px;
+}
+
+.pfc-app .pfc-timer-indicator__time {
+  font-variant-numeric: tabular-nums;
+  color: var(--pfc-accent);
+}
+
+/* 右键菜单补充 */
+.pfc-app .pfc-context-menu__inline-input {
+  flex: 1 1 110px;
+  min-width: 0;
+  height: 26px;
+  min-height: 26px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.pfc-app .pfc-context-menu__item {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pfc-app .pfc-context-menu__shortcut {
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  flex: 0 0 auto;
+}
+
+/* V010-14 规划表列 */
+.pfc-app .pfc-planner {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 12px;
+  align-items: flex-start;
+}
+
+.pfc-app .pfc-planner__col {
+  flex: 0 0 176px;
+  width: 176px;
+  max-width: 176px;
+  border: 1px solid var(--pfc-border);
+  border-radius: var(--pfc-radius-md, 8px);
+  background: var(--pfc-surface-muted);
+  padding: 6px;
+}
+
+.pfc-app .pfc-planner__col.is-today {
+  border-color: var(--pfc-accent);
+}
+
+.pfc-app .pfc-planner__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 2px 6px;
+  cursor: default;
+}
+
+.pfc-app .pfc-planner__header .pfc-group__title {
+  flex: 1 1 100%;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.pfc-app .pfc-planner__capacity {
+  flex: 1 1 auto;
+  font-size: 11px;
+  color: var(--pfc-text-muted);
+}
+
+.pfc-app .pfc-planner__capacity.is-over {
+  color: var(--pfc-danger);
+  font-weight: 600;
+}
+
+.pfc-app .pfc-planner__add {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.pfc-app .pfc-planner__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 30px;
+}
+
+.pfc-app .pfc-planner__body .pfc-task {
+  padding: 4px 6px;
+  border-radius: var(--pfc-radius-sm, 6px);
+  border-left: none;
+  background: var(--pfc-surface);
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.pfc-app .pfc-planner__body .pfc-task__drag {
+  display: none;
+}
+
+.pfc-app .pfc-planner__body .pfc-task__actions {
+  display: none;
+}
+
+.pfc-app .pfc-planner__empty {
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  padding: 8px 2px;
+  text-align: center;
+}
+
+/* V010-15 日程 */
+.pfc-app .pfc-schedule {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pfc-app .pfc-schedule__bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pfc-app .pfc-schedule__title {
+  margin: 0;
+  font-size: var(--pfc-font-size-title);
+  min-width: 150px;
+}
+
+.pfc-app .pfc-schedule__modes {
+  display: inline-flex;
+  margin-left: auto;
+  border: 1px solid var(--pfc-border);
+  border-radius: var(--pfc-radius-md, 8px);
+  overflow: hidden;
+}
+
+.pfc-app .pfc-segment-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  background: var(--pfc-surface);
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pfc-app .pfc-segment-btn.is-active {
+  background: var(--pfc-accent);
+  color: var(--pfc-accent-text);
+}
+
+.pfc-app .pfc-schedule__allday {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px dashed var(--pfc-border);
+  border-radius: var(--pfc-radius-md, 8px);
+  background: var(--pfc-surface-muted);
+}
+
+.pfc-app .pfc-schedule__allday-label {
+  font-size: 12px;
+  color: var(--pfc-text-muted);
+}
+
+.pfc-app .pfc-schedule__empty {
+  padding: 10px;
+  color: var(--pfc-text-muted);
+  text-align: center;
+  border: 1px dashed var(--pfc-border);
+  border-radius: var(--pfc-radius-md, 8px);
+}
+
+.pfc-app .pfc-schedule__timeline {
+  position: relative;
+  border: 1px solid var(--pfc-border);
+  border-radius: var(--pfc-radius-md, 8px);
+  overflow: hidden;
+  background: var(--pfc-surface);
+}
+
+.pfc-app .pfc-schedule__hour {
+  position: relative;
+  display: flex;
+  min-height: 44px;
+  border-top: 1px solid var(--pfc-border);
+}
+
+.pfc-app .pfc-schedule__hour:first-child {
+  border-top: none;
+}
+
+.pfc-app .pfc-schedule__hour-label {
+  flex: 0 0 52px;
+  padding: 4px 6px;
+  font-size: 11px;
+  color: var(--pfc-text-faint);
+  font-variant-numeric: tabular-nums;
+  border-right: 1px solid var(--pfc-border);
+}
+
+.pfc-app .pfc-schedule__slot {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 3px 6px;
+}
+
+.pfc-app .pfc-schedule__event {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--pfc-radius-sm, 6px);
+  background: color-mix(in srgb, var(--pfc-accent) 12%, var(--pfc-surface));
+  border-left: 3px solid var(--pfc-accent);
+  cursor: pointer;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.pfc-app .pfc-schedule__event.is-done {
+  opacity: 0.55;
+}
+
+.pfc-app .pfc-schedule__event.is-done .pfc-schedule__event-title {
+  text-decoration: line-through;
+}
+
+.pfc-app .pfc-schedule__check {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+}
+
+.pfc-app .pfc-schedule__event-time {
+  flex: 0 0 auto;
+  color: var(--pfc-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pfc-app .pfc-schedule__event-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pfc-app .pfc-schedule__now-line {
+  position: absolute;
+  left: 52px;
+  right: 0;
+  height: 2px;
+  background: var(--pfc-danger);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.pfc-app .pfc-schedule__week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pfc-app .pfc-schedule__day-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  min-height: 90px;
+  padding: 6px;
+  border: 1px solid var(--pfc-border);
+  border-radius: var(--pfc-radius-md, 8px);
+  background: var(--pfc-surface);
+}
+
+.pfc-app .pfc-schedule__day-col.is-today,
+.pfc-app .pfc-schedule__month-cell.is-today {
+  border-color: var(--pfc-accent);
+  background: color-mix(in srgb, var(--pfc-accent) 6%, var(--pfc-surface));
+}
+
+.pfc-app .pfc-schedule__day-head {
+  border: none;
+  background: transparent;
+  color: var(--pfc-text);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  padding: 2px;
+  cursor: pointer;
+}
+
+.pfc-app .pfc-schedule__none {
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  text-align: center;
+  padding: 6px 0;
+}
+
+.pfc-app .pfc-schedule__month-head {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  font-size: 11px;
+  color: var(--pfc-text-muted);
+  text-align: center;
+}
+
+.pfc-app .pfc-schedule__month {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.pfc-app .pfc-schedule__month-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  min-height: 72px;
+  padding: 4px;
+  border: 1px solid var(--pfc-border);
+  border-radius: var(--pfc-radius-sm, 6px);
+  background: var(--pfc-surface);
+  overflow: hidden;
+}
+
+.pfc-app .pfc-schedule__month-cell.is-out {
+  opacity: 0.45;
+}
+
+.pfc-app .pfc-schedule__month-day {
+  font-size: 11px;
+  color: var(--pfc-text-muted);
+}
+
+.pfc-app .pfc-schedule__event--dot {
+  padding: 2px 4px;
+  font-size: 10px;
+  border-left-width: 2px;
+}
+
+.pfc-app .pfc-schedule__more {
+  font-size: 10px;
+  color: var(--pfc-text-faint);
+}
+
+/* V010-18 看板 */
+.pfc-app .pfc-board {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pfc-app .pfc-board__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pfc-app .pfc-board__title {
+  margin: 0;
+  font-size: var(--pfc-font-size-title);
+}
+
+.pfc-app .pfc-board__hint {
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+  flex: 1 1 120px;
+}
+
+.pfc-app .pfc-board__field-select {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 110px;
+  height: 28px;
+}
+
+.pfc-app .pfc-board__cols {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  align-items: flex-start;
+  padding-bottom: 12px;
+}
+
+.pfc-app .pfc-board__col {
+  flex: 0 0 210px;
+  width: 210px;
+  min-height: 120px;
+  padding: 6px;
+  border: 1px solid var(--pfc-border);
+  border-radius: var(--pfc-radius-md, 8px);
+  background: var(--pfc-surface-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pfc-app .pfc-board__col.is-drop-target,
+.pfc-app .pfc-matrix__quad.is-drop-target,
+.pfc-app .pfc-group.is-drop-target {
+  outline: 2px dashed var(--pfc-accent);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--pfc-accent) 7%, var(--pfc-surface-muted));
+}
+
+.pfc-app .pfc-board__col-header,
+.pfc-app .pfc-matrix__quad-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.pfc-app .pfc-board__col-count,
+.pfc-app .pfc-matrix__quad-count {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--pfc-surface);
+  color: var(--pfc-text-muted);
+  font-weight: 400;
+  font-size: 11px;
+}
+
+.pfc-app .pfc-board__col-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pfc-app .pfc-board__col-body .pfc-task {
+  background: var(--pfc-surface);
+  border-radius: var(--pfc-radius-sm, 6px);
+  padding: 5px 6px;
+  flex-wrap: wrap;
+}
+
+.pfc-app .pfc-board__col-body .pfc-task__drag {
+  display: none;
+}
+
+.pfc-app .pfc-board__col-empty,
+.pfc-app .pfc-matrix__quad-empty {
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  text-align: center;
+  padding: 12px 4px;
+  border: 1px dashed var(--pfc-border);
+  border-radius: var(--pfc-radius-sm, 6px);
+}
+
+/* V010-18 艾森豪威尔矩阵 */
+.pfc-app .pfc-matrix {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pfc-app .pfc-matrix__hint {
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+}
+
+.pfc-app .pfc-matrix__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pfc-app .pfc-matrix__quad {
+  min-height: 130px;
+  padding: 8px;
+  border: 1px solid var(--pfc-border);
+  border-radius: var(--pfc-radius-md, 8px);
+  background: var(--pfc-surface-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pfc-app .pfc-matrix__quad--urgent-important {
+  border-top: 3px solid var(--pfc-danger);
+}
+
+.pfc-app .pfc-matrix__quad--not-urgent-important {
+  border-top: 3px solid var(--pfc-accent);
+}
+
+.pfc-app .pfc-matrix__quad--urgent-not-important {
+  border-top: 3px solid var(--pfc-warning);
+}
+
+.pfc-app .pfc-matrix__quad-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pfc-app .pfc-matrix__quad-body .pfc-task {
+  background: var(--pfc-surface);
+  border-radius: var(--pfc-radius-sm, 6px);
+  padding: 5px 6px;
+  flex-wrap: wrap;
+}
+
+.pfc-app .pfc-matrix__quad-body .pfc-task__drag {
+  display: none;
+}
+
+/* V010-16 完成一天 */
+.pfc-app .pfc-finish-day {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 16px;
+}
+
+.pfc-app .pfc-finish-project {
+  border-top: 1px solid color-mix(in srgb, var(--pfc-border) 70%, transparent);
+}
+
+.pfc-app .pfc-finish-day__summary {
+  color: var(--pfc-text);
+  font-size: var(--pfc-font-size);
+  padding: 8px;
+  border-radius: var(--pfc-radius-sm, 6px);
+  background: var(--pfc-surface-muted);
+}
+
+.pfc-app .pfc-finish-day__sub {
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+}
+
+.pfc-app .pfc-finish-day__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 36vh;
+  overflow-y: auto;
+}
+
+.pfc-app .pfc-finish-day__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 1px solid var(--pfc-border);
+  border-radius: var(--pfc-radius-sm, 6px);
+  background: var(--pfc-surface-muted);
+  cursor: pointer;
+}
+
+.pfc-app .pfc-finish-day__task {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pfc-app .pfc-finish-day__note {
+  min-height: 48px;
+  resize: vertical;
+}
+
+/* V010-17 专注模式 */
+.pfc-app .pfc-focus {
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--background-primary) 88%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.pfc-app .pfc-focus__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: min(420px, 100%);
+  padding: 24px 18px;
+  border: 1px solid var(--pfc-border-strong);
+  border-radius: var(--pfc-radius-lg, 10px);
+  background: var(--pfc-surface);
+  box-shadow: var(--shadow-l, 0 8px 28px rgba(0, 0, 0, 0.24));
+  text-align: center;
+}
+
+.pfc-app .pfc-focus__eyebrow {
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.pfc-app .pfc-focus__task {
+  margin: 0;
+  font-size: var(--pfc-font-size-title);
+}
+
+.pfc-app .pfc-focus__time {
+  font-size: 44px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--pfc-accent);
+  line-height: 1.1;
+}
+
+.pfc-app .pfc-focus__progress {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--pfc-surface-muted);
+  overflow: hidden;
+}
+
+.pfc-app .pfc-focus__progress-fill {
+  height: 100%;
+  background: var(--pfc-accent);
+}
+
+.pfc-app .pfc-focus__meta {
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+}
+
+.pfc-app .pfc-focus__actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* 新组件移动端适配 */
+@media (max-width: 760px) {
+  .pfc-app .pfc-task__actions {
+    opacity: 1;
+  }
+
+  .pfc-app .pfc-task__action {
+    width: 32px;
+    height: 32px;
+    min-height: 32px;
+  }
+
+  .pfc-app .pfc-planner {
+    flex-direction: column;
+    overflow-x: visible;
+  }
+
+  .pfc-app .pfc-planner__col {
+    flex: 1 1 auto;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .pfc-app .pfc-board__cols {
+    flex-direction: column;
+    overflow-x: visible;
+  }
+
+  .pfc-app .pfc-board__col {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+
+  .pfc-app .pfc-matrix__grid {
+    grid-template-columns: 1fr;
+  }
+
+  .pfc-app .pfc-schedule__week,
+  .pfc-app .pfc-schedule__month,
+  .pfc-app .pfc-schedule__month-head {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pfc-app .pfc-schedule__month-head {
+    display: none;
+  }
+
+  .pfc-app .pfc-finish-day__btn,
+  .pfc-app .pfc-focus__actions .pfc-btn,
+  .pfc-app .pfc-schedule__bar .pfc-btn {
+    min-height: 44px;
+  }
+
+  .pfc-app .pfc-board__field-select {
+    height: 40px;
+  }
+
+  .pfc-app .pfc-detail-quick-dates .pfc-chip--toggle {
+    min-height: 36px;
+  }
+}
+

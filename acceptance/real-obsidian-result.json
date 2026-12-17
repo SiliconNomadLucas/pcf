@@ -1,0 +1,308 @@
+{
+  "generatedAt": "2026-12-17T13:38:35.665Z",
+  "mode": "desktop-real-obsidian-e2e",
+  "mobile": "not-tested-by-explicit-request",
+  "obsidianVersion": null,
+  "target": {
+    "title": "app://obsidian.md/index.html",
+    "url": "app://obsidian.md/index.html"
+  },
+  "today": "2026-12-17",
+  "total": 58,
+  "passed": 58,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "A1 真实 Obsidian 中打开插件视图，标题为今天且副标题含今天日期",
+      "ok": true,
+      "detail": "[\"今天\",\"2026-12-17 周四\"]"
+    },
+    {
+      "name": "A2 空数据时显示空态说明与添加任务入口，且无已移除的 Shift+A 旧提示",
+      "ok": true,
+      "detail": "今天没有任务点击“添加任务”，输入标题后回车即可添加。添加任务"
+    },
+    {
+      "name": "A3 SP 布局骨架：侧栏 + 主区 + 绿色添加按钮，今日/收件箱/规划表/日程/全部等导航存在",
+      "ok": true,
+      "detail": "[\"今天\",\"收件箱\",\"规划表\",\"日程\",\"全部\",\"艾森豪威尔矩阵\",\"看板\",\"#职业发展\",\"#个人事业\",\"#学习认知\",\"#健康生活\",\"#财务管理\"]"
+    },
+    {
+      "name": "A4 顶栏仅保留加号/专注/计时/提醒/视图选项，无撤销/搜索/回收站，添加按钮提示无旧快捷键",
+      "ok": true,
+      "detail": "[[\"open-add\",\"open-focus\",\"toggle-timer-selected\",\"open-reminders\",\"toggle-view-panel\"],null,\"添加任务\"]"
+    },
+    {
+      "name": "A5 侧栏页脚为搜索/回收站/设置，快捷键帮助旧入口不存在",
+      "ok": true,
+      "detail": "[[\"open-search\",\"open-recently-deleted\",\"open-plugin-settings\"],false]"
+    },
+    {
+      "name": "A6 默认标签已含高/中/低优先级且不含旧版「优先级」",
+      "ok": true,
+      "detail": "职业发展|个人事业|学习认知|健康生活|财务管理|人际关系|生活管理|休闲娱乐|重要|紧急|高优先级|中优先级|低优先级|习惯|纪念日|生日|购物车|书籍|电影|旅行"
+    },
+    {
+      "name": "A7 初始夹具非任务内容未被插件改动，视图为活动叶子",
+      "ok": true,
+      "detail": "{\"same\":true,\"active\":true}"
+    },
+    {
+      "name": "A8 界面不显示“即将推出/未开发”占位功能与占位入口",
+      "ok": true,
+      "detail": "{\"placeholders\":[],\"hasComingSoonText\":false,\"hasComingSoonSection\":false}"
+    },
+    {
+      "name": "B1 侧栏创建标签：类型/图标/名称保存并生成可读 Markdown 镜像",
+      "ok": true,
+      "detail": "{\"name\":\"验收标签\",\"color\":\"cyan\",\"category\":\"attribute\",\"icon\":\"zap\"}"
+    },
+    {
+      "name": "B2 侧栏创建项目文件夹并显示在侧栏",
+      "ok": true,
+      "detail": "{\"id\":\"pf_mxrltggf_nsuov\",\"title\":\"工作区\",\"parentId\":null}"
+    },
+    {
+      "name": "B3 创建项目写入属性（颜色/开始/截止/文件夹/标签）且同步到 Markdown",
+      "ok": true,
+      "detail": "{\"name\":\"验收项目\",\"color\":\"red\",\"archived\":false,\"status\":\"active\",\"folderId\":\"pf_mxrltggf_nsuov\",\"startDate\":\"2026-12-17\",\"dueDate\":\"2026-12-18\",\"tags\":[\"验收标签\"]}"
+    },
+    {
+      "name": "B4 悬停编辑按钮打开单实体编辑弹窗，项目标签为多选网格且可关闭",
+      "ok": true,
+      "detail": "{\"opened\":true,\"grid\":true}"
+    },
+    {
+      "name": "B5 项目/标签权威存储为 PFC/projects 与 PFC/tags Markdown，data.json 不再保存实体副本",
+      "ok": true,
+      "detail": "{\"dataJsonHasEntityCopies\":false}"
+    },
+    {
+      "name": "C1 空态按钮打开 Add bar 且输入框聚焦；空标题提示且不创建任务",
+      "ok": true,
+      "detail": "{\"focused\":true,\"hint\":\"请输入任务标题\",\"count\":0}"
+    },
+    {
+      "name": "C2 Enter 连续添加：保持打开、清空并继续聚焦",
+      "ok": true,
+      "detail": "{\"open\":true,\"cleared\":true,\"focused\":true}"
+    },
+    {
+      "name": "C3 短语法解析：标题/标签/计划/截止写入 Markdown 且任务行显示 chips",
+      "ok": true,
+      "detail": "{\"task\":{\"indent\":0,\"checked\":false,\"title\":\"写周报\",\"raw\":\"- [ ] 写周报 #工作 ⏳ 2026-12-17 📅 2026-12-19 %% pfc: {\\\"pfc_id\\\":\\\"pfc_455eb61f-5a04-4387-a7b7-21796778f08a\\\",\\\"project\\\":null,\\\"priority\\\":null,\\\"scheduled\\\":\\\"2026-12-17\\\",\\\"due\\\":\\\"2026-12-19\\\",\\\"tags\\\":[\\\"工作\\\"],\\\"created\\\":\\\"2026-12-17T13:37:43.302Z\\\",\\\"completedAt\\\":null,\\\"parent\\\":null} %%\",\"meta\":{\"pfc_id\":\"pfc_455eb61f-5a04-4387-a7b7-217"
+    },
+    {
+      "name": "C4 属性面板：项目输入聚焦、chip 出现且可清除；优先级/标签随任务写盘",
+      "ok": true,
+      "detail": "{\"pfc_id\":\"pfc_bf5b86f5-d232-4f51-b80d-062772214206\",\"project\":\"验收项目\",\"priority\":\"high\",\"scheduled\":\"2026-12-17\",\"due\":null,\"tags\":[\"重要\"],\"created\":\"2026-12-17T13:37:45.120Z\",\"completedAt\":null,\"parent\":null}"
+    },
+    {
+      "name": "C5 任务行显示项目/优先级 chips",
+      "ok": true,
+      "detail": "{\"id\":\"pfc_bf5b86f5-d232-4f51-b80d-062772214206\",\"title\":\"整理笔记\",\"done\":false,\"depth\":\"0\",\"selected\":true,\"project\":\"验收项目\",\"scheduled\":\"2026-12-17\",\"due\":null,\"priority\":\"高\",\"metaText\":\"验收项目#重要2026-12-17高\",\"group\":\"today\"}"
+    },
+    {
+      "name": "C6 默认添加到末尾；切顶部后新任务位于最前并持久化偏好，切回恢复",
+      "ok": true,
+      "detail": "{\"bottom\":[\"底部任务\"],\"top\":[\"顶部任务\",\"写周报\",\"整理笔记\"],\"pref\":false}"
+    },
+    {
+      "name": "C7 Esc 关闭 Add bar；Shift+A 不触发（无快捷键）；点击外部关闭",
+      "ok": true,
+      "detail": "{\"esc\":true,\"shiftA\":true,\"outside\":true}"
+    },
+    {
+      "name": "D1 任务分组：逾期任务在 from-previous，今天任务在 today",
+      "ok": true,
+      "detail": "[[\"顶部任务\",\"today\"],[\"写周报\",\"today\"],[\"整理笔记\",\"today\"],[\"底部任务\",\"today\"],[\"缴电费\",\"today\"],[\"逾期任务\",\"from-previous\"]]"
+    },
+    {
+      "name": "D2 今天视图的视图选项可打开面板，并按标签 #工作 筛选仅显示写周报，再次点击取消",
+      "ok": true,
+      "detail": "[\"写周报\"]"
+    },
+    {
+      "name": "D3 收件箱仅显示无项目任务，有项目的整理笔记被排除",
+      "ok": true,
+      "detail": "顶部任务|写周报|底部任务|逾期任务|明日计划|缴电费"
+    },
+    {
+      "name": "D4 侧栏选择项目进入项目视图，只显示该项目任务",
+      "ok": true,
+      "detail": "{\"heading\":\"项目 · 验收项目\",\"titles\":[\"整理笔记\"]}"
+    },
+    {
+      "name": "D5 规划表按日期分组显示明日任务，且隐藏右上角视图选项按钮/面板",
+      "ok": true,
+      "detail": "{\"heading\":\"规划表\",\"hasTomorrow\":true,\"tomorrowRows\":[\"date:2026-12-18\"],\"hasViewOptions\":false,\"hasPanel\":false}"
+    },
+    {
+      "name": "D6 日程视图可切换日/周/月且隐藏视图选项按钮",
+      "ok": true,
+      "detail": "{\"heading\":\"日程\",\"exists\":true,\"hasViewOptions\":false,\"modes\":[\"day\",\"week\",\"month\"]}"
+    },
+    {
+      "name": "D7 全部视图显示跨项目未完成任务并恢复视图选项",
+      "ok": true,
+      "detail": "顶部任务|写周报|整理笔记|底部任务|逾期任务|明日计划|缴电费"
+    },
+    {
+      "name": "D8 搜索栏可搜索任务并关闭清空",
+      "ok": true,
+      "detail": "[\"明日计划\"]"
+    },
+    {
+      "name": "D9 侧栏页脚回收站可打开空回收站弹窗并关闭",
+      "ok": true
+    },
+    {
+      "name": "E1 勾选完成写入 completedAt 并移入 Done 组，Done 默认折叠且带计数",
+      "ok": true,
+      "detail": "{\"done\":\"2026-12-17T13:37:58.183Z\",\"collapsed\":true,\"count\":\"1\",\"gone\":true}"
+    },
+    {
+      "name": "E2 展开 Done 组显示删除线与已完成勾选状态；取消完成清空 completedAt 并回到 Today 原相对顺序",
+      "ok": true,
+      "detail": "{\"undone\":null,\"order\":[\"顶部任务\",\"写周报\",\"整理笔记\",\"底部任务\",\"缴电费\",\"逾期任务\"]}"
+    },
+    {
+      "name": "E3 详情栏字段齐全（含标签选择器）并支持编辑标题/优先级写回 Markdown 和任务行",
+      "ok": true,
+      "detail": "{\"title\":\"整理笔记（改）\",\"meta\":{\"pfc_id\":\"pfc_bf5b86f5-d232-4f51-b80d-062772214206\",\"project\":\"验收项目\",\"priority\":\"low\",\"scheduled\":\"2026-12-17\",\"due\":null,\"tags\":[\"重要\"],\"created\":\"2026-12-17T13:37:45.120Z\",\"completedAt\":null,\"parent\":null},\"row\":{\"id\":\"pfc_bf5b86f5-d232-4f51-b80d-062772214206\",\"title\":\"整理笔记（改）\",\"done\":false,\"depth\":\"0\",\"selected\":true,\"project\":\"验收项目\",\"scheduled\":\"2026-12-17\",\"due\":null"
+    },
+    {
+      "name": "E4 空标题校验不写盘并提示错误，恢复后正常保存",
+      "ok": true,
+      "detail": "{\"same\":true,\"snack\":\"任务标题不能为空\"}"
+    },
+    {
+      "name": "E5 底部纯文本备注只写入任务独立 md（权威），Todo.md 不再双写 notes",
+      "ok": true,
+      "detail": "{\"notesInTodoMeta\":false,\"todoHasAnyNotesField\":false,\"itemHas\":true,\"itemTail\":\"ted: \\\"2026-12-17T13:37:45.120Z\\\"\\ncompleted_at: null\\ntime_estimate_min: 0\\ntime_spent_min: 0\\narchived: false\\n---\\n\\n# 整理笔记\\n\\n<!-- 结构化字段由 PFC/Todo.md 自动生成并维护；仅下方「## 备注」正文为权威内容，可直接编辑。 -->\\n\\n- [ ] 整理笔记 ⏳ 2026-12-17 #重要\\n\\n## 备注\\n\\n# 会议纪要\\n- [ ] 跟进\\n**重点**\\n\"}"
+    },
+    {
+      "name": "E6 详情栏添加一层子任务（parent + 2 空格缩进），子任务完成不联动父任务，详情栏复选框/删除线即时生效",
+      "ok": true,
+      "detail": "{\"children\":[{\"title\":\"收集数据\",\"parent\":\"pfc_bf5b86f5-d232-4f51-b80d-062772214206\",\"indent\":2},{\"title\":\"确认数字\",\"parent\":\"pfc_bf5b86f5-d232-4f51-b80d-062772214206\",\"indent\":2}],\"doneShown\":true,\"styled\":true}"
+    },
+    {
+      "name": "E7 子任务随父折叠/展开，详情关闭按钮生效",
+      "ok": true,
+      "detail": "{\"closed\":true,\"before\":2,\"hidden\":0}"
+    },
+    {
+      "name": "E8 双击标题行内编辑：聚焦、Enter 保存、Esc 取消不写盘",
+      "ok": true,
+      "detail": "{\"focused\":true,\"saved\":\"整理笔记（改）\",\"cancelled\":true}"
+    },
+    {
+      "name": "E9 右键菜单可打开、无快捷键提示、Esc 可关闭",
+      "ok": true,
+      "detail": "{\"open\":true,\"noHint\":true,\"closed\":true}"
+    },
+    {
+      "name": "E10 删除任务后从文件移除并显示撤销 Snackbar，点击撤销恢复任务",
+      "ok": true,
+      "detail": "{\"deleted\":true,\"snack\":\"已删除「顶部任务」撤销\",\"restored\":true}"
+    },
+    {
+      "name": "F1 艾森豪威尔矩阵 4 象限面板与任务卡片渲染正常",
+      "ok": true,
+      "detail": "{\"heading\":\"艾森豪威尔矩阵\",\"cols\":4,\"hasTask\":true}"
+    },
+    {
+      "name": "F2 默认看板视图可切换并显示 3 列",
+      "ok": true,
+      "detail": "{\"heading\":\"看板\",\"cols\":3}"
+    },
+    {
+      "name": "F3 创建自定义视图：添加面板、规则菜单分组、保存后写入设置并关闭编辑器",
+      "ok": true,
+      "detail": "{\"matrix\":{\"heading\":\"艾森豪威尔矩阵\",\"cols\":4,\"hasTask\":true},\"kanban\":{\"heading\":\"看板\",\"cols\":3},\"editorOpen\":true,\"panelAdded\":true,\"ruleMenuGroups\":5,\"afterSave\":{\"editorClosed\":true,\"saved\":true}}"
+    },
+    {
+      "name": "G1 重复任务弹窗可打开、选择每日重复并保存到 Markdown",
+      "ok": true,
+      "detail": "{\"repeat\":\"daily\",\"cycle\":\"day\"}"
+    },
+    {
+      "name": "G2 时间估算弹窗写回估时/已用时间，并添加其他日期工作日志",
+      "ok": true,
+      "detail": "{\"timeEstimate\":60,\"timeSpent\":45,\"worklog\":[{\"date\":\"2026-12-16\",\"minutes\":30,\"at\":\"2026-12-17T13:38:17.197Z\"}]}"
+    },
+    {
+      "name": "G3 截止日期弹窗写回 due/dueTime/remindAt（提前 10 分钟）",
+      "ok": true,
+      "detail": "{\"due\":\"2026-12-18\",\"dueTime\":\"14:30\",\"remindAt\":\"2026-12-18T06:20:00.000Z\"}"
+    },
+    {
+      "name": "G4 工作日志统计与 CSV 导出状态可用",
+      "ok": true,
+      "detail": "{\"open\":true,\"total\":\"30m\",\"status\":\"已导出 CSV：1 条记录（pfc-worklog-2026-12-17.csv）\"}"
+    },
+    {
+      "name": "G5 截止提醒进入提醒中心；稍后 30 分钟写回未来 remindAt，清除后为空",
+      "ok": true,
+      "detail": "{\"badge\":true,\"rows\":2,\"snoozed\":\"2026-12-17T14:08:22.898Z\",\"cleared\":null}"
+    },
+    {
+      "name": "G6 专注模式显示当前任务、可暂停计时并“完成并结束”完成任务",
+      "ok": true,
+      "detail": "{\"open\":true,\"paused\":true,\"closed\":true,\"done\":\"2026-12-17T13:38:25.560Z\"}"
+    },
+    {
+      "name": "G7 完成一天弹窗：3 个标签页/顺延入口/评估星级/备注写回摘要并关闭",
+      "ok": true,
+      "detail": "{\"open\":true,\"tabs\":[\"1. 回顾任务\",\"2. 评估\",\"3. 计划明天\"],\"moveLeftovers\":true,\"impactActive\":true,\"closed\":true,\"summaryInMd\":true,\"noteInMd\":true}"
+    },
+    {
+      "name": "H1 真实 Obsidian 设置页插件标签可打开：4 个分类页签、8 个分组、字段齐全且无快捷键残留",
+      "ok": true,
+      "detail": "{\"opened\":true,\"tabs\":[\"general\",\"tasks\",\"time\",\"data\"],\"sections\":8,\"fieldCount\":44,\"hasFileField\":true,\"hasDayBoundary\":true,\"searchCount\":\"1 项匹配\",\"emptyDisplay\":\"none\",\"clearWorks\":true,\"hasShortcutText\":false}"
+    },
+    {
+      "name": "H2 设置搜索可过滤「备份」并显示匹配计数，清除按钮恢复",
+      "ok": true,
+      "detail": "{\"count\":\"1 项匹配\",\"clear\":true,\"empty\":\"none\"}"
+    },
+    {
+      "name": "H3 外部修改任务文件后 2 秒内刷新视图，保留非任务手写内容",
+      "ok": true,
+      "detail": "{\"seen\":true,\"elapsed\":276}"
+    },
+    {
+      "name": "H4 禁用/重新启用插件（等价重启）后任务与元数据不丢，Markdown 保持完整",
+      "ok": true,
+      "detail": "{\"disabled\":true,\"rawUnchangedWhileDisabled\":true,\"beforeCount\":10,\"afterCount\":10,\"titlesIdentical\":true,\"viewExists\":true}"
+    },
+    {
+      "name": "H5 底层 Markdown 可读：任务备注仅存于独立 md，项目/标签 md 可读且重启后从 md 恢复",
+      "ok": true,
+      "detail": "{\"itemPresent\":true,\"itemHasNotes\":true,\"itemHasTitle\":true,\"projectHasName\":true,\"tagHasName\":true,\"projectRestored\":true,\"tagRestored\":true,\"noteRestoredFromItemMd\":true}"
+    },
+    {
+      "name": "H5b data.json 只保存设置/UI 状态，重启后仍无 projectEntities/tagEntities 副本",
+      "ok": true,
+      "detail": "{\n  \"dataSchemaVersion\": 2,\n  \"taskFilePath\": \"PFC/Todo.md\",\n  \"defaultProject\": null,\n  \"addToBottom\": true,\n  \"confirmDelete\": false,\n  \"dayBoundary\": \"04:00\",\n  \"showPlaceholders\": true,\n  \"shortcutsEnabled\": true,\n  "
+    },
+    {
+      "name": "H6 删除插件目录（卸载）后任务文件未被删除/改写，仍为可读 Markdown 复选框清单",
+      "ok": true,
+      "detail": "{\"rawSame\":true,\"rawChangedOnDisable\":true,\"taskCount\":10,\"metaValid\":true,\"hasNotes\":true,\"hasSummary\":true}"
+    },
+    {
+      "name": "I1 全程无未捕获异常/控制台错误",
+      "ok": true,
+      "detail": "{\"runtimeErrors\":[],\"consoleErrors\":[]}"
+    },
+    {
+      "name": "I2 插件运行过程无外部 HTTP(S) 网络请求",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "runtimeErrors": [],
+  "consoleErrors": [],
+  "externalHttpRequests": []
+}

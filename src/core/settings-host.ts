@@ -1,0 +1,23 @@
+import type { PfcSettings } from './settings';
+
+/**
+ * 设置页宿主接口（V010-06）：设置页 UI 只通过此接口读写设置/打开/重载文件，
+ * 不直接触碰存储实现，便于在 Node + jsdom 中测试。
+ */
+export interface PfcSettingsHost {
+  getSettings(): PfcSettings;
+  /** 持久化部分设置并立即应用到存储/视图/命令；返回最新设置。 */
+  updateSettings(patch: Partial<PfcSettings>): Promise<PfcSettings>;
+  /** 打开当前任务文件（不存在时创建）。 */
+  openTaskFile(): Promise<void>;
+  /** 强制从磁盘重新加载当前任务文件并刷新视图。 */
+  reloadTaskFile(): Promise<void>;
+  /** 导出全量 JSON 备份（设置 + 任务 Markdown）；可选（旧宿主/测试可缺省）。 */
+  exportBackup?(): Promise<{ fileName: string; content: string }>;
+  /** 导入 JSON 备份。 */
+  importBackup?(json: string): Promise<{ tasksImported: number; settingsImported: boolean }>;
+  /** 删除所有任务（保留项目/标签/文件夹/设置；不可撤销）。 */
+  clearAllTasks?(): Promise<{ tasksDeleted: number }>;
+  /** 重置所有数据（任务、实体、文件夹、看板、回收站等恢复到初始状态；不可撤销）。 */
+  resetAllData?(): Promise<void>;
+}

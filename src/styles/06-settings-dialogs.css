@@ -1,0 +1,1105 @@
+/* pfc-obsidian 样式模块：06-settings-dialogs.css — 修改本文件后运行 npm run build 重新生成 styles.css */
+
+/* ==========================================================================
+   V010-22：设置页视觉精修 / 项目完成与归档 / 回收站与筛选补齐
+   ========================================================================== */
+
+/* ---- 设置页：分组卡片（图标 + 标题 + 说明），行间分隔 ---- */
+.pfc-settings {
+  gap: var(--pfc-gap-md, 12px);
+  max-width: 780px;
+}
+
+.pfc-settings__header {
+  padding-bottom: 4px;
+}
+
+.pfc-settings__title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pfc-settings__logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-m, 8px);
+  background: color-mix(in srgb, var(--interactive-accent) 16%, transparent);
+  color: var(--interactive-accent);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.pfc-settings__title-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pfc-settings__title {
+  font-size: var(--font-ui-large, 20px);
+  line-height: 1.3;
+}
+
+.pfc-settings__backup-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-m, 8px);
+  line-height: 1.5;
+}
+
+.pfc-settings__backup-icon {
+  flex-shrink: 0;
+  color: var(--text-warning, var(--text-error));
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.pfc-settings__cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pfc-settings__section {
+  margin-top: 0;
+  border-radius: var(--radius-m, 10px);
+  background: var(--background-primary);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--background-modifier-box-shadow, var(--text-normal)) 8%, transparent);
+}
+
+.pfc-settings__section-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.pfc-settings__section-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
+  border-radius: var(--radius-s, 6px);
+  background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+  color: var(--interactive-accent);
+  font-size: 15px;
+}
+
+.pfc-settings__section-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pfc-settings__section-title {
+  margin: 0;
+  padding: 0;
+  border-bottom: none;
+  background: transparent;
+  color: var(--text-normal);
+  font-size: var(--font-ui-medium, 14px);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.pfc-settings__section-desc {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 12px);
+  line-height: 1.45;
+}
+
+.pfc-settings__section-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.pfc-settings__section-body .pfc-setting-row {
+  padding: 11px 14px;
+}
+
+.pfc-settings__section-body .pfc-setting-row:last-child {
+  border-bottom: none;
+}
+
+.pfc-setting-row--note {
+  background: color-mix(in srgb, var(--background-secondary) 45%, transparent);
+}
+
+.pfc-setting-row--note .pfc-setting-label {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.pfc-settings__button-row {
+  flex-shrink: 0;
+}
+
+.pfc-settings__footer {
+  position: sticky;
+  /* Obsidian 的 .vertical-tab-content 自带 padding-bottom: 64px，sticky 视口以内容盒为基准；
+     用 -64px 抵消，让保存栏真正贴住设置窗口底边，而不是悬在内容上方。 */
+  bottom: -64px;
+  padding: 10px 0 4px;
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+
+.pfc-settings .pfc-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s, 6px);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small, 13px);
+  cursor: pointer;
+}
+
+.pfc-settings .pfc-btn:hover {
+  background: var(--background-modifier-hover);
+}
+
+.pfc-settings .pfc-btn--accent {
+  border-color: transparent;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-weight: 600;
+}
+
+.pfc-settings .pfc-btn--accent:hover {
+  background: var(--interactive-accent-hover);
+}
+
+/* ---- 实体管理：项目状态徽标 ---- */
+.pfc-app .pfc-entity-status,
+.pfc-entity-dialog .pfc-entity-status {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pfc-app .pfc-entity-status--done {
+  background: color-mix(in srgb, var(--color-green, var(--interactive-accent)) 16%, transparent);
+  color: var(--color-green, var(--interactive-accent));
+}
+
+.pfc-app .pfc-entity-status--archived {
+  background: var(--pfc-surface-muted, var(--background-secondary));
+  color: var(--pfc-text-muted, var(--text-muted));
+}
+
+/* ---- 侧栏：已归档 / 已完成项目分组 ---- */
+.pfc-app .pfc-sidebar__archived {
+  display: flex;
+  flex-direction: column;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--pfc-border);
+}
+
+.pfc-app .pfc-sidebar__archived-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-s, 4px);
+  background: transparent;
+  color: var(--pfc-text-faint, var(--pfc-text-muted));
+  font-size: var(--pfc-font-size-sm);
+  cursor: pointer;
+}
+
+.pfc-app .pfc-sidebar__archived-toggle:hover {
+  background: var(--pfc-hover);
+  color: var(--pfc-text);
+}
+
+.pfc-app .pfc-sidebar__archived.is-collapsed .pfc-sidebar__archived-list {
+  display: none;
+}
+
+.pfc-app .pfc-sidebar__archived-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--radius-s, 4px);
+}
+
+.pfc-app .pfc-sidebar__archived-row.is-active {
+  background: color-mix(in srgb, var(--pfc-primary) 14%, transparent);
+}
+
+.pfc-app .pfc-sidebar__archived-item {
+  flex: 1 1 auto;
+  min-width: 0;
+  opacity: 0.82;
+}
+
+.pfc-app .pfc-sidebar__archived-item .pfc-nav-item__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pfc-app .pfc-chart-badge--sm {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-green, var(--pfc-primary)) 16%, transparent);
+  color: var(--color-green, var(--pfc-primary));
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.pfc-app .pfc-sidebar__reopen-btn {
+  flex-shrink: 0;
+  opacity: 0.65;
+}
+
+.pfc-app .pfc-sidebar__reopen-btn:hover {
+  opacity: 1;
+  color: var(--pfc-primary);
+}
+
+/* ---- 项目完成确认 + 庆祝弹窗 ---- */
+.pfc-app .pfc-modal__card.pfc-project-celebration__card {
+  align-items: center;
+  text-align: center;
+  max-width: 420px;
+  padding: 24px 22px 18px;
+  gap: 6px;
+}
+
+.pfc-app .pfc-project-celebration__trophy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 72px;
+  margin-bottom: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-yellow, var(--interactive-accent)) 20%, transparent);
+  color: var(--color-yellow, var(--interactive-accent));
+  animation: pfc-trophy-in 420ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.pfc-app .pfc-project-celebration__trophy .pfc-icon--trophy svg {
+  width: 38px;
+  height: 38px;
+}
+
+.pfc-app .pfc-project-celebration__name {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small, 13px);
+}
+
+.pfc-app .pfc-project-celebration__stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  margin: 10px 0 6px;
+}
+
+/* 统计格为奇数个时，最后一个（通常是“完成于”）占满整行，避免落单半列 */
+.pfc-app .pfc-project-celebration__stat:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+.pfc-app .pfc-project-celebration__stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 6px;
+  border: 1px solid var(--pfc-border);
+  border-radius: var(--radius-m, 8px);
+  background: var(--pfc-surface-muted, var(--background-secondary));
+}
+
+.pfc-app .pfc-project-celebration__stat-value {
+  color: var(--pfc-text);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.pfc-app .pfc-project-celebration__stat-label {
+  color: var(--pfc-text-muted);
+  font-size: 11px;
+}
+
+.pfc-app .pfc-project-celebration__actions,
+.pfc-app .pfc-project-complete-prompt__actions {
+  width: 100%;
+  justify-content: center;
+}
+
+.pfc-app .pfc-project-complete-prompt__actions {
+  flex-wrap: wrap;
+}
+
+@keyframes pfc-trophy-in {
+  from { transform: scale(0.6) rotate(-8deg); opacity: 0; }
+  to { transform: scale(1) rotate(0); opacity: 1; }
+}
+
+/* ---- 回收站（最近删除）弹窗 ---- */
+.pfc-app .pfc-recent-row__restore {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pfc-app .pfc-recent-row__restore svg {
+  width: 14px;
+  height: 14px;
+}
+
+.pfc-app .pfc-recent-dialog__actions {
+  justify-content: space-between;
+}
+
+.pfc-app .pfc-recent-dialog__empty {
+  margin-right: auto;
+}
+
+/* ---- 详情栏：头部动作（计时 / 完成 / 关闭）与父任务链接 ---- */
+.pfc-app .pfc-drawer__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pfc-app .pfc-drawer__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pfc-app .pfc-drawer__action.is-active {
+  color: var(--pfc-primary);
+  background: color-mix(in srgb, var(--pfc-primary) 14%, transparent);
+}
+
+.pfc-app .pfc-drawer__action--done.is-done {
+  color: var(--color-green, var(--pfc-primary));
+}
+
+.pfc-app .pfc-drawer__parent {
+  margin-bottom: 6px;
+}
+
+.pfc-app .pfc-link-btn {
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--pfc-primary);
+  font-size: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+/* ---- 视图面板：多标签匹配方式 ---- */
+.pfc-app .pfc-view-tags__mode {
+  display: flex;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.pfc-app .pfc-view-tags__mode-label {
+  color: var(--pfc-text-muted);
+  font-size: var(--pfc-font-size-sm);
+  margin-right: 2px;
+}
+
+/* 覆盖 Obsidian 默认按钮样式：侧栏“已归档”分组标题保持轻量文本按钮外观 */
+.pfc-app button.pfc-sidebar__archived-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-s, 4px);
+  background: transparent;
+  box-shadow: none;
+  color: var(--pfc-text-faint, var(--pfc-text-muted));
+  font-family: inherit;
+  font-size: var(--pfc-font-size-sm);
+  font-weight: 500;
+  letter-spacing: normal;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pfc-app button.pfc-sidebar__archived-toggle:hover {
+  background: var(--pfc-hover);
+  color: var(--pfc-text);
+  box-shadow: none;
+}
+
+/* ==========================================================================
+   V010-22 窄窗修正：工具栏收起次要按钮 / 极窄面板任务行紧凑化
+   （选择器都带 .pfc-app 前缀，避免被上面更高优先级的样式覆盖）
+   ========================================================================== */
+@container pfc-pane (max-width: 760px) {
+  .pfc-app .pfc-toolbar {
+    gap: 4px;
+    padding: 0 8px;
+  }
+
+  .pfc-app .pfc-toolbar__sub {
+    display: none;
+  }
+
+  .pfc-app .pfc-header__action {
+    display: none;
+  }
+
+  .pfc-app .pfc-toolbar__title {
+    flex: 1 1 56px;
+    min-width: 32px;
+  }
+
+  .pfc-app .pfc-toolbar__heading {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pfc-app .pfc-toolbar__actions {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .pfc-app .pfc-toolbar__actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .pfc-app .pfc-toolbar__actions > * {
+    flex-shrink: 0;
+  }
+
+  .pfc-app .pfc-add-bar {
+    flex-wrap: wrap;
+  }
+}
+
+@container pfc-pane (max-width: 520px) {
+  .pfc-app .pfc-toolbar__icon {
+    display: none;
+  }
+
+  .pfc-app .pfc-toolbar__heading {
+    font-size: 14px;
+  }
+
+  .pfc-app .pfc-list {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+
+  .pfc-app .pfc-task {
+    gap: 6px;
+    padding-left: 6px;
+    padding-right: 8px;
+  }
+
+  .pfc-app .pfc-task__drag {
+    display: none;
+  }
+
+  .pfc-app.is-drawer-open .pfc-task__actions {
+    display: none;
+  }
+
+  .pfc-app .pfc-task__title {
+    font-size: 13px;
+    line-height: 1.45;
+    word-break: break-word;
+  }
+
+  .pfc-app .pfc-task__meta {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .pfc-app.is-drawer-open .pfc-drawer-layer {
+    flex-basis: min(var(--pfc-drawer-width, 320px), 46cqw);
+    width: min(var(--pfc-drawer-width, 320px), 46cqw);
+  }
+}
+/* V010-22 窄窗修正：视图选项里的复选行（仅未完成）左对齐，不继承 space-between */
+.pfc-app .pfc-view-row--check {
+  justify-content: flex-start;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.pfc-app .pfc-view-row--check input {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+.pfc-app .pfc-view-row--check .pfc-view-row__label {
+  flex: 1 1 auto;
+  color: var(--pfc-text);
+}
+
+/* ==========================================================================
+   V010-24：结束一天关闭入口 / 详情栏 SP 精简 / 规则编辑器 / SP 风格弹窗
+   ========================================================================== */
+
+.pfc-app .pfc-daily-summary__top,
+.pfc-app .pfc-daily-summary__stats { flex: 0 0 auto; }
+.pfc-app .pfc-daily-summary__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.pfc-app .pfc-daily-summary__close {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  color: var(--pfc-text-muted);
+}
+.pfc-app .pfc-daily-summary__actions {
+  gap: 8px;
+  align-items: center;
+}
+
+/* ---- 详情栏：对齐 SP task-detail-panel 的简洁结构 ---- */
+.pfc-app .pfc-drawer__header {
+  justify-content: flex-end;
+}
+.pfc-app .pfc-drawer__actions {
+  margin-left: auto;
+}
+.pfc-app .pfc-drawer__body {
+  gap: 6px;
+}
+.pfc-app .pfc-drawer__title-input {
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 36px;
+  padding: 4px 6px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.pfc-app .pfc-drawer__title-input:hover,
+.pfc-app .pfc-drawer__title-input:focus {
+  border-color: var(--pfc-border);
+  background: var(--pfc-surface);
+}
+.pfc-app .pfc-drawer__notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.pfc-app .pfc-drawer__notes .pfc-notes-editor {
+  min-height: 56px;
+  padding: 6px 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.pfc-app .pfc-drawer__notes .pfc-notes-preview {
+  padding: 4px 6px;
+  border: none;
+  background: transparent;
+  font-size: 13px;
+}
+.pfc-app .pfc-notes-preview:has(> .pfc-notes-preview__empty:only-child) {
+  display: none;
+}
+.pfc-app .pfc-notes-preview__empty {
+  display: none;
+}
+.pfc-app .pfc-drawer__notes .pfc-notes-add {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+}
+.pfc-app .pfc-drawer__notes .pfc-notes-add:hover,
+.pfc-app .pfc-drawer__notes .pfc-notes-add:focus {
+  border-color: var(--pfc-border);
+  background: var(--pfc-surface);
+}
+.pfc-app .pfc-drawer__props {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+  border-top: 1px solid var(--pfc-border);
+}
+.pfc-app .pfc-drawer-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+}
+.pfc-app .pfc-drawer-row__label {
+  flex: 0 0 74px;
+  width: 74px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pfc-app .pfc-drawer-row > .pfc-field__control,
+.pfc-app .pfc-drawer-row > .pfc-tag-editor,
+.pfc-app .pfc-drawer-row__stack {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pfc-app .pfc-drawer-row__stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pfc-app .pfc-drawer-row__inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pfc-app .pfc-drawer-row__inline > .pfc-field__control {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+.pfc-app .pfc-drawer-row__inline > .pfc-drawer-time-input {
+  flex: 0 1 104px;
+}
+.pfc-app .pfc-detail-quick-dates {
+  gap: 4px;
+}
+.pfc-app .pfc-detail-quick-dates .pfc-chip {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+.pfc-app .pfc-drawer-time-summary {
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.pfc-app .pfc-drawer__more {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--pfc-border);
+  border-radius: 8px;
+  background: var(--pfc-surface-muted);
+}
+.pfc-app .pfc-drawer__more-summary {
+  cursor: pointer;
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+  list-style: none;
+}
+.pfc-app .pfc-drawer__more-summary::before {
+  content: '▸ ';
+  color: var(--pfc-text-faint);
+}
+.pfc-app .pfc-drawer__more[open] .pfc-drawer__more-summary::before {
+  content: '▾ ';
+}
+.pfc-app .pfc-drawer__more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.pfc-app .pfc-drawer__more-body .pfc-drawer-row__label {
+  flex-basis: 68px;
+  width: 68px;
+}
+.pfc-app .pfc-drawer__more-body .pfc-detail-attachment {
+  align-self: flex-start;
+  margin: 4px 0 2px 76px;
+}
+.pfc-app .pfc-drawer__created {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--pfc-border);
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+}
+.pfc-app .pfc-drawer__section {
+  padding-top: 8px;
+}
+
+/* ---- 视图/看板规则编辑器：可见的添加规则菜单与排序 ---- */
+.pfc-app .pfc-rule-row {
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--pfc-border) 76%, transparent);
+  border-radius: 7px;
+  background: var(--pfc-surface);
+}
+.pfc-app .pfc-rule-row__label-wrap {
+  flex: 0 0 72px;
+  min-width: 72px;
+}
+.pfc-app .pfc-board-panel-editor__add-rule-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-style: dashed;
+  color: var(--pfc-text-muted);
+}
+.pfc-app .pfc-board-panel-editor__add-rule-btn.is-open {
+  border-color: var(--pfc-accent);
+  border-style: solid;
+  color: var(--pfc-accent);
+  background: color-mix(in srgb, var(--pfc-accent) 8%, transparent);
+}
+.pfc-app .pfc-rule-add-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--pfc-border);
+  border-radius: 8px;
+  background: var(--pfc-surface);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--pfc-text) 10%, transparent);
+}
+.pfc-app .pfc-rule-add-menu__group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pfc-app .pfc-rule-add-menu__title {
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  font-weight: 600;
+}
+.pfc-app .pfc-rule-add-menu__items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.pfc-app .pfc-rule-add-menu__item {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--pfc-border);
+  border-radius: 999px;
+  background: var(--pfc-surface-muted);
+  color: var(--pfc-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.pfc-app .pfc-rule-add-menu__item:hover {
+  border-color: var(--pfc-accent);
+  color: var(--pfc-accent);
+  background: color-mix(in srgb, var(--pfc-accent) 8%, transparent);
+}
+.pfc-app .pfc-rule-add-menu__empty {
+  color: var(--pfc-text-faint);
+  font-size: 12px;
+}
+.pfc-app .pfc-board-panel-editor__sort {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  margin-top: 2px;
+  border-top: 1px dashed var(--pfc-border);
+}
+.pfc-app .pfc-board-panel-editor__sort .pfc-board-editor__label {
+  flex: 0 0 72px;
+  width: 72px;
+}
+.pfc-app .pfc-board-panel-editor__sort-dir {
+  flex: 0 0 auto;
+  min-width: 62px;
+}
+
+/* ---- SP 风格对话框（创建标签 / 管理标签 / 创建项目 / 管理项目） ---- */
+.pfc-app .pfc-sp-dialog {
+  width: min(460px, calc(100vw - 32px));
+  max-width: 460px;
+  max-height: min(82vh, 720px);
+  padding: 0;
+  gap: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.pfc-app .pfc-sp-dialog--compact {
+  width: min(400px, calc(100vw - 32px));
+  max-width: 400px;
+}
+.pfc-app .pfc-entity-dialog__card {
+  width: min(700px, calc(100vw - 32px));
+  max-width: 700px;
+}
+.pfc-app .pfc-entity-dialog__card--single {
+  width: min(600px, calc(100vw - 32px));
+  max-width: 600px;
+}
+.pfc-app .pfc-sp-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 18px 20px 8px;
+  flex: 0 0 auto;
+}
+.pfc-app .pfc-sp-dialog__header .pfc-modal__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.pfc-app .pfc-sp-dialog__header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pfc-app .pfc-sp-dialog > .pfc-board-editor__error {
+  margin: 4px 20px 0;
+}
+.pfc-app .pfc-sp-dialog > .pfc-field,
+.pfc-app .pfc-sp-dialog > .pfc-entity-list {
+  padding-left: 20px;
+  padding-right: 20px;
+}
+.pfc-app .pfc-sp-dialog > .pfc-field {
+  margin-top: 10px;
+}
+.pfc-app .pfc-sp-field {
+  gap: 6px;
+}
+.pfc-app .pfc-sp-dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 20px 18px;
+  flex: 0 0 auto;
+}
+.pfc-app .pfc-sp-dialog .pfc-color-swatch {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+}
+.pfc-app .pfc-sp-dialog .pfc-tag-category-options {
+  display: flex;
+  width: 100%;
+}
+.pfc-app .pfc-sp-dialog .pfc-tag-category-option {
+  flex: 1 1 0;
+  justify-content: center;
+  padding: 0 6px;
+}
+.pfc-app .pfc-tag-icon-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+.pfc-app .pfc-icon-pick {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid var(--pfc-border);
+  border-radius: 6px;
+  background: var(--pfc-surface);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.pfc-app .pfc-icon-pick.is-active,
+.pfc-app .pfc-icon-pick:hover {
+  border-color: var(--pfc-accent);
+  background: color-mix(in srgb, var(--pfc-accent) 10%, transparent);
+}
+
+/* 管理标签 / 项目：SP 设置页式紧凑列表 */
+.pfc-app .pfc-entity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding-top: 4px;
+  padding-bottom: 10px;
+}
+.pfc-app .pfc-entity-group-title {
+  padding: 9px 8px 4px;
+  margin-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--pfc-border) 70%, transparent);
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.pfc-app .pfc-entity-group-title:first-child {
+  margin-top: 0;
+  border-top: none;
+}
+.pfc-app .pfc-entity-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.pfc-app .pfc-entity-row:hover {
+  background: var(--pfc-surface-muted);
+}
+.pfc-app .pfc-entity-dot {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--pfc-entity, var(--pfc-accent)) 18%, var(--pfc-surface));
+  color: var(--pfc-accent-contrast, var(--pfc-text));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pfc-entity, var(--pfc-accent)) 45%, transparent);
+  font-size: 12px;
+  line-height: 1;
+}
+.pfc-app .pfc-entity-row__name {
+  flex: 1 1 110px;
+  min-width: 70px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  font-weight: 500;
+}
+.pfc-app .pfc-entity-row__name:hover,
+.pfc-app .pfc-entity-row__name:focus {
+  border-color: var(--pfc-border);
+  background: var(--pfc-surface);
+}
+.pfc-app .pfc-entity-row .pfc-entity-color-select,
+.pfc-app .pfc-entity-row .pfc-entity-category-select {
+  flex: 0 0 auto;
+  width: 84px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 4px;
+  font-size: 12px;
+}
+.pfc-app .pfc-entity-row .pfc-entity-category-select {
+  width: 94px;
+}
+.pfc-app .pfc-entity-row__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+.pfc-app .pfc-entity-row__btn {
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  color: var(--pfc-text-muted);
+}
+.pfc-app .pfc-entity-row__btn--save {
+  color: var(--pfc-accent);
+}
+.pfc-app .pfc-entity-row__btn--danger:hover {
+  color: var(--pfc-danger);
+  background: color-mix(in srgb, var(--pfc-danger) 10%, transparent);
+}
+.pfc-app .pfc-entity-status {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--pfc-surface-muted);
+  color: var(--pfc-text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.pfc-app .pfc-entity-empty {
+  margin: 0;
+  padding: 24px 12px;
+  color: var(--pfc-text-faint);
+  font-size: 13px;
+  text-align: center;
+}
+
+@container pfc-pane (max-width: 560px) {
+  .pfc-app .pfc-entity-row {
+    flex-wrap: wrap;
+  }
+  .pfc-app .pfc-entity-row__actions {
+    margin-left: 30px;
+  }
+  .pfc-app .pfc-entity-attrs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pfc-app .pfc-drawer-row__label {
+    flex-basis: 62px;
+    width: 62px;
+  }
+}
+

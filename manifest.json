@@ -1,0 +1,10 @@
+{
+  "id": "pfc-obsidian",
+  "name": "外置前额叶（PFC）",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "外置前额叶个人工作台。纯本地 Todo（任务存于 Vault Markdown，不联网、不申请密钥/权限）：拖拽/右键/多选批量、撤销与最近删除、备注清单与估时/时段/重复/提醒/项目标签实体、搜索/视图定制、规划表列式排期与容量、日程日周月、完成一天、任务计时与专注、看板与艾森豪威尔矩阵、侧栏调宽与窄屏分栏。",
+  "author": "Lucas",
+  "authorUrl": "",
+  "isDesktopOnly": false
+}

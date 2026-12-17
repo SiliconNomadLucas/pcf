@@ -1,0 +1,27 @@
+{
+  "name": "pfc-obsidian",
+  "version": "0.1.0",
+  "private": true,
+  "description": "外置前额叶 Obsidian 插件：v0.1.0 纯本地 Todo（UI / 反馈 / 逻辑对齐 Super Productivity）",
+  "main": "dist/main.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && node scripts/build.mjs",
+    "dev": "node scripts/build.mjs --watch",
+    "deploy": "node scripts/deploy.mjs",
+    "test": "npm run build && node --test \"tests/*.test.mjs\"",
+    "test:only": "node --test \"tests/*.test.mjs\"",
+    "verify": "npm run build && node --test \"tests/*.test.mjs\" && node scripts/verify.mjs",
+    "acceptance:obsidian": "node scripts/acceptance-obsidian.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0",
+    "obsidian": "^1.16.0",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "lunar-typescript": "^1.8.8"
+  }
+}

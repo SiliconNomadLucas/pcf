@@ -1,0 +1,1178 @@
+import { App, PluginSettingTab, setIcon, type Plugin } from 'obsidian';
+import {
+  clampDailyCapacity,
+  clampSidebarWidth,
+  DAILY_CAPACITY_MAX,
+  DAILY_CAPACITY_MIN,
+  DEFAULT_SCOPE_LABELS,
+  DEFAULT_SCOPE_VALUES,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  isValidDayBoundary,
+  type PfcSettings,
+} from '../core/settings';
+import { RECENTLY_DELETED_RETENTION_DAYS } from '../core/trash';
+import type { PfcSettingsHost } from '../core/settings-host';
+
+/**
+ * 设置页（V010-06；V010-22 视觉精修 + 新设置项）：对齐 SP 分组卡片风格，
+ * 使用原生 DOM + Obsidian 主题变量（不依赖 Setting 辅助类，不写死颜色）。
+ *
+ * 分组：任务文件 / 任务与视图行为 / 规划与日程 / 侧栏与外观 / 日终与专注 / 数据与隐私。
+ * 任一字段变更自动保存并立即生效；提供“打开任务文件”“重新加载”“保存设置”按钮；
+ * 显著提示首次使用前先备份 Vault。所有副作用经 PfcSettingsHost（不直接读写文件/不联网）。
+ */
+
+type Doc = Document;
+
+function make<K extends keyof HTMLElementTagNameMap>(
+  doc: Doc,
+  tag: K,
+  cls?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = doc.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+interface TextFieldOptions {
+  key: keyof PfcSettings;
+  label: string;
+  description: string;
+  value: string;
+  placeholder?: string;
+  inputType?: 'text' | 'time' | 'number';
+}
+
+interface SelectFieldOptions {
+  key: keyof PfcSettings;
+  label: string;
+  description: string;
+  value: string;
+  options: { value: string; label: string }[];
+}
+
+interface CheckboxFieldOptions {
+  key: keyof PfcSettings;
+  label: string;
+  description: string;
+  checked: boolean;
+}
+
+interface SectionOptions {
+  id: string;
+  title: string;
+  /** Obsidian Lucide 图标名（为空则不显示图标）。 */
+  icon?: string;
+  description?: string;
+}
+
+export class PfcSettingTab extends PluginSettingTab {
+  private pendingDanger: 'clear-tasks' | 'reset-all' | null = null;
+
+  constructor(
+    app: App,
+    plugin: Plugin,
+    private readonly host: PfcSettingsHost,
+  ) {
+    super(app, plugin);
+  }
+
+  override display(): void {
+    const container = this.containerEl;
+    const doc: Doc = container.ownerDocument ?? document;
+    const settings = this.host.getSettings();
+    container.replaceChildren();
+
+    const root = make(doc, 'div', 'pfc-settings');
+    root.setAttribute('data-role', 'settings');
+
+    // ---- 页头 ----
+    const header = make(doc, 'header', 'pfc-settings__header');
+    const titleRow = make(doc, 'div', 'pfc-settings__title-row');
+    const logo = make(doc, 'span', 'pfc-settings__logo', 'PFC');
+    logo.setAttribute('aria-hidden', 'true');
+    titleRow.appendChild(logo);
+    const titleText = make(doc, 'div', 'pfc-settings__title-text');
+    titleText.appendChild(make(doc, 'h2', 'pfc-settings__title', '外置前额叶（PFC）设置'));
+    titleText.appendChild(
+      make(
+        doc,
+        'p',
+        'pfc-settings__subtitle',
+        '纯本地 Todo：任务只写入 Vault 的 Markdown 文件；不联网、不申请密钥或系统权限。',
+      ),
+    );
+    titleRow.appendChild(titleText);
+    header.appendChild(titleRow);
+    root.appendChild(header);
+
+    const backupNote = make(doc, 'div', 'pfc-settings__backup-note');
+    backupNote.setAttribute('data-role', 'backup-note');
+    const backupIcon = make(doc, 'span', 'pfc-settings__backup-icon');
+    backupIcon.setAttribute('aria-hidden', 'true');
+    setIcon(backupIcon, 'alert-triangle');
+    backupNote.appendChild(backupIcon);
+    backupNote.appendChild(
+      make(
+        doc,
+        'span',
+        'pfc-settings__backup-text',
+        '首次使用或修改任务文件路径前，请先备份你的 Vault（整个笔记文件夹），避免误操作导致内容丢失。',
+      ),
+    );
+    root.appendChild(backupNote);
+
+    // ---- V010-26：SP 风格页签 + 搜索（先渲染外壳，分组构建完成后再套用过滤） ----
+    const nav = this.renderSettingsNav(doc, root);
+    root.appendChild(nav);
+
+    const cards = make(doc, 'div', 'pfc-settings__cards');
+    root.appendChild(cards);
+
+    // ---- 任务文件 ----
+    const fileSection = this.createSection(doc, {
+      id: 'file',
+      title: '任务文件',
+      icon: 'file-text',
+      description: '所有任务的唯一读写位置。',
+    });
+    fileSection.appendChild(
+      this.createTextField(doc, {
+        key: 'taskFilePath',
+        label: '任务文件路径',
+        description:
+          'Vault 内相对路径，默认 PFC/Todo.md；嵌套目录会自动创建，修改后立即切换并加载或创建文件。任务只读写这一个文件。',
+        value: settings.taskFilePath,
+        placeholder: 'PFC/Todo.md',
+      }),
+    );
+    fileSection.appendChild(
+      this.createNoteRow(
+        doc,
+        '存储位置说明',
+        '任务总表写入上面的任务文件（默认 PFC/Todo.md，Markdown 纯文本，可用任意编辑器打开）；同时按事项在 PFC/items/ 下为每个任务生成独立 Markdown 文件，在 PFC/projects/、PFC/tags/ 下为每个项目、标签生成独立 Markdown 文件，方便用户与 agent 直接阅读。项目/标签颜色、视图偏好、回收站（最近删除）等界面状态保存在插件数据文件 .obsidian/plugins/pfc-obsidian/data.json。',
+        'task-path-hint',
+      ),
+    );
+
+    const actionsRow = make(doc, 'div', 'pfc-setting-row pfc-setting-row--actions');
+    const actionsInfo = make(doc, 'div', 'pfc-setting-row__info');
+    actionsInfo.appendChild(make(doc, 'div', 'pfc-setting-label', '文件操作'));
+    actionsInfo.appendChild(
+      make(
+        doc,
+        'div',
+        'pfc-setting-desc',
+        '在编辑器中打开任务文件（不存在时创建），或强制重新从磁盘加载。',
+      ),
+    );
+    const fileActions = make(doc, 'div', 'pfc-settings__button-row');
+    const openBtn = make(doc, 'button', 'pfc-btn', '打开任务文件');
+    openBtn.setAttribute('type', 'button');
+    openBtn.setAttribute('data-action', 'open-task-file');
+    const reloadBtn = make(doc, 'button', 'pfc-btn', '重新加载');
+    reloadBtn.setAttribute('type', 'button');
+    reloadBtn.setAttribute('data-action', 'reload-task-file');
+    fileActions.appendChild(openBtn);
+    fileActions.appendChild(reloadBtn);
+    actionsRow.appendChild(actionsInfo);
+    actionsRow.appendChild(fileActions);
+    fileSection.appendChild(actionsRow);
+    cards.appendChild(fileSection);
+
+    // ---- 任务与视图行为 ----
+    const behaviorSection = this.createSection(doc, {
+      id: 'behavior',
+      title: '任务与视图行为',
+      icon: 'list-checks',
+      description: '新建任务的默认值、打开视图时的默认范围与交互确认。',
+    });
+    behaviorSection.appendChild(
+      this.createTextField(doc, {
+        key: 'defaultProject',
+        label: '默认项目',
+        description: '新任务默认归属的项目；留空表示无项目。',
+        value: settings.defaultProject ?? '',
+        placeholder: '无项目',
+      }),
+    );
+    behaviorSection.appendChild(
+      this.createSelectField(doc, {
+        key: 'addToBottom',
+        label: '添加到',
+        description: 'Add Task bar 默认把新任务加到列表底部或顶部（在添加栏底部也可临时切换并记住）。',
+        value: settings.addToBottom ? 'bottom' : 'top',
+        options: [
+          { value: 'bottom', label: '底部（默认）' },
+          { value: 'top', label: '顶部' },
+        ],
+      }),
+    );
+    behaviorSection.appendChild(
+      this.createSelectField(doc, {
+        key: 'defaultScope',
+        label: '默认视图',
+        description: '打开插件面板时首先显示的范围；之后仍可在侧栏自由切换。',
+        value: settings.defaultScope ?? 'today',
+        options: DEFAULT_SCOPE_VALUES.map((v) => ({ value: v, label: DEFAULT_SCOPE_LABELS[v] })),
+      }),
+    );
+    behaviorSection.appendChild(
+      this.createCheckboxField(doc, {
+        key: 'confirmDelete',
+        label: '删除前确认',
+        description: '开启后删除任务前弹出确认；关闭时直接删除，仍可在底部 Snackbar 撤销。',
+        checked: settings.confirmDelete,
+      }),
+    );
+    behaviorSection.appendChild(
+      this.createTextField(doc, {
+        key: 'dayBoundary',
+        label: '日界线',
+        description: '默认 04:00：凌晨 4 点前仍算前一天（影响“今天”分组）。',
+        value: settings.dayBoundary,
+        inputType: 'time',
+      }),
+    );
+    cards.appendChild(behaviorSection);
+
+    // ---- 规划与日程 ----
+    const planSection = this.createSection(doc, {
+      id: 'plan',
+      title: '规划与日程',
+      icon: 'calendar-days',
+      description: '规划表容量与日历周起始日。',
+    });
+    planSection.appendChild(
+      this.createTextField(doc, {
+        key: 'dailyCapacityMinutes',
+        label: '每日可用时长（分钟）',
+        description: `规划表每列容量统计使用（${DAILY_CAPACITY_MIN}–${DAILY_CAPACITY_MAX}，默认 480 即 8 小时）。`,
+        value: String(settings.dailyCapacityMinutes ?? 480),
+        inputType: 'number',
+      }),
+    );
+    planSection.appendChild(
+      this.createSelectField(doc, {
+        key: 'weekStartsOn',
+        label: '每周起始日',
+        description: '日程周视图与月视图的列顺序；规划表从今天起滚动显示，不受此项影响。',
+        value: String(settings.weekStartsOn ?? 1),
+        options: [
+          { value: '1', label: '周一（推荐）' },
+          { value: '0', label: '周日' },
+        ],
+      }),
+    );
+    planSection.appendChild(
+      this.createCheckboxField(doc, {
+        key: 'showLunarCalendar',
+        label: '显示农历与节气',
+        description: '在日程月视图、日视图和日期弹窗中显示农历日期、传统节日与二十四节气。',
+        checked: settings.showLunarCalendar,
+      }),
+    );
+    planSection.appendChild(
+      this.createCheckboxField(doc, {
+        key: 'showDailyRepeatInMonth',
+        label: '月视图显示每日重复任务',
+        description: '开启（默认）：日程月视图按重复规则显示每日重复任务的未来实例预览；关闭：月视图只显示任务本身，日/周视图不受影响。',
+        checked: settings.showDailyRepeatInMonth !== false,
+      }),
+    );
+    planSection.appendChild(
+      this.createNoteRow(
+        doc,
+        '自定义视图',
+        '视图（艾森豪威尔矩阵、看板与自定义视图）的布局和规则在侧栏「视图」分区管理：点击 + 创建视图，或点击视图右侧 ⋯ 编辑/复制/删除。矩阵四象限由标签 important / urgent 的规则驱动（对齐 Super Productivity）。',
+      ),
+    );
+    cards.appendChild(planSection);
+
+    // 设置页不提供侧栏与外观（布局自适应，无外观配置）
+    // ---- 日终与专注 ----
+    const daySection = this.createSection(doc, {
+      id: 'day',
+      title: '日终与专注',
+      icon: 'sunset',
+      description: '「完成一天」每日摘要页与任务计时。',
+    });
+    daySection.appendChild(
+      this.createCheckboxField(doc, {
+        key: 'finishDayArchiveDone',
+        label: '完成一天时归档已完成任务',
+        description: '开启（默认）：完成一天后把已完成任务移出活动列表，原文保留在任务 Markdown 中，可撤销；关闭：已完成任务继续留在原列表中。',
+        checked: settings.finishDayArchiveDone,
+      }),
+    );
+    daySection.appendChild(
+      this.createNoteRow(
+        doc,
+        '计时与专注',
+        '「完成一天」打开每日摘要页：回顾任务、评估今天、规划明天并归档已完成任务（可撤销）。任务计时使用正计时（顶部时钟 / 任务行播放按钮 / 专注模式），已用时写回任务 Markdown。',
+      ),
+    );
+    daySection.appendChild(
+      this.createTextField(doc, {
+        key: 'worklogMinMinutes',
+        label: '工作日志最小计入（分钟）',
+        description: '计时停止会在当天追加一段工作日志（一天可多段）；低于该阈值的分段仍保留在日志里，但不计入已用时、统计和导出。默认 5 分钟。',
+        value: String(settings.worklogMinMinutes),
+        inputType: 'number',
+        placeholder: '5',
+      }),
+    );
+    cards.appendChild(daySection);
+
+    // ---- 专注 / 番茄钟 / 休息 / 空闲 / 工作日志（对齐 SP Focus Mode / Take a Break / Idle） ----
+    const focusSection = this.createSection(doc, {
+      id: 'focus',
+      title: '专注与番茄钟',
+      icon: 'target',
+      description: '专注模式支持正计时 Flowtime、番茄钟 Pomodoro、倒计时 Countdown，以及自动开始下一任务。',
+    });
+    focusSection.appendChild(this.createNestedControl(doc, 'focus', 'mode', '专注模式', '默认专注计时模式；也可在专注弹窗顶部临时切换。', 'select', settings.focus.mode, [
+      { value: 'flowtime', label: '正计时 Flowtime' },
+      { value: 'pomodoro', label: '番茄钟 Pomodoro' },
+      { value: 'countdown', label: '倒计时 Countdown' },
+    ]));
+    focusSection.appendChild(this.createNestedControl(doc, 'focus', 'workMinutes', '专注时长（分钟）', '番茄钟/休息建议使用的单轮专注分钟数。', 'number', settings.focus.workMinutes));
+    focusSection.appendChild(this.createNestedControl(doc, 'focus', 'shortBreakMinutes', '短休息（分钟）', '每个番茄钟后的短休息时长。', 'number', settings.focus.shortBreakMinutes));
+    focusSection.appendChild(this.createNestedControl(doc, 'focus', 'longBreakMinutes', '长休息（分钟）', '完成若干周期后的长休息时长。', 'number', settings.focus.longBreakMinutes));
+    focusSection.appendChild(this.createNestedControl(doc, 'focus', 'cyclesBeforeLongBreak', '长休息前周期数', '每完成多少个专注周期进入一次长休息。', 'number', settings.focus.cyclesBeforeLongBreak));
+    focusSection.appendChild(this.createNestedControl(doc, 'focus', 'countdownMinutes', '倒计时时长（分钟）', 'Countdown 模式的默认倒计时。', 'number', settings.focus.countdownMinutes));
+    focusSection.appendChild(this.createNestedControl(doc, 'focus', 'autoStartNext', '自动开始下一任务', '休息结束后自动开始下一项未完成任务（或在跳过后开始）。', 'checkbox', settings.focus.autoStartNext));
+    focusSection.appendChild(this.createNestedControl(doc, 'focus', 'soundEnabled', '提示音', '专注/休息结束时尝试播放提示音（取决于浏览器音频权限）。', 'checkbox', settings.focus.soundEnabled));
+    focusSection.appendChild(this.createNestedControl(doc, 'focus', 'soundVolume', '提示音音量（0–1）', '提示音相对音量，0 为静音。', 'number', settings.focus.soundVolume));
+    focusSection.appendChild(this.createNestedControl(doc, 'focus', 'notifyOnTimeout', '超时系统通知', '专注或休息结束时尝试发送系统通知。', 'checkbox', settings.focus.notifyOnTimeout));
+    focusSection.appendChild(this.createNestedControl(doc, 'focus', 'fullscreenBlocker', '专注全屏遮罩', '专注模式使用全屏阻断遮罩，减少视觉干扰。', 'checkbox', settings.focus.fullscreenBlocker));
+    focusSection.appendChild(this.createNestedControl(doc, 'breakReminder', 'enabled', '启用休息提醒', '达到最短连续专注时长后允许进入休息流程。', 'checkbox', settings.breakReminder.enabled));
+    focusSection.appendChild(this.createNestedControl(doc, 'breakReminder', 'minWorkingMinutes', '最短工作时长（分钟）', '连续工作至少该时长后才提示休息。', 'number', settings.breakReminder.minWorkingMinutes));
+    focusSection.appendChild(this.createNestedControl(doc, 'breakReminder', 'snoozeMinutes', '稍后提醒（分钟）', '休息提醒的稍后间隔。', 'number', settings.breakReminder.snoozeMinutes));
+    focusSection.appendChild(this.createNestedControl(doc, 'breakReminder', 'fullscreenBlocker', '休息全屏遮罩', '休息阶段显示全屏阻断层。', 'checkbox', settings.breakReminder.fullscreenBlocker));
+    focusSection.appendChild(this.createNestedControl(doc, 'idle', 'enabled', '空闲检测', '长时间无操作时提示保留/停止/丢弃计时。', 'checkbox', settings.idle.enabled));
+    focusSection.appendChild(this.createNestedControl(doc, 'idle', 'minIdleMinutes', '空闲阈值（分钟）', '超过该分钟数无操作触发空闲提示。', 'number', settings.idle.minIdleMinutes));
+    focusSection.appendChild(this.createNestedControl(doc, 'idle', 'onlyWhenTracking', '仅计时中检测空闲', '关闭后任何时间都会检测空闲提示。', 'checkbox', settings.idle.onlyWhenTracking));
+    focusSection.appendChild(this.createNestedControl(doc, 'taskBehavior', 'autoStartNext', '完成任务后自动开始下一任务', '勾选后完成当前任务会提示/自动切换到下一个任务。', 'checkbox', settings.taskBehavior.autoStartNext));
+    focusSection.appendChild(this.createNestedControl(doc, 'taskBehavior', 'notesTemplate', '备注默认模板', '点击备注工具栏“模板”时插入的 Markdown 文本。', 'text', settings.taskBehavior.notesTemplate));
+    cards.appendChild(focusSection);
+
+    // ---- 提醒 ----
+    const reminderSection = this.createSection(doc, {
+      id: 'reminder',
+      title: '提醒与通知',
+      icon: 'bell',
+      description: '任务提醒（alarm）的默认偏移、稍后间隔、倒计时横幅与专注静默。',
+    });
+    reminderSection.appendChild(this.createNestedControl(doc, 'reminder', 'enabled', '启用提醒', '关闭后不显示任何任务提醒横幅。', 'checkbox', settings.reminder.enabled));
+    reminderSection.appendChild(this.createNestedControl(doc, 'reminder', 'defaultOffsetMinutes', '默认提前提醒（分钟）', '新任务设置提醒时的默认提前量，0 表示准时。', 'number', settings.reminder.defaultOffsetMinutes));
+    reminderSection.appendChild(this.createNestedControl(doc, 'reminder', 'snoozeMinutes', '稍后提醒间隔（分钟）', '点击“稍后”后的再次提醒间隔。', 'number', settings.reminder.snoozeMinutes));
+    reminderSection.appendChild(this.createNestedControl(doc, 'reminder', 'dismissOnClick', '点击提醒跳转任务', '点击提醒主体时打开任务详情并关闭横幅。', 'checkbox', settings.reminder.dismissOnClick));
+    reminderSection.appendChild(this.createNestedControl(doc, 'reminder', 'silentInFocus', '专注时静默提醒', '专注模式开启时隐藏提醒横幅，避免打断。', 'checkbox', settings.reminder.silentInFocus));
+    reminderSection.appendChild(this.createNestedControl(doc, 'reminder', 'soundEnabled', '提醒声音', '任务到点提醒尝试播放提示音。', 'checkbox', settings.reminder.soundEnabled));
+    reminderSection.appendChild(this.createNestedControl(doc, 'reminder', 'countdownBannerSeconds', '即将提醒倒计时横幅（秒）', '距离提醒 N 秒内显示“即将提醒”倒计时横幅。', 'number', settings.reminder.countdownBannerSeconds));
+    cards.appendChild(reminderSection);
+
+    // 已移除快捷键设置（插件不提供键盘快捷键）
+
+    // ---- 快速添加短语法 ----
+    const syntaxSection = this.createSection(doc, {
+      id: 'shortSyntax',
+      title: '快速添加 / 短语法',
+      icon: 'sparkles',
+      description: 'Add Task bar 的自然语言日期、标签/项目补全、URL 处理与多行粘贴。',
+    });
+    syntaxSection.appendChild(this.createNestedControl(doc, 'shortSyntax', 'enabled', '启用短语法解析', '允许 #标签 +项目 @日期 ~估时 !优先级 等记号。', 'checkbox', settings.shortSyntax.enabled));
+    syntaxSection.appendChild(this.createNestedControl(doc, 'shortSyntax', 'naturalLanguage', '自然语言日期与重复', '支持“明天下午3点”“下周三”“每天”“every friday”等短语。', 'checkbox', settings.shortSyntax.naturalLanguage));
+    syntaxSection.appendChild(this.createNestedControl(doc, 'shortSyntax', 'urls', '保留 URL 不误解析', '网址中的 # 不会被识别为标签，原样保留在标题中。', 'checkbox', settings.shortSyntax.urls));
+    syntaxSection.appendChild(this.createNestedControl(doc, 'shortSyntax', 'multilinePaste', '多行粘贴批量创建', '粘贴多行文本（如待办清单）时逐行拆分为多条任务。', 'checkbox', settings.shortSyntax.multilinePaste));
+    syntaxSection.appendChild(this.createNestedControl(doc, 'shortSyntax', 'autoComplete', '标签/项目 mention 补全', '输入 # / + 时给出已存在标签与项目建议。', 'checkbox', settings.shortSyntax.autoComplete));
+    cards.appendChild(syntaxSection);
+
+    // ---- 数据与隐私 ----
+    const dataSection = this.createSection(doc, {
+      id: 'data',
+      title: '数据与隐私',
+      icon: 'shield',
+      description: '本地存储范围与回收站保留策略。',
+    });
+    dataSection.appendChild(
+      this.createNoteRow(
+        doc,
+        '任务数据',
+        '任务标题、标签、日期、备注、估时/用时等以 Markdown 复选框行写入任务文件；卸载插件不会改动任务文件。',
+      ),
+    );
+    dataSection.appendChild(
+      this.createNoteRow(
+        doc,
+        '界面状态',
+        '视图偏好、项目/标签实体颜色、看板配置和焦点状态存放在 data.json（随 Vault 同步）；不上传任何网络。',
+      ),
+    );
+    dataSection.appendChild(
+      this.createNoteRow(
+        doc,
+        '回收站（最近删除）',
+        `删除的任务批次会在本设备保留 ${RECENTLY_DELETED_RETENTION_DAYS} 天（最多 20 批），存放在 data.json 的 recentlyDeleted 字段，到期自动清理；可在任务列表工具栏的“最近删除”中恢复或清空。`,
+      ),
+    );
+    const backupRow = make(doc, 'div', 'pfc-setting-row pfc-setting-row--actions');
+    const backupInfo = make(doc, 'div', 'pfc-setting-row__info');
+    backupInfo.appendChild(make(doc, 'div', 'pfc-setting-label', '备份与恢复'));
+    backupInfo.appendChild(make(doc, 'div', 'pfc-setting-desc', '导出全量 JSON（设置 + 任务 Markdown 原文；含回收站/看板配置），或从备份 JSON 恢复。导入会覆盖设置与任务文件，请谨慎操作。'));
+    const backupActions = make(doc, 'div', 'pfc-settings__button-row');
+    const exportBtn = make(doc, 'button', 'pfc-btn pfc-btn--accent', '导出备份 JSON');
+    exportBtn.type = 'button';
+    exportBtn.dataset.action = 'export-backup';
+    const exportMdBtn = make(doc, 'button', 'pfc-btn', '导出任务 Markdown');
+    exportMdBtn.type = 'button';
+    exportMdBtn.dataset.action = 'export-markdown';
+    const importLabel = make(doc, 'label', 'pfc-btn', '导入备份…');
+    const importInput = make(doc, 'input');
+    importInput.type = 'file';
+    importInput.accept = '.json,application/json';
+    importInput.setAttribute('data-role', 'backup-import-input');
+    importInput.style.display = 'none';
+    importLabel.appendChild(importInput);
+    backupActions.appendChild(exportBtn);
+    backupActions.appendChild(exportMdBtn);
+    backupActions.appendChild(importLabel);
+    backupRow.appendChild(backupInfo);
+    backupRow.appendChild(backupActions);
+    dataSection.appendChild(backupRow);
+    const makeDangerRow = (label: string, desc: string, buttonText: string, action: string): HTMLElement => {
+      const row = make(doc, 'div', 'pfc-setting-row pfc-setting-row--actions');
+      const info = make(doc, 'div', 'pfc-setting-row__info');
+      info.appendChild(make(doc, 'div', 'pfc-setting-label', label));
+      info.appendChild(make(doc, 'div', 'pfc-setting-desc', desc));
+      const actions = make(doc, 'div', 'pfc-settings__button-row');
+      const button = make(doc, 'button', 'pfc-btn pfc-btn--danger', buttonText);
+      button.type = 'button';
+      button.dataset.action = action;
+      actions.appendChild(button);
+      row.appendChild(info);
+      row.appendChild(actions);
+      return row;
+    };
+    dataSection.appendChild(
+      makeDangerRow(
+        '清空所有任务',
+        '删除全部任务数据（含任务独立 md 文件与回收站），保留项目、标签、文件夹与设置；此操作不可撤销。',
+        '清空任务',
+        'clear-all-tasks',
+      ),
+    );
+    dataSection.appendChild(
+      makeDangerRow(
+        '重置所有数据',
+        '清空所有任务、项目、标签、文件夹、分组、看板、统计与回收站，恢复到初始数据状态（保留常规插件设置）；此操作不可撤销。',
+        '全部重置',
+        'reset-all-data',
+      ),
+    );
+    dataSection.appendChild(
+      this.createNoteRow(
+        doc,
+        '最近删除与清空区别',
+        '回收站允许在 30 天内恢复单批删除；「清空所有任务」与「重置所有数据」不会经过回收站，执行前请先导出备份。',
+      ),
+    );
+    cards.appendChild(dataSection);
+
+    this.applySettingsLayout(cards, nav, doc);
+
+    // ---- 底部状态与保存 ----
+    const footer = make(doc, 'footer', 'pfc-settings__footer');
+    const saveBtn = make(doc, 'button', 'pfc-btn pfc-btn--accent', '保存设置');
+    saveBtn.setAttribute('type', 'button');
+    saveBtn.setAttribute('data-action', 'save-settings');
+    footer.appendChild(saveBtn);
+    footer.appendChild(
+      make(doc, 'span', 'pfc-settings__autosave-note', '修改任一字段会自动保存并立即生效。'),
+    );
+    const status = make(doc, 'div', 'pfc-settings__status', '');
+    status.setAttribute('data-role', 'settings-status');
+    status.setAttribute('role', 'status');
+    footer.appendChild(status);
+    root.appendChild(footer);
+    if (this.pendingDanger) root.appendChild(this.renderDangerConfirm(doc));
+
+    root.addEventListener('change', (ev) => {
+      void this.handleChange(ev);
+    });
+    root.addEventListener('click', (ev) => {
+      void this.handleClick(ev);
+    });
+    container.appendChild(root);
+  }
+
+  override hide(): void {
+    this.containerEl.replaceChildren();
+  }
+
+  /** 外部重命名等导致设置变化时（设置页若正打开）刷新显示。 */
+  refreshIfVisible(): void {
+    if (this.containerEl && this.containerEl.isConnected) {
+      this.display();
+    }
+  }
+
+  private createSection(doc: Doc, options: SectionOptions): HTMLElement {
+    const section = make(doc, 'section', 'pfc-settings__section');
+    section.setAttribute('data-section', options.id);
+    const head = make(doc, 'div', 'pfc-settings__section-head');
+    if (options.icon) {
+      const icon = make(doc, 'span', 'pfc-settings__section-icon');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.setAttribute('data-icon', options.icon);
+      try {
+        setIcon(icon, options.icon);
+      } catch {
+        icon.textContent = '•';
+      }
+      head.appendChild(icon);
+    }
+    const text = make(doc, 'div', 'pfc-settings__section-text');
+    text.appendChild(make(doc, 'h3', 'pfc-settings__section-title', options.title));
+    if (options.description) {
+      text.appendChild(make(doc, 'p', 'pfc-settings__section-desc', options.description));
+    }
+    head.appendChild(text);
+    section.appendChild(head);
+    const body = make(doc, 'div', 'pfc-settings__section-body');
+    section.appendChild(body);
+    const toggleBtn = make(doc, 'button', 'pfc-settings__section-toggle', '▾');
+    toggleBtn.type = 'button';
+    toggleBtn.setAttribute('data-action', 'toggle-settings-section');
+    toggleBtn.setAttribute('aria-expanded', 'true');
+    toggleBtn.setAttribute('aria-label', `折叠/展开：${options.title}`);
+    toggleBtn.title = '折叠 / 展开';
+    head.appendChild(toggleBtn);
+    // 调用方后续把字段行 append 到 section：统一转交到 body，保持调用写法简单
+    section.appendChild = ((node: Node) => body.appendChild(node)) as typeof section.appendChild;
+    return section;
+  }
+
+  private activeSettingsTab: 'general' | 'tasks' | 'time' | 'data' = 'general';
+  private settingsSearchQuery = '';
+
+  private renderSettingsNav(doc: Doc, root: HTMLElement): HTMLElement {
+    const nav = make(doc, 'div', 'pfc-settings__nav');
+    nav.setAttribute('data-role', 'settings-nav');
+
+    const searchWrap = make(doc, 'div', 'pfc-settings__search');
+    const searchIcon = make(doc, 'span', 'pfc-settings__search-icon', '⌕');
+    searchIcon.setAttribute('aria-hidden', 'true');
+    searchWrap.appendChild(searchIcon);
+    const searchInput = make(doc, 'input', 'pfc-settings__search-input') as HTMLInputElement;
+    searchInput.type = 'search';
+    searchInput.placeholder = '搜索设置项…（如 提醒、备份、专注、农历）';
+    searchInput.setAttribute('data-role', 'settings-search');
+    searchInput.setAttribute('aria-label', '搜索设置');
+    searchInput.value = this.settingsSearchQuery;
+    searchWrap.appendChild(searchInput);
+    const clearBtn = make(doc, 'button', 'pfc-settings__search-clear', '×');
+    clearBtn.type = 'button';
+    clearBtn.setAttribute('data-action', 'settings-search-clear');
+    clearBtn.setAttribute('aria-label', '清空设置搜索');
+    if (!this.settingsSearchQuery) clearBtn.style.display = 'none';
+    searchWrap.appendChild(clearBtn);
+    const count = make(doc, 'span', 'pfc-settings__search-count', '');
+    count.setAttribute('data-role', 'settings-search-count');
+    searchWrap.appendChild(count);
+    nav.appendChild(searchWrap);
+
+    const tabs = make(doc, 'div', 'pfc-settings__tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', '设置分类');
+    const defs: { id: 'general' | 'tasks' | 'time' | 'data'; label: string; icon: string }[] = [
+      { id: 'general', label: '通用', icon: 'settings' },
+      { id: 'tasks', label: '任务', icon: 'list-checks' },
+      { id: 'time', label: '时间与追踪', icon: 'clock' },
+      { id: 'data', label: '数据与隐私', icon: 'database' },
+    ];
+    for (const def of defs) {
+      const tab = make(doc, 'button', `pfc-settings__tab${def.id === this.activeSettingsTab ? ' is-active' : ''}`);
+      tab.type = 'button';
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('data-action', 'settings-tab');
+      tab.setAttribute('data-tab', def.id);
+      tab.setAttribute('data-role', `settings-tab-${def.id}`);
+      tab.setAttribute('aria-selected', def.id === this.activeSettingsTab ? 'true' : 'false');
+      const ic = make(doc, 'span', 'pfc-settings__tab-icon');
+      try { setIcon(ic, def.icon); } catch { ic.textContent = '•'; }
+      ic.setAttribute('aria-hidden', 'true');
+      tab.appendChild(ic);
+      tab.appendChild(make(doc, 'span', 'pfc-settings__tab-label', def.label));
+      tabs.appendChild(tab);
+    }
+    nav.appendChild(tabs);
+    const empty = make(doc, 'div', 'pfc-settings__empty', '没有匹配的设置项，试试其它关键词。');
+    empty.setAttribute('data-role', 'settings-empty');
+    empty.style.display = 'none';
+    nav.appendChild(empty);
+
+    const onSearch = (): void => {
+      this.settingsSearchQuery = searchInput.value.trim();
+      clearBtn.style.display = this.settingsSearchQuery ? '' : 'none';
+      const cardsEl = (nav.parentElement ?? root).querySelector('.pfc-settings__cards') as HTMLElement | null;
+      if (cardsEl) this.applySettingsLayout(cardsEl, nav, doc);
+    };
+    searchInput.addEventListener('input', onSearch);
+    searchInput.addEventListener('search', onSearch);
+    return nav;
+  }
+
+  private refreshSettingsLayout(): void {
+    const nav = this.containerEl.querySelector<HTMLElement>('[data-role="settings-nav"]');
+    const cards = this.containerEl.querySelector<HTMLElement>('.pfc-settings__cards');
+    if (nav && cards) this.applySettingsLayout(cards, nav, this.containerEl.ownerDocument ?? document);
+  }
+
+  private applySettingsLayout(cards: HTMLElement, nav: HTMLElement, doc: Doc): void {
+    const tabMap: Record<string, 'general' | 'tasks' | 'time' | 'data'> = {
+      file: 'general', behavior: 'general',
+      plan: 'tasks', shortSyntax: 'tasks',
+      day: 'time', focus: 'time', reminder: 'time',
+      data: 'data',
+    };
+    const query = this.settingsSearchQuery.trim().toLowerCase();
+    const sections = Array.from(cards.querySelectorAll<HTMLElement>('.pfc-settings__section'));
+    let visible = 0;
+    sections.forEach((sec) => {
+      const id = sec.getAttribute('data-section') ?? '';
+      const tab = tabMap[id] ?? 'general';
+      const matches = query === '' || (sec.textContent ?? '').toLowerCase().includes(query);
+      const tabOk = query !== '' || tab === this.activeSettingsTab;
+      const show = matches && tabOk;
+      sec.classList.toggle('is-filter-hidden', !show);
+      if (show) visible += 1;
+    });
+    const tabs = Array.from(nav.querySelectorAll<HTMLElement>('[data-action="settings-tab"]'));
+    tabs.forEach((tabEl) => {
+      const active = query === '' && tabEl.dataset.tab === this.activeSettingsTab;
+      tabEl.classList.toggle('is-active', active);
+      tabEl.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    const countEl = nav.querySelector<HTMLElement>('[data-role="settings-search-count"]');
+    if (countEl) {
+      countEl.textContent = query === ''
+        ? `${sections.filter((s) => (tabMap[s.getAttribute('data-section') ?? ''] ?? 'general') === this.activeSettingsTab).length} 组`
+        : `${visible} 项匹配`;
+    }
+    const emptyEl = nav.querySelector<HTMLElement>('[data-role="settings-empty"]');
+    if (emptyEl) emptyEl.style.display = visible === 0 ? '' : 'none';
+    const clearBtn = nav.querySelector<HTMLElement>('[data-action="settings-search-clear"]');
+    if (clearBtn) clearBtn.style.display = this.settingsSearchQuery ? '' : 'none';
+    const searchInput = nav.querySelector<HTMLInputElement>('[data-role="settings-search"]');
+    if (searchInput && searchInput.value !== this.settingsSearchQuery) searchInput.value = this.settingsSearchQuery;
+  }
+
+  private createRow(doc: Doc, label: string, description: string, control: HTMLElement): HTMLElement {
+    const row = make(doc, 'div', 'pfc-setting-row');
+    const info = make(doc, 'div', 'pfc-setting-row__info');
+    info.appendChild(make(doc, 'label', 'pfc-setting-label', label));
+    info.appendChild(make(doc, 'div', 'pfc-setting-desc', description));
+    row.appendChild(info);
+    row.appendChild(control);
+    return row;
+  }
+
+  /** 只读说明行（无输入控件），用于解释存储位置 / 数据范围。 */
+  private createNoteRow(doc: Doc, label: string, description: string, role?: string): HTMLElement {
+    const row = make(doc, 'div', 'pfc-setting-row pfc-setting-row--note');
+    if (role) row.setAttribute('data-role', role);
+    const info = make(doc, 'div', 'pfc-setting-row__info');
+    info.appendChild(make(doc, 'div', 'pfc-setting-label', label));
+    info.appendChild(make(doc, 'div', 'pfc-setting-desc', description));
+    row.appendChild(info);
+    return row;
+  }
+
+  private createTextField(doc: Doc, options: TextFieldOptions): HTMLElement {
+    const wrap = make(doc, 'div', 'pfc-setting-control pfc-setting-control--text');
+    const input = make(doc, 'input', 'pfc-setting-input');
+    input.type = options.inputType ?? 'text';
+    input.value = options.value;
+    if (options.placeholder) input.placeholder = options.placeholder;
+    input.setAttribute('data-setting', options.key);
+    input.setAttribute('aria-label', options.label);
+    wrap.appendChild(input);
+    return this.createRow(doc, options.label, options.description, wrap);
+  }
+
+  private createSelectField(doc: Doc, options: SelectFieldOptions): HTMLElement {
+    const wrap = make(doc, 'div', 'pfc-setting-control pfc-setting-control--select');
+    const select = make(doc, 'select', 'pfc-setting-select');
+    select.setAttribute('data-setting', options.key);
+    select.setAttribute('aria-label', options.label);
+    for (const opt of options.options) {
+      const option = make(doc, 'option', undefined, opt.label);
+      option.value = opt.value;
+      if (opt.value === options.value) option.selected = true;
+      select.appendChild(option);
+    }
+    wrap.appendChild(select);
+    return this.createRow(doc, options.label, options.description, wrap);
+  }
+
+  private createCheckboxField(doc: Doc, options: CheckboxFieldOptions): HTMLElement {
+    const wrap = make(doc, 'div', 'pfc-setting-control pfc-setting-control--checkbox');
+    const input = make(doc, 'input', 'pfc-setting-checkbox');
+    input.type = 'checkbox';
+    input.checked = options.checked;
+    input.setAttribute('data-setting', options.key);
+    input.setAttribute('aria-label', options.label);
+    wrap.appendChild(input);
+    return this.createRow(doc, options.label, options.description, wrap);
+  }
+
+  private createNestedControl(
+    doc: Doc,
+    section: 'focus' | 'breakReminder' | 'idle' | 'reminder' | 'shortSyntax' | 'taskBehavior',
+    field: string,
+    label: string,
+    description: string,
+    kind: 'checkbox' | 'number' | 'text' | 'select',
+    value: string | number | boolean,
+    options?: { value: string; label: string }[],
+  ): HTMLElement {
+    const wrap = make(doc, 'div', `pfc-setting-control pfc-setting-control--${kind === 'checkbox' ? 'checkbox' : kind === 'select' ? 'select' : 'text'}`);
+    const key = `${section}.${field}`;
+    if (kind === 'checkbox') {
+      const input = make(doc, 'input', 'pfc-setting-checkbox');
+      input.type = 'checkbox';
+      input.checked = value === true;
+      input.setAttribute('data-setting', key);
+      input.setAttribute('aria-label', label);
+      wrap.appendChild(input);
+    } else if (kind === 'select') {
+      const select = make(doc, 'select', 'pfc-setting-select');
+      select.setAttribute('data-setting', key);
+      select.setAttribute('aria-label', label);
+      for (const opt of options ?? []) {
+        const option = make(doc, 'option', undefined, opt.label);
+        option.value = opt.value;
+        if (opt.value === String(value)) option.selected = true;
+        select.appendChild(option);
+      }
+      wrap.appendChild(select);
+    } else {
+      const input = make(doc, 'input', 'pfc-setting-input');
+      input.type = kind === 'number' ? 'number' : 'text';
+      input.value = String(value ?? '');
+      input.setAttribute('data-setting', key);
+      input.setAttribute('aria-label', label);
+      wrap.appendChild(input);
+    }
+    const control = wrap.firstElementChild as HTMLElement;
+    control.setAttribute('data-nested', section);
+    control.setAttribute('data-nested-field', field);
+    control.setAttribute('data-nested-kind', kind);
+    return this.createRow(doc, label, description, wrap);
+  }
+
+  private readNestedControl(target: HTMLInputElement | HTMLSelectElement): { section: string; field: string; value: unknown } | null {
+    const section = target.dataset.nested;
+    const field = target.dataset.nestedField;
+    const kind = target.dataset.nestedKind;
+    if (!section || !field) return null;
+    if (kind === 'checkbox') return { section, field, value: (target as HTMLInputElement).checked };
+    if (kind === 'number') {
+      const n = Number(target.value);
+      if (!Number.isFinite(n)) {
+        this.setStatus('保存失败：请输入有效数字', true);
+        return null;
+      }
+      return { section, field, value: n };
+    }
+    return { section, field, value: target.value.trim() };
+  }
+
+  private renderDangerConfirm(doc: Doc): HTMLElement {
+    const pending = this.pendingDanger as 'clear-tasks' | 'reset-all';
+    const layer = make(doc, 'div', 'pfc-settings__confirm');
+    layer.setAttribute('data-role', 'settings-danger-confirm');
+    layer.setAttribute('data-pending', pending);
+    const card = make(doc, 'div', 'pfc-settings__confirm-card');
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-label', pending === 'clear-tasks' ? '确认清空所有任务' : '确认重置所有数据');
+    card.appendChild(
+      make(doc, 'h3', 'pfc-settings__confirm-title', pending === 'clear-tasks' ? '清空所有任务' : '重置所有数据'),
+    );
+    card.appendChild(
+      make(
+        doc,
+        'p',
+        'pfc-settings__confirm-desc',
+        pending === 'clear-tasks'
+          ? '删除所有任务（含独立 md 文件与回收站），保留项目、标签、文件夹与设置。此操作不可撤销，确认清空吗？'
+          : '即将重置所有数据（任务、项目、标签、文件夹、分组、看板、统计与回收站），此操作不可撤销。确认重置吗？',
+      ),
+    );
+    const actions = make(doc, 'div', 'pfc-settings__confirm-actions');
+    const cancel = make(doc, 'button', 'pfc-btn', '取消');
+    cancel.type = 'button';
+    cancel.dataset.action = 'danger-cancel';
+    const confirm = make(doc, 'button', 'pfc-btn pfc-btn--danger', pending === 'clear-tasks' ? '确认清空' : '确认重置');
+    confirm.type = 'button';
+    confirm.dataset.action = 'danger-confirm';
+    actions.appendChild(cancel);
+    actions.appendChild(confirm);
+    card.appendChild(actions);
+    layer.appendChild(card);
+    return layer;
+  }
+
+  private setStatus(message: string, isError = false): void {
+    const doc = this.containerEl.ownerDocument ?? document;
+    const status = this.containerEl.querySelector('[data-role="settings-status"]');
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle('pfc-settings__status--error', isError);
+    void doc;
+  }
+
+  private async handleChange(ev: Event): Promise<void> {
+    const target = ev.target as (HTMLInputElement | HTMLSelectElement) | null;
+    if (target && typeof target.matches === 'function' && target.matches('[data-role="backup-import-input"]')) {
+      await this.handleImportBackup(target as HTMLInputElement);
+      return;
+    }
+    if (target?.dataset?.nested) {
+      try {
+        const nested = this.readNestedControl(target);
+        if (!nested) return;
+        const current = this.host.getSettings() as unknown as Record<string, unknown>;
+        const base = (current[nested.section] && typeof current[nested.section] === 'object')
+          ? { ...(current[nested.section] as Record<string, unknown>) }
+          : {};
+        const nextObj = { ...base, [nested.field]: nested.value };
+        await this.host.updateSettings({ [nested.section]: nextObj } as Partial<PfcSettings>);
+        this.setStatus('已保存并生效');
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.setStatus(`保存失败：${message}`, true);
+      }
+      return;
+    }
+    const key = target?.dataset?.setting;
+    if (!target || !key) return;
+    try {
+      const patch = this.readPatchFromControl(key, target);
+      if (!patch) return;
+      const saved = await this.host.updateSettings(patch);
+      if (key === 'taskFilePath') {
+        target.value = saved.taskFilePath;
+      }
+      this.setStatus('已保存并生效');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.setStatus(`保存失败：${message}`, true);
+    }
+  }
+
+  private async handleClick(ev: MouseEvent): Promise<void> {
+    const target = ev.target as Element | null;
+    const actionEl = target && typeof target.closest === 'function'
+      ? (target.closest('[data-action]') as HTMLElement | null)
+      : null;
+    if (!actionEl) return;
+    const action = actionEl.dataset.action;
+    if (action === 'settings-tab') {
+      const tab = actionEl.dataset.tab as 'general' | 'tasks' | 'time' | 'data' | undefined;
+      if (tab) {
+        this.activeSettingsTab = tab;
+        this.settingsSearchQuery = '';
+        this.refreshSettingsLayout();
+      }
+      return;
+    }
+    if (action === 'toggle-settings-section') {
+      const section = actionEl.closest('.pfc-settings__section') as HTMLElement | null;
+      if (!section) return;
+      const collapsed = section.classList.toggle('is-collapsed');
+      actionEl.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      const body = section.querySelector('.pfc-settings__section-body') as HTMLElement | null;
+      if (body) body.style.display = collapsed ? 'none' : '';
+      return;
+    }
+    if (action === 'settings-search-clear') {
+      this.settingsSearchQuery = '';
+      this.refreshSettingsLayout();
+      return;
+    }
+    if (action === 'open-task-file') {
+      try {
+        await this.host.openTaskFile();
+        this.setStatus('已打开任务文件');
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.setStatus(`打开任务文件失败：${message}`, true);
+      }
+      return;
+    }
+    if (action === 'reload-task-file') {
+      try {
+        await this.host.reloadTaskFile();
+        this.setStatus('已重新加载任务文件');
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.setStatus(`重新加载失败：${message}`, true);
+      }
+      return;
+    }
+    if (action === 'export-backup' || action === 'export-markdown') {
+      try {
+        if (!this.host.exportBackup) throw new Error('当前环境不支持导出备份');
+        const backup = await this.host.exportBackup();
+        let fileName = backup.fileName;
+        let content = backup.content;
+        if (action === 'export-markdown') {
+          const parsed = JSON.parse(backup.content) as { tasksMarkdown?: string };
+          content = parsed.tasksMarkdown ?? '';
+          fileName = backup.fileName.replace(/\.json$/i, '.md');
+        }
+        this.containerEl.setAttribute('data-last-export', fileName);
+        const doc = this.containerEl.ownerDocument;
+        const win = doc?.defaultView;
+        if (win && typeof win.Blob === 'function' && win.URL && typeof win.URL.createObjectURL === 'function') {
+          const blob = new win.Blob([content], { type: action === 'export-markdown' ? 'text/markdown' : 'application/json' });
+          const url = win.URL.createObjectURL(blob);
+          const a = doc.createElement('a');
+          a.href = url;
+          a.download = fileName;
+          doc.body.appendChild(a);
+          a.click();
+          a.remove();
+          try { win.URL.revokeObjectURL(url); } catch { /* ignore */ }
+        }
+        this.setStatus(`已导出 ${fileName}`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.setStatus(`导出失败：${message}`, true);
+      }
+      return;
+    }
+    if (action === 'clear-all-tasks' || action === 'reset-all-data') {
+      this.pendingDanger = action === 'clear-all-tasks' ? 'clear-tasks' : 'reset-all';
+      this.display();
+      return;
+    }
+    if (action === 'danger-cancel') {
+      this.pendingDanger = null;
+      this.display();
+      return;
+    }
+    if (action === 'danger-confirm') {
+      const pending = this.pendingDanger;
+      this.pendingDanger = null;
+      if (!pending) return;
+      try {
+        if (pending === 'clear-tasks') {
+          if (!this.host.clearAllTasks) throw new Error('当前环境不支持清空任务');
+          const res = await this.host.clearAllTasks();
+          this.display();
+          this.setStatus(`已删除所有任务（${res.tasksDeleted} 条）`);
+        } else {
+          if (!this.host.resetAllData) throw new Error('当前环境不支持重置数据');
+          await this.host.resetAllData();
+          this.display();
+          this.setStatus('所有数据已重置');
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.display();
+        this.setStatus(`操作失败：${message}`, true);
+      }
+      return;
+    }
+    if (action === 'save-settings') {
+      try {
+        const patch = this.collectAllSettings();
+        const saved = await this.host.updateSettings(patch);
+        const pathInput = this.containerEl.querySelector('[data-setting="taskFilePath"]') as HTMLInputElement | null;
+        if (pathInput) pathInput.value = saved.taskFilePath;
+        this.setStatus('已保存并生效');
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.setStatus(`保存失败：${message}`, true);
+      }
+    }
+  }
+
+  private async handleImportBackup(input: HTMLInputElement): Promise<void> {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (!this.host.importBackup) {
+      this.setStatus('保存失败：当前环境不支持导入备份', true);
+      return;
+    }
+    try {
+      const text = typeof file.text === 'function'
+        ? await file.text()
+        : await new Promise<string>((resolve, reject) => {
+            const Reader = (globalThis as unknown as { FileReader?: typeof FileReader }).FileReader;
+            if (!Reader) { reject(new Error('无法读取文件')); return; }
+            const r = new Reader();
+            r.onload = () => resolve(String(r.result ?? ''));
+            r.onerror = () => reject(r.error ?? new Error('读取失败'));
+            r.readAsText(file);
+          });
+      const res = await this.host.importBackup(text);
+      this.setStatus(`已导入备份：${res.tasksImported} 条任务${res.settingsImported ? '，设置已恢复' : ''}`);
+      this.display();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.setStatus(`导入失败：${message}`, true);
+    } finally {
+      input.value = '';
+    }
+  }
+
+  private readPatchFromControl(key: string, target: HTMLInputElement | HTMLSelectElement): Partial<PfcSettings> | null {
+    if (key === 'taskFilePath') {
+      const value = target.value.trim();
+      if (!value) {
+        this.setStatus('保存失败：任务文件路径不能为空', true);
+        return null;
+      }
+      return { taskFilePath: value };
+    }
+    if (key === 'defaultProject') {
+      const value = target.value.trim();
+      return { defaultProject: value === '' ? null : value };
+    }
+    if (key === 'addToBottom') {
+      return { addToBottom: target.value === 'bottom' };
+    }
+    if (key === 'defaultScope') {
+      if (!(DEFAULT_SCOPE_VALUES as readonly string[]).includes(target.value)) return null;
+      return { defaultScope: target.value as PfcSettings['defaultScope'] };
+    }
+    if (key === 'confirmDelete') {
+      return { confirmDelete: (target as HTMLInputElement).checked };
+    }
+    if (key === 'dayBoundary') {
+      if (!isValidDayBoundary(target.value)) {
+        this.setStatus('保存失败：日界线格式需为 HH:MM（如 04:00）', true);
+        return null;
+      }
+      return { dayBoundary: target.value };
+    }
+    if (key === 'dailyCapacityMinutes') {
+      const n = Number(target.value);
+      if (!Number.isFinite(n) || n < DAILY_CAPACITY_MIN || n > DAILY_CAPACITY_MAX) {
+        this.setStatus(`保存失败：每日可用时长需在 ${DAILY_CAPACITY_MIN}–${DAILY_CAPACITY_MAX} 分钟`, true);
+        return null;
+      }
+      return { dailyCapacityMinutes: clampDailyCapacity(n) };
+    }
+    if (key === 'weekStartsOn') {
+      return { weekStartsOn: target.value === '0' ? 0 : 1 };
+    }
+    if (key === 'sidebarWidth') {
+      const n = Number(target.value);
+      if (!Number.isFinite(n) || n < SIDEBAR_WIDTH_MIN || n > SIDEBAR_WIDTH_MAX) {
+        this.setStatus(`保存失败：侧栏宽度需在 ${SIDEBAR_WIDTH_MIN}–${SIDEBAR_WIDTH_MAX}px`, true);
+        return null;
+      }
+      return { sidebarWidth: clampSidebarWidth(n) };
+    }
+    if (key === 'worklogMinMinutes') {
+      const n = Number(target.value);
+      if (!Number.isFinite(n) || n < 0 || n > 240) {
+        this.setStatus('保存失败：工作日志最小计入需在 0–240 分钟', true);
+        return null;
+      }
+      return { worklogMinMinutes: Math.round(n) };
+    }
+    if (key === 'finishDayArchiveDone') {
+      return { finishDayArchiveDone: (target as HTMLInputElement).checked };
+    }
+    if (key === 'showLunarCalendar') {
+      return { showLunarCalendar: (target as HTMLInputElement).checked };
+    }
+    if (key === 'showDailyRepeatInMonth') {
+      return { showDailyRepeatInMonth: (target as HTMLInputElement).checked };
+    }
+    return null;
+  }
+
+  private collectAllSettings(): Partial<PfcSettings> {
+    const q = <T extends Element>(key: string): T | null =>
+      this.containerEl.querySelector(`[data-setting="${key}"]`) as T | null;
+    const path = q<HTMLInputElement>('taskFilePath');
+    const project = q<HTMLInputElement>('defaultProject');
+    const addPos = q<HTMLSelectElement>('addToBottom');
+    const scope = q<HTMLSelectElement>('defaultScope');
+    const confirm = q<HTMLInputElement>('confirmDelete');
+    const boundary = q<HTMLInputElement>('dayBoundary');
+    const capacity = q<HTMLInputElement>('dailyCapacityMinutes');
+    const weekStart = q<HTMLSelectElement>('weekStartsOn');
+    const sidebarWidth = q<HTMLInputElement>('sidebarWidth');
+    const archiveDone = q<HTMLInputElement>('finishDayArchiveDone');
+    const showLunar = q<HTMLInputElement>('showLunarCalendar');
+    const showDailyRepeat = q<HTMLInputElement>('showDailyRepeatInMonth');
+    const worklogMin = q<HTMLInputElement>('worklogMinMinutes');
+    const patch: Partial<PfcSettings> = {};
+    if (path) {
+      if (!path.value.trim()) throw new Error('任务文件路径不能为空');
+      patch.taskFilePath = path.value.trim();
+    }
+    if (project) patch.defaultProject = project.value.trim() === '' ? null : project.value.trim();
+    if (addPos) patch.addToBottom = addPos.value === 'bottom';
+    if (scope && (DEFAULT_SCOPE_VALUES as readonly string[]).includes(scope.value)) {
+      patch.defaultScope = scope.value as PfcSettings['defaultScope'];
+    }
+    if (confirm) patch.confirmDelete = confirm.checked;
+    if (boundary) {
+      if (!isValidDayBoundary(boundary.value)) throw new Error('日界线格式需为 HH:MM（如 04:00）');
+      patch.dayBoundary = boundary.value;
+    }
+    if (capacity) {
+      const n = Number(capacity.value);
+      if (!Number.isFinite(n) || n < DAILY_CAPACITY_MIN || n > DAILY_CAPACITY_MAX) {
+        throw new Error(`每日可用时长需在 ${DAILY_CAPACITY_MIN}–${DAILY_CAPACITY_MAX} 分钟`);
+      }
+      patch.dailyCapacityMinutes = clampDailyCapacity(n);
+    }
+    if (weekStart) patch.weekStartsOn = weekStart.value === '0' ? 0 : 1;
+    if (sidebarWidth) {
+      const n = Number(sidebarWidth.value);
+      if (!Number.isFinite(n) || n < SIDEBAR_WIDTH_MIN || n > SIDEBAR_WIDTH_MAX) {
+        throw new Error(`侧栏宽度需在 ${SIDEBAR_WIDTH_MIN}–${SIDEBAR_WIDTH_MAX}px`);
+      }
+      patch.sidebarWidth = clampSidebarWidth(n);
+    }
+    if (archiveDone) patch.finishDayArchiveDone = archiveDone.checked;
+    if (showLunar) patch.showLunarCalendar = showLunar.checked;
+    if (showDailyRepeat) patch.showDailyRepeatInMonth = showDailyRepeat.checked;
+    if (worklogMin) {
+      const n = Number(worklogMin.value);
+      if (!Number.isFinite(n) || n < 0 || n > 240) throw new Error('工作日志最小计入需在 0–240 分钟');
+      patch.worklogMinMinutes = Math.round(n);
+    }
+    // 嵌套分组（专注/提醒/短语法等）从当前设置出发叠加 DOM 控件值
+    const current = this.host.getSettings() as unknown as Record<string, unknown>;
+    const nestedPatch: Record<string, Record<string, unknown>> = {};
+    for (const el of Array.from(this.containerEl.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-nested]'))) {
+      const n = this.readNestedControl(el);
+      if (!n) continue;
+      const base = nestedPatch[n.section] ?? {
+        ...((current[n.section] && typeof current[n.section] === 'object') ? (current[n.section] as Record<string, unknown>) : {}),
+      };
+      base[n.field] = n.value;
+      nestedPatch[n.section] = base;
+    }
+    for (const [sec, obj] of Object.entries(nestedPatch)) {
+      (patch as Record<string, unknown>)[sec] = obj;
+    }
+    return patch;
+  }
+}

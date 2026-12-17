@@ -1,0 +1,1361 @@
+/* pfc-obsidian 样式模块：04-layout-refine.css — 修改本文件后运行 npm run build 重新生成 styles.css */
+
+/* ==========================================================================
+   V010-20 界面布局与 UI 精修（对照 Super Productivity 参考截图）
+   壳层配色层次 / 侧栏导航 / 顶栏工具 / 连续面板任务行 / 右侧日期徽标
+   全宽规划表 / 日程日·周·月时间轴 / 看板 / 矩阵 / Add bar 细节
+   约束：仅使用 Obsidian 主题变量与 color-mix 派生，无硬编码颜色。
+   ========================================================================== */
+
+.pfc-app {
+  --pfc-list-width: 720px;
+  --pfc-page-bg: color-mix(in srgb, var(--background-secondary) 30%, var(--background-primary));
+  --pfc-sidebar-bg: color-mix(in srgb, var(--background-secondary) 72%, var(--background-primary));
+  --pfc-panel-bg: color-mix(in srgb, var(--pfc-text) 6%, var(--background-secondary));
+  --pfc-row-sep: color-mix(in srgb, var(--pfc-border) 78%, transparent);
+  background: var(--pfc-page-bg);
+}
+
+.pfc-app .pfc-shell { background: transparent; }
+.pfc-app .pfc-main { background: transparent; }
+.pfc-app .pfc-sidebar {
+  background: var(--pfc-sidebar-bg);
+  border-right: 1px solid var(--pfc-row-sep);
+}
+
+/* ---- 侧栏：标题区 / 导航 / 分区 / 页脚 ---- */
+
+.pfc-app .pfc-sidebar__top { height: 44px; padding: 8px 10px 2px; }
+.pfc-app button.pfc-sidebar__collapse {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--pfc-row-sep);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--pfc-surface) 55%, transparent);
+  color: var(--pfc-text-muted);
+}
+.pfc-app button.pfc-sidebar__collapse:hover {
+  background: var(--pfc-surface);
+  color: var(--pfc-text);
+}
+.pfc-app .pfc-sidebar__scroll { padding: 4px 8px 10px; }
+.pfc-app .pfc-nav { gap: 2px; }
+.pfc-app button.pfc-nav-item {
+  gap: 9px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--pfc-text-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.pfc-app button.pfc-nav-item .pfc-icon {
+  width: 16px;
+  height: 16px;
+  flex-basis: 16px;
+  opacity: 0.82;
+}
+.pfc-app button.pfc-nav-item:hover {
+  background: color-mix(in srgb, var(--pfc-text) 6%, transparent);
+  color: var(--pfc-text);
+}
+.pfc-app button.pfc-nav-item.is-active,
+.pfc-app button.pfc-nav-item[aria-selected="true"] {
+  background: color-mix(in srgb, var(--pfc-accent) 15%, transparent);
+  color: var(--pfc-text);
+  font-weight: 600;
+}
+.pfc-app button.pfc-nav-item.is-active .pfc-icon,
+.pfc-app button.pfc-nav-item[aria-selected="true"] .pfc-icon {
+  color: var(--pfc-accent);
+  opacity: 1;
+}
+.pfc-app .pfc-nav > .pfc-nav-item { height: 34px; }
+.pfc-app .pfc-nav-item__count {
+  min-width: 0;
+  height: auto;
+  padding: 0 2px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--pfc-text-faint);
+  font-size: 12px;
+  font-weight: 500;
+}
+.pfc-app .pfc-nav-item.is-active .pfc-nav-item__count {
+  color: color-mix(in srgb, var(--pfc-accent) 52%, var(--pfc-text-muted));
+}
+.pfc-app .pfc-sidebar__section { margin-top: 14px; }
+.pfc-app .pfc-sidebar__section-header { min-height: 28px; padding: 0 4px 0 6px; gap: 0; }
+.pfc-app button.pfc-sidebar__section-toggle {
+  height: 28px;
+  padding: 0 4px;
+  gap: 4px;
+  border-radius: 5px;
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.pfc-app button.pfc-sidebar__section-toggle:hover { background: transparent; color: var(--pfc-text-muted); }
+.pfc-app .pfc-sidebar__section-body { padding-left: 4px; gap: 1px; }
+.pfc-app .pfc-tag-group { display: flex; flex-direction: column; gap: 1px; }
+.pfc-app button.pfc-tag-group__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-align: left;
+}
+.pfc-app button.pfc-tag-group__toggle:hover { color: var(--pfc-text-muted); }
+.pfc-app .pfc-tag-group__label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pfc-app .pfc-tag-group__count { flex-shrink: 0; font-weight: 500; opacity: 0.8; }
+.pfc-app .pfc-tag-group__body { display: flex; flex-direction: column; gap: 1px; }
+.pfc-app .pfc-tag-group.is-collapsed > .pfc-tag-group__body { display: none; }
+.pfc-app button.pfc-nav-item.pfc-sidebar__list-item {
+  height: 30px;
+  padding: 0 10px;
+  gap: 8px;
+  font-weight: 400;
+}
+.pfc-app .pfc-sidebar__section-actions { gap: 0; }
+.pfc-app button.pfc-sidebar__mini-btn { width: 22px; height: 22px; border-radius: 5px; opacity: 0.75; }
+.pfc-app button.pfc-sidebar__mini-btn:hover { background: var(--pfc-hover); opacity: 1; }
+.pfc-app .pfc-sidebar__entity-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.pfc-app .pfc-sidebar__entity-row.is-dragging {
+  opacity: 0.45;
+}
+.pfc-app .pfc-sidebar__entity-row.is-drop-before {
+  box-shadow: inset 0 2px 0 var(--pfc-accent);
+}
+.pfc-app .pfc-sidebar__entity-row.is-drop-after {
+  box-shadow: inset 0 -2px 0 var(--pfc-accent);
+}
+.pfc-app .pfc-sidebar__entity-row > .pfc-sidebar__list-item {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+.pfc-app button.pfc-sidebar__entity-edit {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  color: var(--pfc-text-muted);
+  transition: opacity 120ms ease;
+}
+.pfc-app .pfc-sidebar__entity-row:hover button.pfc-sidebar__entity-edit,
+.pfc-app .pfc-sidebar__entity-row:focus-within button.pfc-sidebar__entity-edit {
+  opacity: 0.9;
+  pointer-events: auto;
+}
+.pfc-app .pfc-sidebar__entity-row:hover button.pfc-sidebar__entity-edit:hover {
+  opacity: 1;
+  color: var(--pfc-text);
+  background: var(--pfc-hover);
+}
+.pfc-app .pfc-sidebar__entity-row:hover .pfc-sidebar__list-item .pfc-nav-item__count,
+.pfc-app .pfc-sidebar__entity-row:hover .pfc-sidebar__list-item .pfc-sidebar__item-badge,
+.pfc-app .pfc-sidebar__entity-row:focus-within .pfc-sidebar__list-item .pfc-nav-item__count,
+.pfc-app .pfc-sidebar__entity-row:focus-within .pfc-sidebar__list-item .pfc-sidebar__item-badge {
+  opacity: 0;
+}
+@media (hover: none) {
+  .pfc-app button.pfc-sidebar__entity-edit {
+    opacity: 0.85;
+    pointer-events: auto;
+  }
+}
+.pfc-app .pfc-sidebar__footer {
+  padding: 6px 8px 8px;
+  gap: 2px;
+  border-top: 1px solid var(--pfc-row-sep);
+}
+.pfc-app .pfc-sidebar__footer-item { height: 32px; }
+
+/* ---- 顶栏：标题层级与右侧工具 ---- */
+
+.pfc-app .pfc-toolbar {
+  height: 54px;
+  min-height: 54px;
+  padding: 0 16px;
+  gap: 8px;
+}
+.pfc-app .pfc-toolbar__icon {
+  width: 17px;
+  height: 17px;
+  flex-basis: 17px;
+  margin-right: 0;
+  color: var(--pfc-text-muted);
+}
+.pfc-app .pfc-toolbar__heading { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+.pfc-app .pfc-toolbar__sub { font-size: 11px; color: var(--pfc-text-faint); }
+.pfc-app .pfc-toolbar__actions { gap: 2px; align-items: center; }
+.pfc-app button.pfc-icon-btn { border-radius: 6px; }
+.pfc-app button.pfc-header__add {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--pfc-primary) 26%, transparent);
+}
+.pfc-app button.pfc-header__add:hover { background: color-mix(in srgb, var(--pfc-primary) 86%, var(--pfc-text)); }
+.pfc-app button.pfc-header__action { width: 28px; height: 28px; color: var(--pfc-text-muted); }
+.pfc-app button.pfc-header__util { position: relative; width: 28px; height: 28px; color: var(--pfc-text-muted); }
+.pfc-app button.pfc-header__action:hover,
+.pfc-app button.pfc-header__util:hover {
+  background: var(--pfc-hover);
+  color: var(--pfc-text);
+}
+.pfc-app .pfc-timer-indicator { height: 26px; padding: 0 8px; background: var(--pfc-panel-bg); border-color: var(--pfc-row-sep); }
+
+/* ---- 任务列表：连续面板行 + 分组标题 ---- */
+
+.pfc-app .pfc-list { padding: 8px 22px 116px; }
+.pfc-app .pfc-list--full { display: flex; flex: 1 1 0; flex-direction: column; padding: 0; overflow: hidden; }
+.pfc-app .pfc-list--full > * { flex: 1 1 0; width: 100%; max-width: none; min-height: 0; height: auto; margin-left: 0; margin-right: 0; }
+.pfc-app .pfc-group { width: 100%; }
+.pfc-app .pfc-group + .pfc-group { margin-top: 16px; border-top: none; }
+.pfc-app .pfc-group__header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  height: auto;
+  min-height: 48px;
+  padding: 0 8px;
+  gap: 4px;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-align: left;
+}
+.pfc-app .pfc-group:not(.is-collapsed) > .pfc-group__header { border-bottom-color: var(--pfc-border); }
+.pfc-app button.pfc-group__header:hover { background: transparent; color: var(--pfc-text-muted); }
+.pfc-app .pfc-group__chevron { width: 18px; height: 18px; font-size: 18px; color: var(--pfc-text-muted); transition: transform 160ms ease; }
+.pfc-app .pfc-group:not(.is-collapsed) > .pfc-group__header > .pfc-group__chevron { transform: rotate(180deg); }
+.pfc-app .pfc-group__title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pfc-app .pfc-group__count { color: var(--pfc-text-muted); font-weight: 400; font-size: 12px; margin-left: 0; margin-right: auto; }
+.pfc-app .pfc-group__count::before { content: '('; }
+.pfc-app .pfc-group__count::after { content: ')'; }
+
+.pfc-app .pfc-group__items {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  border: 1px solid var(--pfc-row-sep);
+  border-radius: 8px;
+  background: var(--pfc-panel-bg);
+  overflow: hidden;
+}
+.pfc-app .pfc-task { position: relative; }
+.pfc-app .pfc-group__items > .pfc-task,
+.pfc-app .pfc-group__items .pfc-subtasks > .pfc-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 46px;
+  padding: 9px 12px 9px 16px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  transition: background-color 100ms ease;
+}
+.pfc-app .pfc-group__items > .pfc-task + .pfc-task,
+.pfc-app .pfc-group__items > .pfc-task + .pfc-subtasks,
+.pfc-app .pfc-group__items > .pfc-subtasks + .pfc-task,
+.pfc-app .pfc-group__items .pfc-subtasks > .pfc-task + .pfc-task,
+.pfc-app .pfc-group__items .pfc-subtasks > .pfc-subtask-add {
+  border-top: 1px solid var(--pfc-row-sep);
+}
+.pfc-app .pfc-group__items > .pfc-task:hover,
+.pfc-app .pfc-group__items .pfc-subtasks > .pfc-task:hover {
+  background: color-mix(in srgb, var(--pfc-text) 4%, transparent);
+}
+.pfc-app .pfc-group__items .pfc-subtasks {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding-left: 30px;
+}
+.pfc-app .pfc-group__items .pfc-subtasks > .pfc-task { min-height: 40px; padding-top: 7px; padding-bottom: 7px; }
+.pfc-app .pfc-subtask-add { padding: 6px 10px; }
+.pfc-app .pfc-task.is-selected {
+  background: color-mix(in srgb, var(--pfc-accent) 10%, transparent);
+  box-shadow: inset 3px 0 0 var(--pfc-accent);
+}
+.pfc-app .pfc-task.is-multi-selected {
+  background: color-mix(in srgb, var(--pfc-accent) 9%, transparent);
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--pfc-accent) 65%, transparent);
+}
+.pfc-app .pfc-task.is-done { background: transparent; }
+.pfc-app .pfc-task.is-done .pfc-task__title { color: var(--pfc-text-faint); text-decoration: line-through; }
+.pfc-app .pfc-task.is-done .pfc-chip,
+.pfc-app .pfc-task.is-done .pfc-task__side { opacity: 0.55; }
+.pfc-app .pfc-task.is-wont-do .pfc-task__title { text-decoration: line-through; color: var(--pfc-text-faint); }
+
+/* ---- 任务行内部：复选框 / 标题 / 元信息 / 右侧日期徽标 ---- */
+
+.pfc-app .pfc-task__drag {
+  position: absolute;
+  left: 1px;
+  top: 50%;
+  width: 14px;
+  min-height: 20px;
+  margin: 0;
+  transform: translateY(-50%);
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+.pfc-app .pfc-task:hover .pfc-task__drag,
+.pfc-app .pfc-task:focus-within .pfc-task__drag,
+.pfc-app .pfc-task.is-selected .pfc-task__drag { opacity: 0.55; }
+.pfc-app .pfc-task__toggle { color: var(--pfc-text-faint); }
+.pfc-app .pfc-task__check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  margin-top: 1px;
+  padding: 0;
+  border: 1.5px solid color-mix(in srgb, var(--pfc-text-muted) 44%, transparent);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--pfc-surface) 65%, transparent);
+  color: transparent;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.pfc-app .pfc-task__check:hover {
+  border-color: var(--pfc-accent);
+  background: color-mix(in srgb, var(--pfc-accent) 10%, transparent);
+}
+.pfc-app .pfc-task.is-done .pfc-task__check {
+  border-color: var(--pfc-accent);
+  background: var(--pfc-accent);
+  color: var(--pfc-accent-text);
+}
+.pfc-app .pfc-task__main { flex: 1 1 auto; min-width: 0; }
+.pfc-app .pfc-task__line { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.pfc-app .pfc-task__title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--pfc-text);
+  overflow-wrap: anywhere;
+}
+.pfc-app .pfc-task__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+  min-height: 0;
+}
+.pfc-app .pfc-task .pfc-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+}
+.pfc-app .pfc-task .pfc-chip__ico {
+  display: inline-block;
+  font-size: 10px;
+  line-height: 1;
+  filter: grayscale(1);
+  opacity: 0.62;
+}
+.pfc-app .pfc-task .pfc-chip--project { padding-left: 0; color: var(--pfc-text-muted); font-weight: 500; }
+.pfc-app .pfc-task .pfc-chip--project::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 2px;
+  background: var(--pfc-entity, var(--pfc-text-faint));
+  opacity: 0.9;
+}
+.pfc-app .pfc-task .pfc-chip--priority-high { color: var(--pfc-priority-high); background: color-mix(in srgb, var(--pfc-priority-high) 10%, transparent); padding: 0 5px; }
+.pfc-app .pfc-task .pfc-chip--priority-med { color: var(--pfc-priority-med); background: color-mix(in srgb, var(--pfc-priority-med) 12%, transparent); padding: 0 5px; }
+.pfc-app .pfc-task .pfc-chip--priority-low { color: var(--pfc-priority-low); background: color-mix(in srgb, var(--pfc-priority-low) 10%, transparent); padding: 0 5px; }
+.pfc-app .pfc-task .pfc-chip--estimate { color: var(--pfc-text-faint); }
+.pfc-app .pfc-task .pfc-chip--repeat,
+.pfc-app .pfc-task .pfc-chip--remind,
+.pfc-app .pfc-task .pfc-chip--section,
+.pfc-app .pfc-task .pfc-chip--spent { color: var(--pfc-text-faint); }
+.pfc-app .pfc-task__meta .pfc-chip--scheduled,
+.pfc-app .pfc-task__meta .pfc-chip--due,
+.pfc-app .pfc-task__meta .pfc-chip--notes { display: none; }
+
+.pfc-app .pfc-task__side {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  align-self: center;
+  padding: 0 2px 0 4px;
+  color: var(--pfc-text-faint);
+}
+.pfc-app .pfc-task__when {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  min-width: 28px;
+  color: var(--pfc-text-faint);
+  line-height: 1.1;
+}
+.pfc-app .pfc-task__when .pfc-icon { width: 13px; height: 13px; flex-basis: 13px; }
+.pfc-app .pfc-task__when .pfc-icon svg,
+.pfc-app .pfc-task__note-ico .pfc-icon svg { width: 13px; height: 13px; }
+.pfc-app .pfc-task__when.is-today { color: color-mix(in srgb, var(--pfc-accent) 70%, var(--pfc-text-muted)); }
+.pfc-app .pfc-task__when--due.is-overdue { color: var(--pfc-danger); }
+.pfc-app .pfc-task__when-label { font-size: 10px; font-weight: 500; white-space: nowrap; }
+.pfc-app .pfc-task__when-time { font-size: 9px; font-variant-numeric: tabular-nums; opacity: 0.85; }
+.pfc-app .pfc-task__note-ico { display: inline-flex; align-items: center; justify-content: center; color: var(--pfc-text-faint); }
+
+.pfc-app .pfc-task__actions {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--pfc-panel-bg) 90%, var(--pfc-surface));
+  box-shadow: -10px 0 10px color-mix(in srgb, var(--pfc-panel-bg) 80%, transparent);
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms ease;
+}
+.pfc-app .pfc-task:hover .pfc-task__actions,
+.pfc-app .pfc-task:focus-within .pfc-task__actions,
+.pfc-app .pfc-task.is-selected .pfc-task__actions,
+.pfc-app .pfc-task.is-running .pfc-task__actions { opacity: 1; pointer-events: auto; }
+.pfc-app .pfc-task__action { width: 24px; height: 24px; min-height: 24px; border-radius: 5px; color: var(--pfc-text-muted); }
+.pfc-app .pfc-task__action:hover { background: var(--pfc-hover); color: var(--pfc-text); }
+.pfc-app .pfc-task__play.is-running { color: var(--pfc-accent); }
+
+.pfc-app .pfc-empty { padding: 72px 20px; gap: 8px; }
+.pfc-app .pfc-empty__title { font-size: 15px; font-weight: 600; color: var(--pfc-text); }
+.pfc-app .pfc-empty__desc { max-width: 340px; font-size: 12px; color: var(--pfc-text-muted); }
+
+/* ---- Add bar：更轻的底部输入卡片 ---- */
+
+.pfc-app .pfc-add-bar {
+  width: min(var(--pfc-list-width), calc(100% - 28px));
+  bottom: 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--pfc-row-sep);
+  border-radius: 10px;
+  background: var(--pfc-surface);
+  box-shadow: 0 8px 28px color-mix(in srgb, var(--pfc-text) 12%, transparent),
+    0 1px 2px color-mix(in srgb, var(--pfc-text) 6%, transparent);
+}
+.pfc-app .pfc-add-bar__row { align-items: center; gap: 6px; }
+.pfc-app .pfc-add-bar__input { height: 34px; padding: 0 6px; font-size: 14px; color: var(--pfc-text); }
+.pfc-app .pfc-add-bar__submit { width: 28px; height: 28px; border-radius: 50%; }
+.pfc-app .pfc-add-bar__props,
+.pfc-app .pfc-add-bar__footer { padding-left: 4px; }
+
+/* ---- 规划表：整屏分栏，列内滚动（桌面） ---- */
+
+@media (min-width: 761px) {
+  .pfc-app .pfc-list--full > .pfc-planner {
+    display: flex;
+    align-items: stretch;
+    gap: 0;
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    background: transparent;
+  }
+  .pfc-app .pfc-planner > .pfc-planner__col {
+    display: flex;
+    flex: 1 0 236px;
+    flex-direction: column;
+    align-self: stretch;
+    width: auto;
+    min-width: 236px;
+    min-height: 0;
+    padding: 12px 10px 12px;
+    border: none;
+    border-right: 1px solid var(--pfc-row-sep);
+    border-radius: 0;
+    background: transparent;
+  }
+  .pfc-app .pfc-planner > .pfc-planner__col.is-today {
+    border-color: color-mix(in srgb, var(--pfc-accent) 22%, var(--pfc-row-sep));
+    background: color-mix(in srgb, var(--pfc-accent) 5%, transparent);
+  }
+  .pfc-app .pfc-planner > .pfc-planner__col:last-child { border-right: none; }
+  .pfc-app .pfc-planner__header {
+    flex: 0 0 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 2px;
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    padding: 4px 4px 10px;
+    border-radius: 0;
+    cursor: default;
+  }
+  .pfc-app .pfc-planner__header:hover { background: transparent; color: inherit; }
+  .pfc-app .pfc-planner__title {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    flex: 0 0 auto;
+    width: auto;
+    color: var(--pfc-text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  .pfc-app .pfc-planner__today-icon { width: 14px; height: 14px; flex-basis: 14px; color: var(--pfc-accent); }
+  .pfc-app .pfc-planner__date { color: var(--pfc-text-muted); font-weight: 500; }
+  .pfc-app .pfc-planner__col.is-today .pfc-planner__weekday,
+  .pfc-app .pfc-planner__col.is-today .pfc-planner__date { color: color-mix(in srgb, var(--pfc-accent) 72%, var(--pfc-text)); }
+  .pfc-app .pfc-planner__capacity {
+    flex: 0 0 auto;
+    color: var(--pfc-text-faint);
+    font-size: 11px;
+    font-weight: 400;
+    white-space: nowrap;
+  }
+  .pfc-app .pfc-planner__capacity.is-over { color: var(--pfc-danger); font-weight: 600; }
+  .pfc-app .pfc-planner__count { display: none; }
+  .pfc-app .pfc-planner__body {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 2px;
+    min-height: 40px;
+    padding: 0 0 6px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .pfc-app .pfc-planner__empty {
+    padding: 8px 4px 4px;
+    color: var(--pfc-text-faint);
+    font-size: 11px;
+    text-align: center;
+  }
+  .pfc-app .pfc-planner__col .pfc-task {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
+    min-height: 0;
+    padding: 6px 6px 6px 4px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    box-shadow: none;
+  }
+  .pfc-app .pfc-planner__col .pfc-task:hover { background: color-mix(in srgb, var(--pfc-surface) 74%, transparent); }
+  .pfc-app .pfc-planner__col .pfc-task__check { width: 16px; height: 16px; min-height: 16px; flex-basis: 16px; margin-top: 2px; }
+  .pfc-app .pfc-planner__col .pfc-task__main { flex: 1 1 auto; min-width: 0; }
+  .pfc-app .pfc-planner__col .pfc-task__title { font-size: 12.5px; line-height: 1.4; }
+  .pfc-app .pfc-planner__col .pfc-task__meta { margin-top: 2px; gap: 2px 4px; }
+  .pfc-app .pfc-planner__col .pfc-task__meta .pfc-chip { display: none; }
+  .pfc-app .pfc-planner__col .pfc-task__meta .pfc-chip--project,
+  .pfc-app .pfc-planner__col .pfc-task__meta .pfc-chip--estimate,
+  .pfc-app .pfc-planner__col .pfc-task__meta .pfc-chip--priority-high,
+  .pfc-app .pfc-planner__col .pfc-task__meta .pfc-chip--priority-med,
+  .pfc-app .pfc-planner__col .pfc-task__meta .pfc-chip--priority-low { display: inline-flex; }
+  .pfc-app .pfc-planner__col .pfc-task__side,
+  .pfc-app .pfc-planner__col .pfc-task__drag,
+  .pfc-app .pfc-planner__col .pfc-task__actions,
+  .pfc-app .pfc-planner__col .pfc-task__toggle { display: none; }
+  .pfc-app .pfc-planner__col .pfc-planner__add {
+    align-self: center;
+    flex: 0 0 auto;
+    height: 28px;
+    margin-top: 2px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    box-shadow: none;
+    color: var(--pfc-text-muted);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .pfc-app .pfc-planner__col .pfc-planner__add:hover { background: var(--pfc-hover); color: var(--pfc-text); }
+}
+
+/* ---- 日程：次级工具条 / 日时间轴 / 周网格 / 月网格（全宽） ---- */
+
+.pfc-app .pfc-list--full > .pfc-schedule {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  background: transparent;
+}
+.pfc-app .pfc-schedule__bar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--pfc-row-sep);
+  background: transparent;
+}
+.pfc-app .pfc-schedule__modes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  overflow: visible;
+}
+.pfc-app .pfc-segment-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pfc-text-faint);
+  cursor: pointer;
+}
+.pfc-app .pfc-segment-btn .pfc-icon { width: 16px; height: 16px; }
+.pfc-app .pfc-segment-btn:hover { background: var(--pfc-hover); color: var(--pfc-text-muted); }
+.pfc-app .pfc-segment-btn.is-active {
+  background: color-mix(in srgb, var(--pfc-accent) 15%, transparent);
+  color: var(--pfc-accent);
+}
+.pfc-app .pfc-schedule__nav,
+.pfc-app .pfc-schedule__today-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  border-radius: 6px;
+  color: var(--pfc-text-faint);
+}
+.pfc-app .pfc-schedule__nav:hover,
+.pfc-app .pfc-schedule__today-btn:hover { background: var(--pfc-hover); color: var(--pfc-text); }
+.pfc-app .pfc-schedule__today-btn { margin-left: 2px; }
+.pfc-app .pfc-schedule__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 0 0 10px;
+  padding: 0;
+  overflow: hidden;
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pfc-app .pfc-schedule__body {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 0;
+  scrollbar-width: thin;
+}
+.pfc-app .pfc-schedule__body[data-mode="month"] {
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px 16px;
+}
+
+/* 日视图 */
+.pfc-app .pfc-schedule__day-view { display: flex; flex-direction: column; min-height: 100%; padding-bottom: 28px; }
+.pfc-app .pfc-schedule__day-header {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  height: 44px;
+  background: var(--pfc-page-bg);
+  color: var(--pfc-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.pfc-app .pfc-schedule__day-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--pfc-text);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.pfc-app .pfc-schedule__day-pill.is-today { background: var(--pfc-accent); color: var(--pfc-accent-text); }
+.pfc-app .pfc-schedule__day-weekday { color: var(--pfc-text); font-weight: 600; }
+.pfc-app .pfc-schedule__allday {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 16px 8px 52px;
+  padding: 6px 8px;
+  border: 1px solid var(--pfc-row-sep);
+  border-radius: 6px;
+  background: var(--pfc-panel-bg);
+}
+.pfc-app .pfc-schedule__allday-label { color: var(--pfc-text-faint); font-size: 11px; font-weight: 500; }
+.pfc-app .pfc-schedule__timeline {
+  position: relative;
+  flex: 1 1 auto;
+  border: none;
+  border-top: 1px solid var(--pfc-row-sep);
+  border-radius: 0;
+  background: transparent;
+  overflow: hidden;
+}
+.pfc-app .pfc-schedule__hour {
+  position: relative;
+  display: flex;
+  height: 56px;
+  min-height: 56px;
+  border-top: 1px solid var(--pfc-row-sep);
+}
+.pfc-app .pfc-schedule__hour:first-child { border-top: none; }
+.pfc-app .pfc-schedule__hour-label {
+  flex: 0 0 52px;
+  width: 52px;
+  padding: 3px 8px 0 0;
+  border-right: 1px solid var(--pfc-row-sep);
+  color: var(--pfc-text-faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  text-align: right;
+  user-select: none;
+}
+.pfc-app .pfc-schedule__slot {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px 12px;
+  cursor: pointer;
+}
+.pfc-app .pfc-schedule__slot:hover { background: color-mix(in srgb, var(--pfc-accent) 4%, transparent); }
+.pfc-app .pfc-schedule__slot-hint {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  margin: auto 0;
+  border: 1px dashed color-mix(in srgb, var(--pfc-accent) 42%, var(--pfc-border));
+  border-radius: 6px;
+  color: color-mix(in srgb, var(--pfc-accent) 70%, var(--pfc-text-muted));
+  font-size: 11px;
+  pointer-events: none;
+}
+.pfc-app .pfc-schedule__slot:hover .pfc-schedule__slot-hint { display: flex; }
+.pfc-app .pfc-schedule__event {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: none;
+  border-left: 3px solid var(--pfc-accent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--pfc-accent) 11%, var(--pfc-surface));
+  color: var(--pfc-text);
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: 0 1px 1px color-mix(in srgb, var(--pfc-text) 6%, transparent);
+  min-width: 0;
+}
+.pfc-app .pfc-schedule__event:hover { background: color-mix(in srgb, var(--pfc-accent) 16%, var(--pfc-surface)); }
+
+/* ---- V010-34 日程时间轴：拖拽移动时间段 / 底部手柄拉伸时长 ---- */
+.pfc-app .pfc-schedule__event--timed {
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+.pfc-app .pfc-schedule__slot > .pfc-schedule__event--timed {
+  flex: 0 0 auto;
+  align-items: flex-start;
+  padding-top: 5px;
+  z-index: 2;
+}
+.pfc-app .pfc-schedule__event--timed.is-dragging {
+  z-index: 30 !important;
+  opacity: 0.92;
+  cursor: grabbing;
+  transition: none;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--pfc-text) 18%, transparent);
+}
+.pfc-app .pfc-schedule__resize {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  z-index: 3;
+  width: 28px;
+  height: 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--pfc-accent) 70%, transparent);
+  cursor: ns-resize;
+  touch-action: none;
+  opacity: 0;
+  transform: translateX(-50%);
+  transition: opacity 0.12s ease;
+}
+.pfc-app .pfc-schedule__event:hover .pfc-schedule__resize,
+.pfc-app .pfc-schedule__event.is-dragging .pfc-schedule__resize {
+  opacity: 1;
+}
+.pfc-app .pfc-schedule__drag-label {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  z-index: 4;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--pfc-accent);
+  color: var(--pfc-accent-text);
+  font-size: 10px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.pfc-app .pfc-schedule__event.is-done { opacity: 0.55; }
+.pfc-app .pfc-schedule__event.is-done .pfc-schedule__event-title { text-decoration: line-through; }
+.pfc-app .pfc-schedule__check {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  border-radius: 4px;
+  font-size: 10px;
+}
+.pfc-app .pfc-schedule__event-time { flex: 0 0 auto; color: var(--pfc-text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.pfc-app .pfc-schedule__event-title { flex: 1 1 auto; min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.pfc-app .pfc-schedule__now-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--pfc-accent);
+  z-index: 3;
+  pointer-events: none;
+}
+.pfc-app .pfc-schedule__now-line::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pfc-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pfc-accent) 22%, transparent);
+  transform: translateY(-50%);
+}
+.pfc-app .pfc-schedule__hour > .pfc-schedule__now-line { left: 52px; }
+.pfc-app .pfc-schedule__hour > .pfc-schedule__now-line::before { left: -4px; }
+
+/* 周视图 */
+.pfc-app .pfc-schedule__week {
+  --pfc-week-allday-h: 0px;
+  display: grid;
+  grid-template-columns: 52px repeat(7, minmax(0, 1fr));
+  align-items: start;
+  width: 100%;
+  min-width: 760px;
+  padding-bottom: 24px;
+}
+.pfc-app .pfc-schedule__week-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  align-self: stretch;
+  background: var(--pfc-page-bg);
+}
+.pfc-app .pfc-schedule__week-gutter-head {
+  height: 48px;
+  border-right: 1px solid var(--pfc-row-sep);
+  border-bottom: 1px solid var(--pfc-row-sep);
+  background: var(--pfc-page-bg);
+}
+.pfc-app .pfc-schedule__week-allday-spacer {
+  height: var(--pfc-week-allday-h);
+  border-right: 1px solid var(--pfc-row-sep);
+  border-bottom: 1px solid var(--pfc-row-sep);
+  background: var(--pfc-page-bg);
+}
+.pfc-app .pfc-schedule__week-hours {
+  position: relative;
+  height: 896px;
+  border-right: 1px solid var(--pfc-row-sep);
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 55px,
+    var(--pfc-row-sep) 55px,
+    var(--pfc-row-sep) 56px
+  );
+}
+.pfc-app .pfc-schedule__week-hour {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 56px;
+  padding: 3px 8px 0 0;
+  color: var(--pfc-text-faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.pfc-app .pfc-schedule__day-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-right: 1px solid var(--pfc-row-sep);
+  border-radius: 0;
+  background: transparent;
+}
+.pfc-app .pfc-schedule__day-col:last-child { border-right: none; }
+.pfc-app .pfc-schedule__day-col.is-today { background: color-mix(in srgb, var(--pfc-accent) 4%, transparent); }
+.pfc-app .pfc-schedule__day-col.is-today { border-color: color-mix(in srgb, var(--pfc-accent) 22%, var(--pfc-row-sep)); }
+.pfc-app .pfc-schedule__day-col .pfc-schedule__day-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  height: 48px;
+  padding: 0 4px;
+  border: none;
+  border-bottom: 1px solid var(--pfc-row-sep);
+  border-radius: 0;
+  background: var(--pfc-page-bg);
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+.pfc-app .pfc-schedule__day-col.is-today .pfc-schedule__day-head {
+  background: color-mix(in srgb, var(--pfc-accent) 6%, var(--pfc-page-bg));
+}
+.pfc-app .pfc-schedule__day-col .pfc-schedule__day-head:hover { color: var(--pfc-text); }
+.pfc-app .pfc-schedule__day-col .pfc-schedule__day-pill { min-width: 22px; height: 22px; font-size: 11px; color: var(--pfc-text); }
+.pfc-app .pfc-schedule__day-col .pfc-schedule__day-pill.is-today { color: var(--pfc-accent-text); }
+.pfc-app .pfc-schedule__day-name { font-size: 12px; font-weight: 600; }
+.pfc-app .pfc-schedule__week-allday {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+  height: var(--pfc-week-allday-h);
+  padding: 2px 4px;
+  overflow: hidden;
+}
+.pfc-app .pfc-schedule__week-allday .pfc-schedule__event { min-height: 22px; padding: 2px 5px; font-size: 11px; }
+.pfc-app .pfc-schedule__week-track {
+  position: relative;
+  height: 896px;
+  min-height: 896px;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 55px,
+    var(--pfc-row-sep) 55px,
+    var(--pfc-row-sep) 56px
+  );
+}
+.pfc-app .pfc-schedule__week-track > .pfc-schedule__event {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 26px;
+  min-height: 0;
+  padding: 2px 6px;
+  overflow: hidden;
+  font-size: 11px;
+}
+.pfc-app .pfc-schedule__week-track > .pfc-schedule__event .pfc-schedule__event-title { font-size: 11px; }
+
+/* 月视图 */
+.pfc-app .pfc-schedule__month-head {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 10px 0 6px;
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+.pfc-app .pfc-schedule__month {
+  display: grid;
+  flex: 1 1 0;
+  min-height: 0;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-auto-rows: minmax(84px, 1fr);
+  gap: 6px;
+}
+.pfc-app .pfc-schedule__month-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  min-height: 84px;
+  padding: 6px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--pfc-panel-bg) 88%, transparent);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+.pfc-app .pfc-schedule__month-cell:hover {
+  border-color: var(--pfc-row-sep);
+  background: var(--pfc-surface);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--pfc-text) 8%, transparent);
+}
+.pfc-app .pfc-schedule__month-cell.is-out { opacity: 0.45; }
+.pfc-app .pfc-schedule__month-cell.is-today {
+  border-color: color-mix(in srgb, var(--pfc-accent) 26%, transparent);
+  background: color-mix(in srgb, var(--pfc-accent) 7%, var(--pfc-panel-bg));
+  opacity: 1;
+}
+.pfc-app .pfc-schedule__month-top { display: flex; align-items: center; justify-content: space-between; gap: 2px; }
+.pfc-app .pfc-schedule__month-day {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: 999px;
+  color: var(--pfc-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.pfc-app .pfc-schedule__month-day.is-today {
+  background: var(--pfc-accent);
+  color: var(--pfc-accent-text);
+  font-weight: 600;
+}
+.pfc-app .pfc-schedule__month-events { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow: hidden; }
+.pfc-app .pfc-schedule__month-events .pfc-schedule__event,
+.pfc-app .pfc-schedule__event--dot {
+  position: static;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 18px;
+  height: auto;
+  padding: 1px 5px;
+  border-left: 2px solid var(--pfc-accent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--pfc-accent) 12%, var(--pfc-surface));
+  box-shadow: none;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+.pfc-app .pfc-schedule__month-events .pfc-schedule__event-title { font-weight: 500; }
+.pfc-app .pfc-schedule__more { padding-left: 2px; color: var(--pfc-text-faint); font-size: 10px; }
+
+/* ---- 看板 / 矩阵：全宽工作区 ---- */
+
+.pfc-app .pfc-list--full > .pfc-board {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  padding: 14px 18px 20px;
+  overflow: auto;
+}
+.pfc-app .pfc-board__bar { flex: 0 0 auto; gap: 8px; padding: 0 2px; }
+.pfc-app .pfc-board__title { color: var(--pfc-text); font-size: 13px; font-weight: 600; }
+.pfc-app .pfc-board__hint { color: var(--pfc-text-faint); font-size: 11px; }
+.pfc-app .pfc-board__field-select {
+  height: 28px;
+  border: 1px solid var(--pfc-row-sep);
+  border-radius: 6px;
+  background: var(--pfc-surface);
+  color: var(--pfc-text);
+  font-size: 12px;
+}
+.pfc-app .pfc-board__cols {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  align-items: stretch;
+  gap: 10px;
+  padding: 0 2px 8px;
+  overflow-x: auto;
+}
+.pfc-app .pfc-board__col {
+  display: flex;
+  flex: 1 0 232px;
+  flex-direction: column;
+  gap: 8px;
+  width: auto;
+  min-width: 232px;
+  min-height: 200px;
+  padding: 8px;
+  border: 1px solid var(--pfc-row-sep);
+  border-radius: 10px;
+  background: var(--pfc-panel-bg);
+}
+.pfc-app .pfc-board__col-header { padding: 2px 2px 4px; color: var(--pfc-text); font-size: 12px; font-weight: 600; }
+.pfc-app .pfc-board__col-count {
+  min-width: 20px;
+  padding: 1px 6px;
+  background: color-mix(in srgb, var(--pfc-text) 7%, transparent);
+  color: var(--pfc-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: center;
+}
+.pfc-app .pfc-board__col-body { display: flex; flex-direction: column; gap: 4px; }
+.pfc-app .pfc-board__col-body .pfc-task {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 42px;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--pfc-surface) 80%, transparent);
+}
+.pfc-app .pfc-board__col-body .pfc-task:hover { border-color: var(--pfc-row-sep); background: var(--pfc-surface); }
+.pfc-app .pfc-board__col .pfc-task__drag,
+.pfc-app .pfc-board__col .pfc-task__side,
+.pfc-app .pfc-board__col .pfc-task__actions,
+.pfc-app .pfc-board__col .pfc-task__toggle,
+.pfc-app .pfc-matrix__quad .pfc-task__drag,
+.pfc-app .pfc-matrix__quad .pfc-task__side,
+.pfc-app .pfc-matrix__quad .pfc-task__actions,
+.pfc-app .pfc-matrix__quad .pfc-task__toggle { display: none; }
+.pfc-app .pfc-board__col-empty,
+.pfc-app .pfc-matrix__quad-empty {
+  padding: 16px 6px;
+  border: 1px dashed var(--pfc-row-sep);
+  border-radius: 8px;
+  color: var(--pfc-text-faint);
+  font-size: 11px;
+  text-align: center;
+}
+.pfc-app .pfc-list--full > .pfc-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  padding: 14px 18px 20px;
+  overflow: auto;
+}
+.pfc-app .pfc-matrix__hint { padding: 0 2px; color: var(--pfc-text-faint); font-size: 11px; }
+.pfc-app .pfc-matrix__grid {
+  display: grid;
+  flex: 1 1 0;
+  min-height: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(170px, 1fr);
+  gap: 10px;
+}
+.pfc-app .pfc-matrix__quad { min-height: 170px; gap: 8px; padding: 10px; overflow: auto; background: var(--pfc-panel-bg); }
+.pfc-app .pfc-matrix__quad-header { padding: 0 2px 2px; color: var(--pfc-text); font-size: 12px; font-weight: 600; }
+.pfc-app .pfc-matrix__quad-count {
+  min-width: 20px;
+  padding: 1px 6px;
+  background: color-mix(in srgb, var(--pfc-text) 7%, transparent);
+  color: var(--pfc-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: center;
+}
+.pfc-app .pfc-matrix__quad-body { display: flex; flex-direction: column; gap: 4px; }
+.pfc-app .pfc-matrix__quad-body .pfc-task {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 40px;
+  margin: 0;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--pfc-surface) 80%, transparent);
+}
+.pfc-app .pfc-matrix__quad-body .pfc-task:hover { border-color: var(--pfc-row-sep); background: var(--pfc-surface); }
+
+/* ---- 窄屏 / 移动端：恢复触控目标与堆叠布局 ---- */
+
+@media (max-width: 760px) {
+  .pfc-app .pfc-toolbar { padding: 0 10px; }
+  .pfc-app button.pfc-nav-item,
+  .pfc-app button.pfc-sidebar__footer-item,
+  .pfc-app button.pfc-nav-item.pfc-sidebar__list-item,
+  .pfc-app .pfc-placeholder-btn { height: 44px; }
+  .pfc-app .pfc-sidebar__section-toggle { height: 40px; }
+  .pfc-app button.pfc-sidebar__mini-btn { width: 36px; height: 36px; }
+  .pfc-app .pfc-list { padding: 4px 10px 120px; }
+  .pfc-app .pfc-list--full { padding: 0; }
+  .pfc-app .pfc-group__items > .pfc-task,
+  .pfc-app .pfc-group__items .pfc-subtasks > .pfc-task { min-height: 48px; padding-top: 11px; padding-bottom: 11px; }
+  .pfc-app .pfc-task__drag { display: none; }
+  .pfc-app .pfc-group__items > .pfc-task,
+  .pfc-app .pfc-group__items .pfc-subtasks > .pfc-task { padding-left: 12px; }
+  .pfc-app .pfc-task__action { width: 32px; height: 32px; min-height: 32px; }
+  .pfc-app .pfc-add-bar { bottom: 8px; width: calc(100% - 16px); }
+  .pfc-app .pfc-list--full > .pfc-planner {
+    flex-direction: column;
+    height: 100%;
+    padding: 8px 10px;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .pfc-app .pfc-planner > .pfc-planner__col {
+    flex: 0 0 auto;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    padding: 10px 4px 12px;
+    border-right: none;
+    border-bottom: 1px solid var(--pfc-row-sep);
+    border-radius: 0;
+  }
+  .pfc-app .pfc-planner > .pfc-planner__col:last-child { border-bottom: none; }
+  .pfc-app .pfc-planner__header {
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    height: auto;
+    min-height: 0;
+    padding: 2px 4px 8px;
+    gap: 2px;
+  }
+  .pfc-app .pfc-planner__title { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; }
+  .pfc-app .pfc-planner__capacity { flex: 0 0 auto; font-size: 11px; color: var(--pfc-text-faint); }
+  .pfc-app .pfc-planner__count { display: none; }
+  .pfc-app .pfc-planner__body { overflow: visible; gap: 2px; }
+  .pfc-app .pfc-planner__col .pfc-task { padding: 8px 6px; }
+  .pfc-app .pfc-planner__col .pfc-task__actions,
+  .pfc-app .pfc-planner__col .pfc-task__drag,
+  .pfc-app .pfc-planner__col .pfc-task__side { display: none; }
+  .pfc-app .pfc-planner__col .pfc-planner__add { align-self: center; min-height: 36px; }
+  .pfc-app .pfc-schedule__bar { flex-wrap: wrap; padding: 6px 10px; }
+  .pfc-app .pfc-schedule__title { flex: 1 1 auto; margin-left: 4px; font-size: 12px; text-align: right; }
+  .pfc-app .pfc-schedule__body { overflow: auto; }
+  .pfc-app .pfc-schedule__day-header { height: 40px; }
+  .pfc-app .pfc-schedule__hour { height: 60px; min-height: 60px; }
+  .pfc-app .pfc-schedule__hour-label { flex-basis: 46px; width: 46px; padding-right: 6px; }
+  .pfc-app .pfc-schedule__hour > .pfc-schedule__now-line { left: 46px; }
+  .pfc-app .pfc-schedule__slot { padding: 4px 8px; }
+  .pfc-app .pfc-schedule__slot-hint { display: none !important; }
+  .pfc-app .pfc-schedule__allday { margin-left: 46px; margin-right: 10px; }
+  .pfc-app .pfc-schedule__week { min-width: 720px; }
+  .pfc-app .pfc-schedule__body[data-mode="month"] { padding: 0 10px 12px; }
+  .pfc-app .pfc-schedule__month-head,
+  .pfc-app .pfc-schedule__month { min-width: 640px; }
+  .pfc-app .pfc-schedule__month { grid-auto-rows: minmax(76px, 1fr); }
+  .pfc-app .pfc-list--full > .pfc-board,
+  .pfc-app .pfc-list--full > .pfc-matrix { padding: 10px 10px 16px; }
+  .pfc-app .pfc-board__cols { flex-direction: column; overflow-x: visible; }
+  .pfc-app .pfc-board__col { flex: 0 0 auto; width: 100%; min-width: 0; }
+  .pfc-app .pfc-matrix__grid { grid-template-columns: 1fr; grid-auto-rows: auto; }
+  .pfc-app .pfc-matrix__quad { min-height: 140px; }
+}
+
+@media (pointer: coarse) {
+  .pfc-app button.pfc-nav-item,
+  .pfc-app button.pfc-sidebar__footer-item,
+  .pfc-app button.pfc-nav-item.pfc-sidebar__list-item,
+  .pfc-app .pfc-placeholder-btn { height: 44px; }
+  .pfc-app .pfc-task__action { width: 32px; height: 32px; min-height: 32px; }
+}
+
