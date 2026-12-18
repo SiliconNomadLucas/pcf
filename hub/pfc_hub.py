@@ -1070,10 +1070,13 @@ class PfcHub:
         code = f"{secrets.randbelow(1_000_000):06d}"
         created = datetime.now(local_tz())
         expires = created + timedelta(minutes=10)
+        created_iso = created.isoformat(timespec="seconds")
         with self._connect() as conn:
+            # 生成新配对码后让旧的未使用配对码立即失效，避免页面上残留多个有效码造成误用。
+            conn.execute("UPDATE pairing_codes SET used_at=? WHERE used_at IS NULL", (created_iso,))
             conn.execute(
                 "INSERT OR REPLACE INTO pairing_codes(code, expires_at, used_at, attempts, created_at) VALUES (?,?,NULL,0,?)",
-                (code, expires.isoformat(timespec="seconds"), created.isoformat(timespec="seconds")),
+                (code, expires.isoformat(timespec="seconds"), created_iso),
             )
         self.audit(actor, "pair.code.create")
         return {"code": code, "expires_at": expires.isoformat(timespec="seconds")}
@@ -3611,9 +3614,13 @@ class HubHandler(BaseHTTPRequestHandler):
 
     def _require_agent_owner(self, auth: dict[str, str]) -> None:
         """外部 Agent 客户端管理仅允许 admin 或 Obsidian 插件设备令牌；web/agent/其它设备一律 403。"""
+        self._require_owner(auth, "外部 Agent 管理仅允许 admin 或 Obsidian 插件设备令牌")
+
+    def _require_owner(self, auth: dict[str, str], message: str = "仅允许 admin 或 Obsidian 插件设备令牌") -> None:
+        """管理操作（配对码、外部 Agent 客户端）仅允许 admin 或已配对的 Obsidian 插件设备。"""
         role = auth.get("role")
         if role != "admin" and not (role == "device" and auth.get("source") == "obsidian"):
-            raise HttpError(403, "forbidden", "外部 Agent 管理仅允许 admin 或 Obsidian 插件设备令牌")
+            raise HttpError(403, "forbidden", message)
 
     def _read_json(self) -> dict[str, Any]:
         try:
@@ -3772,8 +3779,9 @@ class HubHandler(BaseHTTPRequestHandler):
                 self._auth()
                 return self._json(200, self.hub.web_logout(self._bearer()))
             if path == "/api/v1/pair/codes":
-                auth = self._auth(admin=True)
-                return self._json(200, self.hub.create_pair_code(auth["device_id"]))
+                auth = self._auth(write=True)
+                self._require_owner(auth, "生成配对码仅允许 admin 或已配对的 Obsidian 插件设备令牌")
+                return self._json(200, self.hub.create_pair_code(str(auth.get("device_id") or auth.get("role") or "admin")))
             if path == "/api/v1/ingest/batch":
                 auth = self._auth(write=True)
                 self.hub.check_rate("ingest:" + str(auth.get("device_id") or auth.get("role") or "unknown"), 120)

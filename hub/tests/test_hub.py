@@ -1687,6 +1687,54 @@ class HubApiTests(unittest.TestCase):
             conn.execute("DELETE FROM devices WHERE id IN (?,?,?,?)", (
                 phone["device_id"], obs["device_id"], client_id, client2_id))
 
+    def test_30_obsidian_owner_can_create_pair_code_for_onboarding(self):
+            """已配对的 Obsidian 主人设备可在插件内生成配对码给电脑/手机；旧码作废；普通设备和 Agent 令牌无权生成。"""
+            def redeem(name: str, source: str) -> dict:
+                st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+                self.assertEqual(st, 200, code_body)
+                st, dev = self.req("POST", "/api/v1/pair/redeem", {
+                    "code": code_body["code"], "device_name": name, "source": source})
+                self.assertEqual(st, 200, dev)
+                return dev
+
+            obs = redeem("新用户 Obsidian", "obsidian")
+            phone = redeem("新用户手机", "android")
+            obs_token, phone_token = obs["device_token"], phone["device_token"]
+
+            # 未认证 401；普通设备 403；Obsidian 主人设备可生成
+            st, _ = self.req("POST", "/api/v1/pair/codes", {})
+            self.assertEqual(st, 401)
+            st, _ = self.req("POST", "/api/v1/pair/codes", {}, phone_token)
+            self.assertEqual(st, 403)
+            st, code1 = self.req("POST", "/api/v1/pair/codes", {}, obs_token)
+            self.assertEqual(st, 200, code1)
+            self.assertRegex(code1["code"], r"^\d{6}$")
+            self.assertTrue(code1["expires_at"])
+            st, code2 = self.req("POST", "/api/v1/pair/codes", {}, obs_token)
+            self.assertEqual(st, 200, code2)
+            self.assertRegex(code2["code"], r"^\d{6}$")
+            if code2["code"] == code1["code"]:
+                st, code2 = self.req("POST", "/api/v1/pair/codes", {}, obs_token)
+                self.assertEqual(st, 200, code2)
+            # 生成新码后旧码立即失效，只有最新码可兑换
+            st, err = self.req("POST", "/api/v1/pair/redeem", {"code": code1["code"], "device_name": "旧码设备"})
+            self.assertEqual(st, 400, err)
+            st, desktop = self.req("POST", "/api/v1/pair/redeem", {
+                "code": code2["code"], "device_name": "新用户 Windows 电脑", "source": "desktop"})
+            self.assertEqual(st, 200, desktop)
+            self.assertEqual(desktop["device_name"], "新用户 Windows 电脑")
+            self.assertTrue(desktop["device_token"].startswith("pfc_dev_"))
+
+            # admin 仍可生成；agent 专用令牌仍被最小权限拦截
+            st, admin_code = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+            self.assertEqual(st, 200, admin_code)
+            st, agent_created = self.req("POST", "/api/v1/agent/clients", {"name": "不该能配对的 Agent"}, token=obs_token)
+            self.assertEqual(st, 200, agent_created)
+            st, err = self.req("POST", "/api/v1/pair/codes", {}, agent_created["token"])
+            self.assertEqual(st, 403, err)
+            self.assertEqual(err["error"]["code"], "agent_scope_limited")
+
+
 class MifitAdapterTests(unittest.TestCase):
     """非 demo 模式下，用假 mifit 桥验证二维码登录状态机与导出入库。"""
 
