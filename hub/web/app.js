@@ -51,19 +51,19 @@
 
   async function ensureAuth() {
     try {
-      const health = await fetch('/api/v1/health').then((r) => r.json());
+      const health = await fetch('api/v1/health').then((r) => r.json());
       setConn(true, health.bootstrapped ? 'Hub 在线' : 'Hub 待初始化');
       if (state.token) {
-        try { await api('/api/v1/auth/me'); return true; } catch { state.token = ''; localStorage.removeItem('pfc_token'); }
+        try { await api('api/v1/auth/me'); return true; } catch { state.token = ''; localStorage.removeItem('pfc_token'); }
       }
       if (!health.bootstrapped) {
         try {
-          const boot = await api('/api/v1/bootstrap', { method: 'POST', body: JSON.stringify({ setup_secret: 'pfc-demo-setup' }) });
+          const boot = await api('api/v1/bootstrap', { method: 'POST', body: JSON.stringify({ setup_secret: 'pfc-demo-setup' }) });
           state.token = boot.admin_token; localStorage.setItem('pfc_token', state.token); return true;
         } catch { /* fall through */ }
       }
       try {
-        const session = await api('/api/v1/demo/session');
+        const session = await api('api/v1/demo/session');
         state.token = session.admin_token; localStorage.setItem('pfc_token', state.token); return true;
       } catch { /* show setup */ }
       $('setupPanel').classList.remove('hidden');
@@ -77,7 +77,7 @@
 
   async function loadDays() {
     try {
-      const res = await api('/api/v1/days?limit=30');
+      const res = await api('api/v1/days?limit=30');
       state.days = res.days || [];
       renderHistory();
       return state.days;
@@ -95,7 +95,7 @@
       state.brief = null;
       localStorage.setItem('pfc_last_date', date);
       updateDateBar();
-      const tl = await api(`/api/v1/timeline/${date}${force ? '?refresh=1' : ''}`);
+      const tl = await api(`api/v1/timeline/${date}${force ? '?refresh=1' : ''}`);
       state.timeline = tl;
       renderAll();
       await loadDays();
@@ -291,7 +291,7 @@
     const btn = $('briefBtn');
     btn.disabled = true; btn.textContent = '生成中…';
     try {
-      state.brief = await api(`/api/v1/agent/brief/${state.date}`, { method: 'POST', body: '{}' });
+      state.brief = await api(`api/v1/agent/brief/${state.date}`, { method: 'POST', body: '{}' });
       renderBrief();
     } catch (e) {
       showError('生成建议失败：' + e.message);
@@ -329,7 +329,7 @@
       const token = $('tokenInput').value.trim();
       if (!token) return;
       state.token = token; localStorage.setItem('pfc_token', token);
-      try { await api('/api/v1/auth/me'); $('setupPanel').classList.add('hidden'); showError(''); await start(); }
+      try { await api('api/v1/auth/me'); $('setupPanel').classList.add('hidden'); showError(''); await start(); }
       catch (e) { showError('Token 无效：' + e.message); }
     });
     $('filters').addEventListener('click', (e) => {
@@ -349,7 +349,7 @@
 
   async function start() {
     const authOk = await ensureAuth();
-    $('apiBaseText').textContent = `API ${location.origin}/api/v1`;
+    $('apiBaseText').textContent = `API ${new URL('api/v1', location.href.replace(/[^/]*$/, '')).href.replace(/\/$/, '')}`;
     if (!authOk) return;
     const days = await loadDays();
     const params = new URLSearchParams(location.search);

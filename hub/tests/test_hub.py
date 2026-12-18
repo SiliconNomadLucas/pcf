@@ -330,6 +330,20 @@ class HubApiTests(unittest.TestCase):
                      "/api/v1/admin/rotate:", "/api/v1/admin/prune:"):
             self.assertIn(path, openapi)
 
+    def test_10_web_assets_support_reverse_proxy_subpath(self):
+        root = Path(__file__).resolve().parents[1] / "web"
+        app_js = (root / "app.js").read_text(encoding="utf-8")
+        mobile = (root / "mobile.html").read_text(encoding="utf-8")
+        index = (root / "index.html").read_text(encoding="utf-8")
+        # 相对路径才能同时支持根部署与 /pfc/ 子路径反代
+        self.assertNotIn("'/api/v1", app_js)
+        self.assertNotIn("`/api/v1", app_js)
+        self.assertNotIn("'/api/v1", mobile)
+        self.assertNotIn("`/api/v1", mobile)
+        self.assertIn("api/v1/health", app_js)
+        self.assertIn("api/v1/health", mobile)
+        self.assertIn('href="./styles.css"', index)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

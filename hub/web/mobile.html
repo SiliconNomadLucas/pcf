@@ -124,7 +124,7 @@
     $('statusPill').style.color = ok ? '#2f9e44' : '#c76a15';
   }
   async function init() {
-    if (!state.token) { try { const h = await fetch('/api/v1/health').then(r => r.json()); setStatus(false, '未配对'); $('deviceSub').textContent = `Hub ${h.api_version} · 只读预览`; } catch { setStatus(false, '离线'); } }
+    if (!state.token) { try { const h = await fetch('api/v1/health').then(r => r.json()); setStatus(false, '未配对'); $('deviceSub').textContent = `Hub ${h.api_version} · 只读预览`; } catch { setStatus(false, '离线'); } }
     else { setStatus(true, '已配对'); $('deviceSub').textContent = `设备 ${state.deviceId}`; }
     $('deviceInfo').textContent = state.token ? `已保存设备令牌：${state.deviceId}` : '尚未配对，可只读浏览 Hub 时间轴前先获取配对码。';
     await loadDaysOrDate();
@@ -132,11 +132,11 @@
   async function loadDaysOrDate() {
     try {
       if (!state.token) {
-        const s = await fetch('/api/v1/demo/session').then(r => r.json());
+        const s = await fetch('api/v1/demo/session').then(r => r.json());
         const token = s.admin_token; // preview only, not saved
-        const days = await fetch('/api/v1/days', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json());
+        const days = await fetch('api/v1/days', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json());
         if (!new URLSearchParams(location.search).get('date') && days.days?.[0]) state.date = days.days[0].date;
-        const tl = await fetch(`/api/v1/timeline/${state.date}`, { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json());
+        const tl = await fetch(`api/v1/timeline/${state.date}`, { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json());
         state.timeline = tl; render();
       } else {
         await loadTimeline();
@@ -162,7 +162,7 @@
     state.refreshing = true;
     const requestedDate = state.date;
     try {
-      const tl = await api(`/api/v1/timeline/${requestedDate}${force ? '?refresh=1' : ''}`);
+      const tl = await api(`api/v1/timeline/${requestedDate}${force ? '?refresh=1' : ''}`);
       if (state.date !== requestedDate) return;
       state.timeline = tl; writeCache(requestedDate, tl); render(); scheduleAutoRefresh();
     } catch (e) {
@@ -199,7 +199,7 @@
     const code = $('pairCode').value.trim();
     if (!/^\d{6}$/.test(code)) return toast('请输入 6 位配对码');
     try {
-      const res = await api('/api/v1/pair/redeem', { method: 'POST', body: JSON.stringify({ code, device_name: $('deviceName').value.trim() || 'PFC 手机', source: 'android' }) });
+      const res = await api('api/v1/pair/redeem', { method: 'POST', body: JSON.stringify({ code, device_name: $('deviceName').value.trim() || 'PFC 手机', source: 'android' }) });
       state.token = res.device_token; state.deviceId = res.device_id;
       localStorage.setItem('pfc_dev_token', state.token); localStorage.setItem('pfc_dev_id', state.deviceId);
       setStatus(true, '已配对'); $('deviceInfo').textContent = `已保存设备令牌：${state.deviceId}`; toast('配对成功');
@@ -218,7 +218,7 @@
     ];
     if ($('voiceSummary').value.trim()) events.push({ event_id: `m-${stamp}-voice`, type: 'voice.segment', ts: now.toISOString(), source: 'android', payload: { duration_sec: 60, summary: $('voiceSummary').value.trim() } });
     try {
-      const res = await api('/api/v1/ingest/batch', { method: 'POST', body: JSON.stringify({ device_id: state.deviceId, events }) });
+      const res = await api('api/v1/ingest/batch', { method: 'POST', body: JSON.stringify({ device_id: state.deviceId, events }) });
       state.date = date; await loadTimeline(true); switchTab('today'); toast(`已上报 ${res.accepted} 条事件`);
     } catch (e) { toast(e.message); }
   }
