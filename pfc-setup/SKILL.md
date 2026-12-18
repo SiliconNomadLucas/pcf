@@ -30,19 +30,23 @@ python pfc-setup/scripts/pfcctl.py doctor --hub http://127.0.0.1:8765
 
 ## 2. 部署 PFC Hub（ECS Linux）
 
-1. 复制仓库 `hub/` 到服务器 `/opt/pfc/hub`（或直接 `git clone` 仓库）。
-2. 写环境文件 `/etc/pfc/pfc-hub.env`（参考 `templates/pfc-hub.env.example`）：生产务必设置强随机 `PFC_SETUP_SECRET`，公网环境加 `--no-demo-mode`，数据目录 `/var/lib/pfc-hub`，只监听 `127.0.0.1:8765`。
+1. 复制仓库 `hub/`、`contracts/`、`desktop/`、`pfc-setup/` 到服务器 `/opt/pfc/`（或直接下载 GitHub 主分支 tarball 解压）。Hub 运行时需要 **Python 3.10+**（如 `/usr/bin/python3.11`）。
+2. 创建数据目录 `/srv/pfc/{data,backups,logs,secrets}`；写环境文件 `/etc/pfc/pfc-hub.env`（权限 600，参考 `templates/pfc-hub.env.example`）：生产务必设置强随机 `PFC_SETUP_SECRET`，公网环境加 `--no-demo-mode`，数据目录 `/srv/pfc/data`，只监听 `127.0.0.1:8765`。
 3. 安装 systemd 服务：复制 `templates/pfc-hub.service` 到 `/etc/systemd/system/pfc-hub.service`，`systemctl daemon-reload && systemctl enable --now pfc-hub`。
-4. Caddy/Cloudflare 反代 HTTPS：参考 `templates/Caddyfile`，只反代到 `127.0.0.1:8765`，不直接暴露端口。
+4. HTTPS 反代只反代到 `127.0.0.1:8765`，不直接暴露端口：
+   - 有独立子域 DNS 时用 `templates/Caddyfile` 或 nginx。
+   - 无子域 DNS 时挂到现有 HTTPS 站点的 `/pfc/` 子路径：参考 `templates/nginx-pfc-subpath.conf`，`nginx -t && systemctl reload nginx`，并确认原站点与同步服务不受影响。Hub 前端已用相对 `api/v1`，`/pfc/` 与 `/pfc/m` 可直接工作。
+   - 修改 nginx 前先备份 `/etc/nginx/conf.d/siliconnomad.conf`；不要重复添加 server 块。
 5. 初始化 owner：
 
 ```bash
 PFC_SETUP_SECRET='<强随机密钥>' python pfc-setup/scripts/pfcctl.py bootstrap --hub https://pfc.example.com --save
 ```
 
-返回的 admin token 只保存在服务器/本机 `~/.pfc/config.json`，不要贴到聊天或 Markdown。
+返回的 admin token 仅保存在服务器 `/srv/pfc/secrets/admin_token` 与本机 `~/.pfc/config.json`，不要贴到聊天或 Markdown。
+6. 生成设备令牌（每设备一个）：可调用 `POST /api/v1/pair/codes` 后 `POST /api/v1/pair/redeem`，服务端将结果写入 `/srv/pfc/secrets/device_tokens.json`（600）；也可用 `pfcctl pair` 或手机 `/m` 的 6 位配对码。
 
-验证：`python pfc-setup/scripts/pfcctl.py doctor --hub https://pfc.example.com --json`。
+验证：`python pfc-setup/scripts/pfcctl.py doctor --hub https://pfc.example.com --json`，公网 `/pfc/api/v1/health` 返回 `bootstrapped:true`；同时验证主站/同步站点仍可访问。
 
 ## 3. 配对设备（pair）
 

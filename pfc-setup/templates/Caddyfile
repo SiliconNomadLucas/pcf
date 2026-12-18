@@ -1,9 +1,24 @@
+# Caddy 独立子域部署（有 DNS 时优先）
 pfc.example.com {
     encode zstd gzip
     reverse_proxy 127.0.0.1:8765
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
         X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "geolocation=(self), microphone=(self), camera=()"
         -Server
     }
 }
+
+# 无独立子域 DNS 时：挂到已有站点的 /pfc/ 子路径
+# example.com {
+#     encode zstd gzip
+#     handle_path /pfc/* {
+#         reverse_proxy 127.0.0.1:8765
+#     }
+#     handle {
+#         file_server
+#     }
+# }

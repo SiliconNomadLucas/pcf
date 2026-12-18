@@ -9,3 +9,10 @@ hub/tests/**/__pycache__/
 demo-output/
 desktop/*.json
 desktop/*.log
+.dsh/
+build/
+android/**/build/
+android/.gradle/
+*.apk
+*.exe
+pfc-setup/**/__pycache__/
