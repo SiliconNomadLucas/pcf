@@ -14,6 +14,7 @@
 import type { AddPlacement, NewTaskInput, Task, TaskPatch } from '../domain/task';
 import type { MoveDirection } from '../domain/task-ops';
 import type { PfcSettings } from './settings';
+import type { ImportTaskDraft } from './data-import';
 import type { DeletedTaskBlock, RecentlyDeletedEntry } from './trash';
 
 export type { DeletedTaskBlock, RecentlyDeletedEntry } from './trash';
@@ -103,6 +104,8 @@ export interface TaskStorePort {
   hasExternalChange(): Promise<boolean>;
   snapshot(): TaskSnapshot;
   addTask(input: NewTaskInput, options?: { placement?: AddPlacement }): Promise<AddTaskResult>;
+  /** 批量新建顶层任务（单次事务、单次写入，按输入顺序追加到文件末尾；导入数据时使用，可选）。 */
+  addTasks?(inputs: readonly NewTaskInput[]): Promise<{ snapshot: TaskSnapshot; tasks: Task[] }>;
   updateTask(pfcId: string, patch: TaskPatch): Promise<TaskMutationResult>;
   setDone(pfcId: string, done: boolean): Promise<TaskMutationResult>;
   toggleDone(pfcId: string): Promise<TaskMutationResult>;
@@ -174,6 +177,8 @@ export interface AttachmentPort {
 export interface BackupPort {
   exportBackup(): Promise<{ fileName: string; content: string }>;
   importBackup(json: string): Promise<{ tasksImported: number; settingsImported: boolean }>;
+  /** 追加导入任务草稿（按标题去重，不覆盖已有任务）；可选。 */
+  importTasks?(drafts: readonly ImportTaskDraft[]): Promise<{ imported: number; skipped: number }>;
 }
 
 /** 插件运行期注入给视图/UI 的服务集合。 */

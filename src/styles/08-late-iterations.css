@@ -467,6 +467,98 @@
 .pfc-settings__confirm-actions .pfc-btn--danger:hover {
   background: color-mix(in srgb, var(--text-error, rgb(220 60 60)) 86%, black);
 }
+/* 设置页「导入数据」弹窗（04 第 13 项） */
+.pfc-import__card {
+  width: min(94vw, 560px);
+  max-height: min(88vh, 720px);
+  overflow-y: auto;
+}
+.pfc-import__source {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 10px;
+}
+.pfc-import__file-btn {
+  position: relative;
+  flex: none;
+  cursor: pointer;
+}
+.pfc-import__filename {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.pfc-import__textarea {
+  display: block;
+  width: 100%;
+  min-height: 120px;
+  box-sizing: border-box;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary-alt, var(--background-secondary));
+  color: var(--text-normal);
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.pfc-import__textarea:focus {
+  outline: none;
+  border-color: var(--interactive-accent, var(--color-accent));
+}
+.pfc-import__preview {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-normal);
+}
+.pfc-import__preview--error {
+  border-color: color-mix(in srgb, var(--text-error, rgb(220 60 60)) 40%, transparent);
+  background: color-mix(in srgb, var(--text-error, rgb(220 60 60)) 6%, transparent);
+}
+.pfc-import__error {
+  color: var(--text-error, rgb(220 60 60));
+}
+.pfc-import__hint {
+  color: var(--text-muted);
+}
+.pfc-import__summary {
+  font-weight: 500;
+}
+.pfc-import__summary--warn {
+  color: var(--text-error, rgb(220 60 60));
+}
+.pfc-import__sample {
+  margin: 8px 0 0;
+  padding: 0 0 0 18px;
+  color: var(--text-muted);
+}
+.pfc-import__sample-item {
+  margin: 2px 0;
+  word-break: break-word;
+}
+.pfc-import__sample-item.is-done {
+  text-decoration: line-through;
+  opacity: 0.75;
+}
+.pfc-import__sample-more {
+  margin: 2px 0;
+  list-style: none;
+  color: var(--text-faint);
+}
+.pfc-import__card .pfc-settings__confirm-actions .pfc-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 /* V010-35 项目文件夹树 */
 .pfc-app .pfc-sidebar-folder {
   margin: 2px 0;

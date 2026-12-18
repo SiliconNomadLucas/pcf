@@ -637,6 +637,25 @@ export class TaskFileStore implements TaskStorePort {
     return { snapshot, task: result };
   }
 
+  /** 批量新建顶层任务：单次事务/写入，按输入顺序追加到末尾（导入数据用）。 */
+  async addTasks(inputs: readonly NewTaskInput[]): Promise<{ snapshot: TaskSnapshot; tasks: Task[] }> {
+    if (inputs.length === 0) {
+      return { snapshot: await this.reload(), tasks: [] };
+    }
+    const { snapshot, result } = await this.runMutation((draft, { nowIso }) => {
+      const created: Task[] = [];
+      for (const input of inputs) {
+        const task = createTask(input, { nowIso, id: this.generateId(), parent: null });
+        const existing = documentTasks(draft);
+        insertTask(existing, task, { at: 'bottom' });
+        draft.entries.push(createTaskEntry(task));
+        created.push(cloneTask(task));
+      }
+      return created;
+    });
+    return { snapshot, tasks: result };
+  }
+
   /** 修改任务字段（标题/项目/优先级/计划/截止/标签/备注/估时/重复/提醒/分组等）。 */
   async updateTask(pfcId: string, patch: TaskPatch): Promise<TaskMutationResult> {
     const { snapshot, result } = await this.runMutation((draft, { nowIso }) => {

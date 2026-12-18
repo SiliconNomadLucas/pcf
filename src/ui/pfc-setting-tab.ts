@@ -12,6 +12,8 @@ import {
   type PfcSettings,
 } from '../core/settings';
 import { RECENTLY_DELETED_RETENTION_DAYS } from '../core/trash';
+import { importSourceLabel, parseImportText, planImportMerge, type ParsedImport } from '../core/data-import';
+import { getTodayDate } from '../domain/sp-views';
 import type { PfcSettingsHost } from '../core/settings-host';
 
 /**
@@ -71,6 +73,11 @@ interface SectionOptions {
 
 export class PfcSettingTab extends PluginSettingTab {
   private pendingDanger: 'clear-tasks' | 'reset-all' | 'reset-cloud' | null = null;
+  private importOpen = false;
+  private importText = '';
+  private importFileName = '';
+  private importBusy = false;
+  private importError: string | null = null;
 
   constructor(
     app: App,
@@ -556,8 +563,8 @@ export class PfcSettingTab extends PluginSettingTab {
     );
     const backupRow = make(doc, 'div', 'pfc-setting-row pfc-setting-row--actions');
     const backupInfo = make(doc, 'div', 'pfc-setting-row__info');
-    backupInfo.appendChild(make(doc, 'div', 'pfc-setting-label', '备份与恢复'));
-    backupInfo.appendChild(make(doc, 'div', 'pfc-setting-desc', '导出全量 JSON（设置 + 任务 Markdown 原文；含回收站/看板配置），或从备份 JSON 恢复。导入会覆盖设置与任务文件，请谨慎操作。'));
+    backupInfo.appendChild(make(doc, 'div', 'pfc-setting-label', '备份、导入与恢复'));
+    backupInfo.appendChild(make(doc, 'div', 'pfc-setting-desc', '导出全量 JSON（设置 + 任务 Markdown）或任务 Markdown；导入支持 PFC 备份（恢复设置并覆盖任务文件）、任务 JSON、Super Productivity 导出、Markdown 清单 / 纯文本（按标题去重追加，不覆盖已有任务）。'));
     const backupActions = make(doc, 'div', 'pfc-settings__button-row');
     const exportBtn = make(doc, 'button', 'pfc-btn pfc-btn--accent', '导出备份 JSON');
     exportBtn.type = 'button';
@@ -565,16 +572,12 @@ export class PfcSettingTab extends PluginSettingTab {
     const exportMdBtn = make(doc, 'button', 'pfc-btn', '导出任务 Markdown');
     exportMdBtn.type = 'button';
     exportMdBtn.dataset.action = 'export-markdown';
-    const importLabel = make(doc, 'label', 'pfc-btn', '导入备份…');
-    const importInput = make(doc, 'input');
-    importInput.type = 'file';
-    importInput.accept = '.json,application/json';
-    importInput.setAttribute('data-role', 'backup-import-input');
-    importInput.style.display = 'none';
-    importLabel.appendChild(importInput);
+    const importBtn = make(doc, 'button', 'pfc-btn', '导入数据…');
+    importBtn.type = 'button';
+    importBtn.dataset.action = 'open-import-data';
     backupActions.appendChild(exportBtn);
     backupActions.appendChild(exportMdBtn);
-    backupActions.appendChild(importLabel);
+    backupActions.appendChild(importBtn);
     backupRow.appendChild(backupInfo);
     backupRow.appendChild(backupActions);
     dataSection.appendChild(backupRow);
@@ -642,9 +645,13 @@ export class PfcSettingTab extends PluginSettingTab {
     footer.appendChild(status);
     root.appendChild(footer);
     if (this.pendingDanger) root.appendChild(this.renderDangerConfirm(doc));
+    if (this.importOpen) root.appendChild(this.renderImportDialog(doc));
 
     root.addEventListener('change', (ev) => {
       void this.handleChange(ev);
+    });
+    root.addEventListener('input', (ev) => {
+      this.handleInput(ev);
     });
     root.addEventListener('click', (ev) => {
       void this.handleClick(ev);
@@ -998,6 +1005,211 @@ export class PfcSettingTab extends PluginSettingTab {
     return layer;
   }
 
+  private computeImportPreview(): {
+    parsed: ParsedImport | null;
+    error: string | null;
+    toAddCount: number;
+    duplicates: number;
+  } {
+    if (!this.importText.trim()) {
+      return { parsed: null, error: this.importError, toAddCount: 0, duplicates: 0 };
+    }
+    if (this.importError) {
+      return { parsed: null, error: this.importError, toAddCount: 0, duplicates: 0 };
+    }
+    try {
+      const settings = this.host.getSettings();
+      const today = getTodayDate(new Date(), settings.dayBoundary || '04:00');
+      const parsed = parseImportText(this.importText, today);
+      if (parsed.kind === 'backup') {
+        return { parsed, error: null, toAddCount: 0, duplicates: 0 };
+      }
+      const existing = typeof this.host.getExistingTaskTitles === 'function' ? this.host.getExistingTaskTitles() : [];
+      const plan = planImportMerge(existing, parsed.tasks);
+      return { parsed, error: null, toAddCount: plan.toAdd.length, duplicates: plan.duplicates };
+    } catch (err) {
+      return { parsed: null, error: err instanceof Error ? err.message : String(err), toAddCount: 0, duplicates: 0 };
+    }
+  }
+
+  private populateImportPreview(doc: Doc, node: HTMLElement, state: ReturnType<PfcSettingTab['computeImportPreview']>): void {
+    node.replaceChildren();
+    node.classList.toggle('pfc-import__preview--error', Boolean(state.error));
+    if (state.error) {
+      node.appendChild(make(doc, 'div', 'pfc-import__error', `无法导入：${state.error}`));
+      return;
+    }
+    const parsed = state.parsed;
+    if (!parsed) {
+      node.appendChild(make(doc, 'div', 'pfc-import__hint', '选择文件或粘贴内容后自动识别格式，确认前不会改动任何数据。'));
+      return;
+    }
+    if (parsed.kind === 'backup') {
+      node.appendChild(
+        make(
+          doc,
+          'div',
+          'pfc-import__summary pfc-import__summary--warn',
+          `识别为 PFC 全量备份${parsed.settingsIncluded ? '（含设置）' : ''}：确认后将恢复备份中的设置并覆盖当前任务文件，请谨慎操作。`,
+        ),
+      );
+      return;
+    }
+    const parts = [`识别为 ${importSourceLabel(parsed.source)}：共 ${parsed.tasks.length} 条任务，将新增 ${state.toAddCount} 条`];
+    if (state.duplicates > 0) parts.push(`跳过 ${state.duplicates} 条重复`);
+    if (parsed.skipped > 0) parts.push(`忽略 ${parsed.skipped} 项非任务内容`);
+    node.appendChild(make(doc, 'div', 'pfc-import__summary', parts.join('，') + '。'));
+    const sample = make(doc, 'ul', 'pfc-import__sample');
+    for (const draft of parsed.tasks.slice(0, 5)) {
+      const li = make(
+        doc,
+        'li',
+        draft.done ? 'pfc-import__sample-item is-done' : 'pfc-import__sample-item',
+        `${draft.done ? '（已完成）' : ''}${draft.title}${draft.project ? `  +${draft.project}` : ''}${draft.scheduled ? `  @${draft.scheduled}` : ''}${draft.due ? `  !${draft.due}` : ''}`,
+      );
+      sample.appendChild(li);
+    }
+    if (parsed.tasks.length > 5) {
+      sample.appendChild(make(doc, 'li', 'pfc-import__sample-more', `… 以及另外 ${parsed.tasks.length - 5} 条`));
+    }
+    node.appendChild(sample);
+  }
+
+  private renderImportDialog(doc: Doc): HTMLElement {
+    const state = this.computeImportPreview();
+    const layer = make(doc, 'div', 'pfc-settings__confirm pfc-import');
+    layer.setAttribute('data-role', 'import-data-dialog');
+    const card = make(doc, 'div', 'pfc-settings__confirm-card pfc-import__card');
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-label', '导入数据');
+    card.appendChild(make(doc, 'h3', 'pfc-settings__confirm-title', '导入数据'));
+    card.appendChild(
+      make(
+        doc,
+        'p',
+        'pfc-settings__confirm-desc',
+        '支持 PFC 全量备份 JSON、任务 JSON（[{title, done, notes, due, project, tags, timeEstimate}] 或 {tasks:[...]}）、Super Productivity 导出 JSON、Markdown 清单 / 纯文本（每行一条，支持 #标签 +项目 @today !日期 ~30m）。任务类导入按标题去重后追加，不会覆盖已有任务。',
+      ),
+    );
+    const source = make(doc, 'div', 'pfc-import__source');
+    const fileLabel = make(doc, 'label', 'pfc-btn pfc-import__file-btn', '选择文件…');
+    const fileInput = make(doc, 'input');
+    fileInput.type = 'file';
+    fileInput.accept = '.json,.md,.markdown,.txt,application/json,text/markdown,text/plain';
+    fileInput.setAttribute('data-role', 'import-data-file');
+    fileInput.style.display = 'none';
+    fileLabel.appendChild(fileInput);
+    source.appendChild(fileLabel);
+    source.appendChild(
+      make(doc, 'span', 'pfc-import__filename', this.importFileName || '未选择文件（可直接在下方粘贴内容）'),
+    );
+    card.appendChild(source);
+    const textarea = make(doc, 'textarea', 'pfc-import__textarea') as HTMLTextAreaElement;
+    textarea.setAttribute('data-role', 'import-data-text');
+    textarea.rows = 6;
+    textarea.placeholder = '粘贴 Markdown 清单或 JSON，例如：\n- [ ] 买牛奶 #生活 @today\n- [x] 写周报 +工作 !2026-12-20';
+    textarea.value = this.importText;
+    card.appendChild(textarea);
+    const preview = make(doc, 'div', 'pfc-import__preview');
+    preview.setAttribute('data-role', 'import-data-preview');
+    this.populateImportPreview(doc, preview, state);
+    card.appendChild(preview);
+    const actions = make(doc, 'div', 'pfc-settings__confirm-actions');
+    const cancel = make(doc, 'button', 'pfc-btn', '取消');
+    cancel.type = 'button';
+    cancel.dataset.action = 'import-data-cancel';
+    const confirm = make(doc, 'button', 'pfc-btn pfc-btn--accent', this.importBusy ? '导入中…' : '确认导入') as HTMLButtonElement;
+    confirm.type = 'button';
+    confirm.dataset.action = 'import-data-confirm';
+    const canConfirm = Boolean(state.parsed) && !state.error && !this.importBusy && (state.parsed?.kind === 'backup' || state.toAddCount > 0);
+    confirm.disabled = !canConfirm;
+    actions.appendChild(cancel);
+    actions.appendChild(confirm);
+    card.appendChild(actions);
+    layer.appendChild(card);
+    return layer;
+  }
+
+  private handleInput(ev: Event): void {
+    const target = ev.target as (HTMLTextAreaElement | HTMLInputElement) | null;
+    if (!target || typeof target.matches !== 'function' || !target.matches('[data-role="import-data-text"]')) return;
+    this.importText = target.value;
+    this.importError = null;
+    const doc = this.containerEl.ownerDocument ?? document;
+    const state = this.computeImportPreview();
+    const preview = this.containerEl.querySelector('[data-role="import-data-preview"]') as HTMLElement | null;
+    if (preview) this.populateImportPreview(doc, preview, state);
+    const confirm = this.containerEl.querySelector('[data-action="import-data-confirm"]') as HTMLButtonElement | null;
+    if (confirm) {
+      confirm.disabled = !(state.parsed && !state.error && !this.importBusy && (state.parsed.kind === 'backup' || state.toAddCount > 0));
+    }
+  }
+
+  private async handleImportFile(input: HTMLInputElement): Promise<void> {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    try {
+      const text = typeof file.text === 'function'
+        ? await file.text()
+        : await new Promise<string>((resolve, reject) => {
+            const Reader = (globalThis as unknown as { FileReader?: typeof FileReader }).FileReader;
+            if (!Reader) { reject(new Error('无法读取文件')); return; }
+            const r = new Reader();
+            r.onload = () => resolve(String(r.result ?? ''));
+            r.onerror = () => reject(r.error ?? new Error('读取失败'));
+            r.readAsText(file);
+          });
+      this.importText = text;
+      this.importFileName = file.name || '已选择文件';
+      this.importError = null;
+    } catch (err) {
+      this.importError = err instanceof Error ? err.message : String(err);
+    } finally {
+      input.value = '';
+    }
+    this.display();
+  }
+
+  private async handleImportConfirm(): Promise<void> {
+    if (this.importBusy) return;
+    const state = this.computeImportPreview();
+    if (!state.parsed || state.error) {
+      this.importError = state.error ?? '没有可导入的内容';
+      this.display();
+      return;
+    }
+    this.importBusy = true;
+    this.importError = null;
+    this.display();
+    try {
+      if (state.parsed.kind === 'backup') {
+        if (!this.host.importBackup) throw new Error('当前环境不支持导入备份');
+        const res = await this.host.importBackup(this.importText);
+        this.importOpen = false;
+        this.importText = '';
+        this.importFileName = '';
+        this.display();
+        this.setStatus(`已导入备份：${res.tasksImported} 条任务${res.settingsImported ? '，设置已恢复' : ''}`);
+      } else {
+        if (!this.host.importTasks) throw new Error('当前环境不支持任务导入');
+        const res = await this.host.importTasks(state.parsed.tasks);
+        this.importOpen = false;
+        this.importText = '';
+        this.importFileName = '';
+        this.display();
+        this.setStatus(
+          `已导入 ${res.imported} 条任务${res.skipped > 0 ? `（跳过 ${res.skipped} 条重复）` : ''}`,
+        );
+      }
+    } catch (err) {
+      this.importError = err instanceof Error ? err.message : String(err);
+      this.display();
+    } finally {
+      this.importBusy = false;
+    }
+  }
+
   private setStatus(message: string, isError = false): void {
     const doc = this.containerEl.ownerDocument ?? document;
     const status = this.containerEl.querySelector('[data-role="settings-status"]');
@@ -1009,8 +1221,8 @@ export class PfcSettingTab extends PluginSettingTab {
 
   private async handleChange(ev: Event): Promise<void> {
     const target = ev.target as (HTMLInputElement | HTMLSelectElement) | null;
-    if (target && typeof target.matches === 'function' && target.matches('[data-role="backup-import-input"]')) {
-      await this.handleImportBackup(target as HTMLInputElement);
+    if (target && typeof target.matches === 'function' && target.matches('[data-role="import-data-file"]')) {
+      await this.handleImportFile(target as HTMLInputElement);
       return;
     }
     if (target?.dataset?.nested) {
@@ -1047,12 +1259,37 @@ export class PfcSettingTab extends PluginSettingTab {
   }
 
   private async handleClick(ev: MouseEvent): Promise<void> {
-    const target = ev.target as Element | null;
+    const target = ev.target as (Element & HTMLElement) | null;
+    if (target && typeof target.matches === 'function' && target.matches('[data-role="import-data-dialog"]')) {
+      // 点击遮罩关闭导入弹窗
+      this.importOpen = false;
+      this.importError = null;
+      this.display();
+      return;
+    }
     const actionEl = target && typeof target.closest === 'function'
       ? (target.closest('[data-action]') as HTMLElement | null)
       : null;
     if (!actionEl) return;
     const action = actionEl.dataset.action;
+    if (action === 'open-import-data') {
+      this.importOpen = true;
+      this.importText = '';
+      this.importFileName = '';
+      this.importError = null;
+      this.display();
+      return;
+    }
+    if (action === 'import-data-cancel') {
+      this.importOpen = false;
+      this.importError = null;
+      this.display();
+      return;
+    }
+    if (action === 'import-data-confirm') {
+      await this.handleImportConfirm();
+      return;
+    }
     if (action === 'settings-tab') {
       const tab = actionEl.dataset.tab as 'general' | 'tasks' | 'time' | 'data' | undefined;
       if (tab) {
@@ -1186,35 +1423,6 @@ export class PfcSettingTab extends PluginSettingTab {
         const message = err instanceof Error ? err.message : String(err);
         this.setStatus(`保存失败：${message}`, true);
       }
-    }
-  }
-
-  private async handleImportBackup(input: HTMLInputElement): Promise<void> {
-    const file = input.files && input.files[0];
-    if (!file) return;
-    if (!this.host.importBackup) {
-      this.setStatus('保存失败：当前环境不支持导入备份', true);
-      return;
-    }
-    try {
-      const text = typeof file.text === 'function'
-        ? await file.text()
-        : await new Promise<string>((resolve, reject) => {
-            const Reader = (globalThis as unknown as { FileReader?: typeof FileReader }).FileReader;
-            if (!Reader) { reject(new Error('无法读取文件')); return; }
-            const r = new Reader();
-            r.onload = () => resolve(String(r.result ?? ''));
-            r.onerror = () => reject(r.error ?? new Error('读取失败'));
-            r.readAsText(file);
-          });
-      const res = await this.host.importBackup(text);
-      this.setStatus(`已导入备份：${res.tasksImported} 条任务${res.settingsImported ? '，设置已恢复' : ''}`);
-      this.display();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.setStatus(`导入失败：${message}`, true);
-    } finally {
-      input.value = '';
     }
   }
 

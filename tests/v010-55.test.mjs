@@ -155,9 +155,18 @@ test('V010-55 UI：规划表显示未来 2–3 天重复任务预览，禁完成
     click(wrap.querySelector('[data-action="schedule-mode"][data-mode="week"]'), win);
     await flush(3);
     const weekPreviews = [...root.querySelectorAll('.pfc-schedule__event.is-repeat-preview')];
-    assert.ok(weekPreviews.length >= 2, `周视图有多天重复实例（实际 ${weekPreviews.length}）`);
+    // 周视图为自然周（周一到周日）：周六只可见明天 1 天、周日当天无未来预览，其余日期可见 2–3 天
+    const weekday = new Date(`${today}T00:00:00`).getDay();
+    const daysLeftInWeek = (7 - weekday) % 7;
+    const expectedVisible = [1, 2, 3].filter((d) => d <= daysLeftInWeek);
+    assert.ok(
+      weekPreviews.length >= expectedVisible.length,
+      `周视图应展示本周内剩余的未来重复实例（期望 >= ${expectedVisible.length}，实际 ${weekPreviews.length}）`,
+    );
     const weekDates = new Set(weekPreviews.map((el) => el.dataset.repeatDate));
-    assert.ok(weekDates.has(plus1) && weekDates.has(plus2), '周视图至少包含明天与后天的重复实例');
+    for (const d of expectedVisible) {
+      assert.ok(weekDates.has(shiftDate(today, d)), `周视图应包含未来第 ${d} 天的重复实例`);
+    }
     for (const d of weekDates) assert.ok([plus1, plus2, shiftDate(today, 3)].includes(d), `周视图只应展示未来 3 天内的预览：${d}`);
     click(root.querySelector('[data-action="schedule-mode"][data-mode="month"]'), win);
     await flush(3);

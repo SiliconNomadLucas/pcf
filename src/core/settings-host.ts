@@ -1,4 +1,5 @@
 import type { PfcSettings } from './settings';
+import type { ImportTaskDraft } from './data-import';
 
 /**
  * 设置页宿主接口（V010-06）：设置页 UI 只通过此接口读写设置/打开/重载文件，
@@ -16,6 +17,10 @@ export interface PfcSettingsHost {
   exportBackup?(): Promise<{ fileName: string; content: string }>;
   /** 导入 JSON 备份。 */
   importBackup?(json: string): Promise<{ tasksImported: number; settingsImported: boolean }>;
+  /** 追加导入任务草稿（按标题去重）；返回新增与跳过数量。 */
+  importTasks?(drafts: readonly ImportTaskDraft[]): Promise<{ imported: number; skipped: number }>;
+  /** 当前已有任务标题（用于导入预览去重统计）；可选。 */
+  getExistingTaskTitles?(): string[];
   /** 删除所有任务（保留项目/标签/文件夹/设置；不可撤销）。 */
   clearAllTasks?(): Promise<{ tasksDeleted: number }>;
   /** 重置所有数据（任务、实体、文件夹、看板、回收站等恢复到初始状态；不可撤销）。 */

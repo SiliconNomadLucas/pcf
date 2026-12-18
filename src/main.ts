@@ -10,6 +10,8 @@ import {
   type PfcSettings,
 } from './core/settings';
 import type { PfcSettingsHost } from './core/settings-host';
+import { planImportMerge, type ImportTaskDraft } from './core/data-import';
+import type { NewTaskInput } from './domain/task';
 import {
   migrateLegacyPriorityTags,
   normalizeProjectEntities,
@@ -173,6 +175,41 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
           }
         }
         return { tasksImported, settingsImported: Boolean(parsed.settings) };
+      },
+      importTasks: async (drafts: readonly ImportTaskDraft[]) => {
+        const snap = await this.services.taskStore.load();
+        const plan = planImportMerge(snap.tasks.map((t) => t.title), drafts);
+        if (plan.toAdd.length === 0) return { imported: 0, skipped: plan.duplicates };
+        const inputs: NewTaskInput[] = plan.toAdd.map((d) => ({
+          title: d.title,
+          done: d.done === true,
+          ...(d.notes !== undefined ? { notes: d.notes } : {}),
+          scheduled: d.scheduled ?? null,
+          due: d.due ?? null,
+          ...(d.scheduledTime ? { scheduledTime: d.scheduledTime } : {}),
+          ...(d.dueTime ? { dueTime: d.dueTime } : {}),
+          ...(d.project ? { project: d.project } : {}),
+          ...(d.tags && d.tags.length > 0 ? { tags: d.tags } : {}),
+          ...(d.priority ? { priority: d.priority } : {}),
+          ...(d.timeEstimate && d.timeEstimate > 0 ? { timeEstimate: d.timeEstimate } : {}),
+          ...(d.repeat ? { repeat: d.repeat } : {}),
+        }));
+        let after = snap;
+        if (typeof this.services.taskStore.addTasks === 'function') {
+          const res = await this.services.taskStore.addTasks(inputs);
+          after = res.snapshot;
+        } else {
+          for (const input of inputs) {
+            const res = await this.services.taskStore.addTask(input, { placement: { at: 'bottom' } });
+            after = res.snapshot;
+          }
+        }
+        for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_TODO)) {
+          const view = (leaf as unknown as { view?: PfcTodoView } | undefined)?.view;
+          if (view && typeof view.applySnapshot === 'function') view.applySnapshot(after);
+          else if (view && typeof view.renderNow === 'function') view.renderNow();
+        }
+        return { imported: inputs.length, skipped: plan.duplicates };
       },
     };
     this.services = {
@@ -527,6 +564,21 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
   async importBackup(json: string): Promise<{ tasksImported: number; settingsImported: boolean }> {
     if (!this.services.backup) throw new Error('当前环境不支持备份导入');
     return this.services.backup.importBackup(json);
+  }
+
+  /** 追加导入任务草稿（按标题去重，不覆盖已有任务）。 */
+  async importTasks(drafts: readonly ImportTaskDraft[]): Promise<{ imported: number; skipped: number }> {
+    if (!this.services.backup?.importTasks) throw new Error('当前环境不支持任务导入');
+    return this.services.backup.importTasks(drafts);
+  }
+
+  /** 当前已有任务标题（导入预览去重统计用）。 */
+  getExistingTaskTitles(): string[] {
+    try {
+      return this.services.taskStore.snapshot().tasks.map((t) => t.title);
+    } catch {
+      return [];
+    }
   }
 
   /** 设置页「清空所有任务」：删除全部任务与回收站，保留项目/标签/文件夹/设置，不可撤销。 */
