@@ -1,24 +1,25 @@
-# pfc-obsidian
+# pfc-obsidian（外置前额叶 PFC）
 
-> **PFC v0.2.0 稳定版（2026-12-18）**：Obsidian 插件、Windows 桌面程序、Android APK、ECS PFC Hub 四产物统一为 **0.2.0**，已接通远程 Hub（`https://siliconnomad.cn/pfc/`）、每日自动备份并完成真实端到端验收。本地 Todo 与 Markdown 数据格式保持兼容；Hub 仍为可选增强，AI 默认关闭且零自动写入。详见文末「v0.2.0 稳定版交付」章节与 `acceptance/v0.2.0-stable-acceptance.md`。
+> **PFC v0.2.0**：Obsidian 插件、Windows 桌面程序、Android APK 与 PFC Hub 统一为 **0.2.0**。任务、项目、标签、用户画像与时间轴归档全部是 Vault 内的 Markdown；Obsidian 插件是唯一写入者，Hub 为可选增强，AI 默认关闭，Agent 只能提交提案、必须由你确认后才落盘。
 
-外置前额叶（PFC）Obsidian 插件。**v0.1.0 为纯本地 Todo 插件**：任务只存在 Vault 的 Markdown 文件里，不联网、不申请密钥/系统权限；不依赖 Hub / 安卓 App / Windows 程序 / AI。UI、操作反馈与任务逻辑对齐 Super Productivity（详见 `01. 实施计划.md` 第 0 节）。**V010-09 按反馈复刻 SP 网页版界面布局**：左侧栏（今天/收件箱/规划表/日程/习惯 + 可折叠视图/项目/标签 + 底部搜索/帮助/设置）、顶栏（标题/日期 + 绿色圆形添加按钮与 tooltip + 工具图标）、居中 640px 任务列与圆角任务行、底部悬浮 Add Task bar。
+## 我是新用户，从哪里开始？
 
-## 安装与启用（v0.1.0 交接）
+**先看 [`QUICKSTART.md`](QUICKSTART.md)** —— 按“本地待办 → 连接 Hub/配对电脑手机 → 外部 Agent”三步从零开始，不需要先读下面的开发文档。
 
-三文件已部署到本机 Vault 插件目录 `D://0. 我的文件夹\0. 我的知识库\我的Obsidian知识库\.obsidian\plugins\pfc-obsidian\`（`community-plugins.json` 已由本人启用 `pfc-obsidian`；已有 `PFC/Todo.md` 数据未被改动；如 Obsidian 正在运行，重载/重启后加载新布局）。启用步骤：
+| 我只想… | 最短路径 |
+| --- | --- |
+| 在 Obsidian 里用待办、规划表、日程、关于我 | 下载 `release/pfc-obsidian-0.2.0.zip` 解压到 `<Vault>/.obsidian/plugins/`，在 Obsidian 设置 → 第三方插件启用 **外置前额叶（PFC）**。**不需要 Hub、Node 或 Token。** |
+| 从源码库直接安装插件 | 仓库根目录已含可安装三件套 `main.js`、`manifest.json`、`styles.css`；复制到 `<Vault>/.obsidian/plugins/pfc-obsidian/` 即可。或运行 `python pfc-setup/scripts/pfcctl.py install-plugin --vault "<Vault路径>"`。 |
+| 同步 Windows 电脑 / Android 手机、看时间轴与小米健康 | 先让部署者或 Agent 准备好 Hub 地址与设备 Token；在 Obsidian **设置 → 数据与同步 → 行程时间轴（PFC Hub）** 填好后点 **测试连接**，再点 **生成配对码**，在 `release/PFC-Desktop-0.2.0.exe` 或 `release/PFC-Android-0.2.0.apk` 里输入 6 位码。详见 `QUICKSTART.md` 第 2 节。 |
+| 让豆包工作 / WorkBuddy 等外部 Agent 帮我排期待办 | 时间轴 → **Agent 建议 → 外部 Agent 接入** → 生成专用令牌并复制一次性定时任务指令。详见 `QUICKSTART.md` 第 3 节。 |
+| 自己部署/维护 Hub 与服务器 | 看 `pfc-setup/SKILL.md`、`hub/README.md`、`acceptance/` 与本文下方历史交付记录。 |
 
-1. 先备份 Vault；打开该 Vault → **设置 → 第三方插件** → 在“已安装插件”找到 **外置前额叶（PFC）**（v0.1.0）并打开开关 → 如弹出信任确认，点击 **信任仓库作者并启用插件**。
-2. 点击左侧 ribbon **外置前额叶：打开本地 Todo**，或 `Ctrl+P` 搜索 `Todo` / `外置前额叶` 执行 **打开本地 Todo（外置前额叶）**。
-3. 默认任务文件 `PFC/Todo.md` 首次添加任务时自动创建；可在插件设置页调整路径/默认项目/添加位置/删除确认/日界线/占位入口/快捷键。
-4. 30 秒自检、其他 Vault 手动安装、SP 子集与不包含项、卸载回滚、阶段 2 升级说明：见 **`acceptance/v0.1.0-release-notes.md`**。
-
-## 快速命令
+## 快速命令（开发者）
 
 ```bash
 npm install        # 安装开发依赖（esbuild / typescript / obsidian 类型）
 npm run typecheck  # tsc --noEmit 严格类型检查
-npm run build      # 类型检查 + esbuild 打包 -> dist/main.js、dist/manifest.json、dist/styles.css
+npm run build      # 类型检查 + esbuild 打包 -> dist/ 三件套 + 根目录 main.js / styles.css
 npm run dev        # esbuild watch 模式（内联 sourcemap）
 npm test           # 先 build，再运行 node --test "tests/*.test.mjs" 全部测试
 npm run verify     # build + 全部测试 + scripts/verify.mjs 产物一致性/无联网检查
@@ -32,7 +33,9 @@ npm run acceptance:obsidian  # 真实 Obsidian 桌面端 E2E（自动创建隔�
 
 ```text
 pfc-obsidian/
-  manifest.json          # id pfc-obsidian / version 0.1.0 / minAppVersion 1.5.0 / isDesktopOnly false
+  manifest.json          # id pfc-obsidian / version 0.2.0 / minAppVersion 1.5.0 / isDesktopOnly false
+  main.js                # 构建产物：GitHub 克隆后免构建安装（与 dist/main.js 一致）
+  QUICKSTART.md          # 新用户零基础上手指南
   versions.json
   package.json
   tsconfig.json

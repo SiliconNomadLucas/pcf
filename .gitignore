@@ -18,4 +18,8 @@ android/.gradle/
 pfc-setup/**/__pycache__/
 desktop/__pycache__/
 desktop/*.spec
-release/
+release/*
+!release/README.md
+!release/PFC-Desktop-0.2.0.exe
+!release/PFC-Android-0.2.0.apk
+!release/pfc-obsidian-0.2.0.zip

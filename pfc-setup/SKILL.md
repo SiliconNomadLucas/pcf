@@ -44,7 +44,7 @@ PFC_SETUP_SECRET='<强随机密钥>' python pfc-setup/scripts/pfcctl.py bootstra
 ```
 
 返回的 admin token 仅保存在服务器 `/srv/pfc/secrets/admin_token` 与本机 `~/.pfc/config.json`，不要贴到聊天或 Markdown。
-6. 生成设备令牌（每设备一个）：可调用 `POST /api/v1/pair/codes` 后 `POST /api/v1/pair/redeem`，服务端将结果写入 `/srv/pfc/secrets/device_tokens.json`（600）；也可用 `pfcctl pair` 或手机 `/m` 的 6 位配对码。
+6. 生成设备令牌（每设备一个）：`POST /api/v1/pair/codes`（admin 或已配对的 Obsidian 主人设备可调用）后 `POST /api/v1/pair/redeem`，服务端将结果写入 `/srv/pfc/secrets/device_tokens.json`（600）；也可用 `pfcctl pair`、`pfcctl pair-code`、手机 `/m` 或在已配对 Obsidian 插件设置页生成 6 位码。配对码 10 分钟有效、只能使用一次，生成新码会让旧未使用码失效。
 
 验证：`python pfc-setup/scripts/pfcctl.py doctor --hub https://pfc.example.com --json`，公网 `/pfc/api/v1/health` 返回 `bootstrapped:true`；同时验证主站/同步站点仍可访问。
 
@@ -56,12 +56,14 @@ PFC_SETUP_SECRET='<强随机密钥>' python pfc-setup/scripts/pfcctl.py bootstra
 python pfc-setup/scripts/pfcctl.py pair --hub http://127.0.0.1:8765 --device-name "Lucas Obsidian" --source obsidian
 ```
 
-- 手机配对（人工输入 6 位码）：
+- 手机 / 电脑配对（人工输入 6 位码）：
 
 ```bash
 python pfc-setup/scripts/pfcctl.py pair-code --hub https://pfc.example.com
-# 在手机 /m 页面输入 6 位配对码
+# 在手机 /m、Android App 或 Windows 桌面程序的配对码输入框填 6 位码
 ```
+
+- 新用户也可在已配对的 Obsidian 插件内生成配对码（无需 admin）：设置 → 行程时间轴（PFC Hub）→ 先「测试连接」→「生成配对码」。6 位码 10 分钟内有效、只能使用一次，生成新码后旧码立即失效。
 
 设备令牌可用 `pfcctl devices` 查看，`pfcctl devices --revoke <device_id>` 立即吊销。
 
@@ -74,9 +76,9 @@ python pfc-setup/scripts/pfcctl.py install-plugin \
   --token "<device_token>"
 ```
 
-- 只复制 `dist/main.js`、`manifest.json`、`styles.css` 到 `.obsidian/plugins/pfc-obsidian/`；保留既有 `data.json`，只有传 `--hub-url/--token` 时才更新插件设置中的 Hub 地址与 Token（`--write-token` 是显式写入开关，需与 `--token` 同用；缺 `--token` 会明确报错）。注意 `--token` 同时也是全局 CLI 令牌参数。
+- 只复制 `dist/main.js`、`manifest.json`、`styles.css`（若仓库未构建，则回退复制仓库根目录的同名三件套）到 `.obsidian/plugins/pfc-obsidian/`；保留既有 `data.json`，只有传 `--hub-url/--token` 时才更新插件设置中的 Hub 地址与 Token（`--write-token` 是显式写入开关，需与 `--token` 同用；缺 `--token` 会明确报错）。注意 `--token` 同时也是全局 CLI 令牌参数。
 - 插件内：侧栏「行程时间轴」或命令“打开行程时间轴”；从 Hub 拉取 15 分钟聚合并在成功后归档到 `PFC/trace/YYYYMMDD.md`（受管区块 + 用户备注）；配置 Hub 后任务变化会防抖自动推送 `reminders`/`plan-context`（白名单，不含备注/附件/转写）；按需 AI 默认关闭，开启后仅在用户手动生成时发请求且零自动写入；`PFC/` 下的 Todo/items/projects/tags 仍由插件按 schema v2 管理。
-- 若插件未自动启用：Obsidian → 设置 → 第三方插件 → 启用 `pfc-obsidian`，并在插件设置→数据与隐私确认 Hub 地址/设备 Token。
+- 若插件未自动启用：Obsidian → 设置 → 第三方插件 → 启用 `pfc-obsidian`，并在插件设置 → 行程时间轴（PFC Hub）填写 Hub 地址/设备 Token；可点「测试连接」验证，点「生成配对码」给 Windows/Android 配对。只使用本地待办可留空，时间轴会显示三步连接引导卡。
 
 ## 5. 安装 Windows 桌面采集器（PFC Desktop 0.2.0）
 
@@ -159,7 +161,7 @@ python pfc-setup/scripts/pfcctl.py status --hub http://127.0.0.1:8765
 | 插件时间轴显示「Hub 不可达」但打开浏览器正常 | 确认 `hubUrl` 是 Obsidian 桌面可访问的地址（本地 `http://127.0.0.1:8765` 或 HTTPS 域名）；Hub 已允许 `app://obsidian.md` 的 CORS 预检；检查 Token 是否是有效设备令牌（`pfcctl devices`）。 |
 | 时间轴显示「离线归档」 | Hub 不可达时插件会只读回退 `PFC/trace/YYYYMMDD.md`，这是预期；恢复 Hub 后点刷新。 |
 | 今天没有事件但昨天有 | 插件会自动跳过 items=0 的空聚合日，回退到最近 7 天内有数据的日期；也可点「最近有数据」。 |
-| 401/403 | 重新 `pfcctl pair`；admin 专属命令（pair-code/devices --revoke/backup）需 admin token。 |
+| 401/403 | 重新 `pfcctl pair`，或在已配对 Obsidian 插件设置页「生成配对码」；`pair-code` 可由 admin 或已配对的 Obsidian 主人设备调用，`devices --revoke`/`backup` 仍需 admin token。 |
 | 端口占用/服务起不来 | `ss -ltnp`（Linux）或 `Get-NetTCPConnection -LocalPort 8765`（Windows）；查看 systemd/日志；确认 `--data` 目录可写。 |
 | 用户手写备注被覆盖？ | 受管区块（`PFC/trace` 与 `PFC/briefs`）永不改 `## 用户备注`；哈希未变不重写。若异常，检查备份与 Markdown diff。 |
 

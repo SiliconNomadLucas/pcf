@@ -339,21 +339,32 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _plugin_source_dir(repo: Path) -> Path | None:
+    """优先使用 dist/ 构建产物；干净克隆没有 dist/ 时回退仓库根目录三件套。"""
+    for candidate in (repo / "dist", repo):
+        if all((candidate / name).exists() for name in ("main.js", "manifest.json", "styles.css")):
+            return candidate
+    return None
+
+
 def cmd_install_plugin(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve() if args.repo else Path(__file__).resolve().parents[2]
-    dist = repo / "dist"
     vault = Path(args.vault).expanduser().resolve()
     if not vault.exists():
         print(f"Vault 目录不存在：{vault}", file=sys.stderr)
         return 1
-    for name in ("main.js", "manifest.json", "styles.css"):
-        if not (dist / name).exists():
-            print(f"缺少构建产物：{dist / name}（先运行 npm run build）", file=sys.stderr)
-            return 1
+    source = _plugin_source_dir(repo)
+    if source is None:
+        print(
+            f"缺少插件产物：{repo} 下既没有 dist/（main.js、manifest.json、styles.css），也没有仓库根目录三件套。"
+            "请克隆最新仓库，或运行 npm run build 后重试。",
+            file=sys.stderr,
+        )
+        return 1
     target = vault / ".obsidian" / "plugins" / "pfc-obsidian"
     target.mkdir(parents=True, exist_ok=True)
     for name in ("main.js", "manifest.json", "styles.css"):
-        shutil.copy2(dist / name, target / name)
+        shutil.copy2(source / name, target / name)
     # 保留既有 data.json，只按显式参数更新 Hub 配置
     write_token = bool(args.token) or bool(getattr(args, "write_token", False))
     if write_token and not args.token:
@@ -421,8 +432,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
             checks["auth"] = None
     except CliError as exc:
         checks["hub_error"] = str(exc)
-    dist = repo / "dist"
-    checks["plugin_dist"] = {name: (dist / name).exists() for name in ("main.js", "manifest.json", "styles.css")}
+    plugin_src = _plugin_source_dir(repo)
+    checks["plugin_dist"] = {
+        "source": str(plugin_src) if plugin_src else None,
+        **{name: bool(plugin_src and (plugin_src / name).exists()) for name in ("main.js", "manifest.json", "styles.css")},
+    }
     checks["desktop_agent"] = (repo / "desktop" / "pfc_desktop_agent.py").exists()
     checks["android_adb"] = bool(shutil.which("adb"))
     if args.vault:

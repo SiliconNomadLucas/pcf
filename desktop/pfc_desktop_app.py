@@ -430,7 +430,7 @@ class DesktopApp:
     def pair_with_code(self) -> None:
         code = self.code_var.get().strip()
         if not (code.isdigit() and len(code) == 6):
-            messagebox.showwarning(APP_NAME, "请输入 6 位数字配对码（在电脑运行 pfcctl pair-code 或由 Agent 生成）")
+            messagebox.showwarning(APP_NAME, "请输入 6 位数字配对码（在 Obsidian 插件：设置 → 行程时间轴（PFC Hub）→ 生成配对码）")
             return
         hub = self.hub_var.get().strip().rstrip("/")
         if not hub:
