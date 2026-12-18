@@ -16,3 +16,6 @@ android/.gradle/
 *.apk
 *.exe
 pfc-setup/**/__pycache__/
+desktop/__pycache__/
+desktop/*.spec
+release/

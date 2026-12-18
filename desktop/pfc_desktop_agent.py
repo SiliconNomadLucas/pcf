@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import ctypes
 import ctypes.wintypes as wt
 import hashlib
@@ -24,15 +25,29 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 DEFAULT_HUB = os.environ.get("PFC_HUB_URL", "http://127.0.0.1:8765")
 STATE_DIR = Path(os.environ.get("PFC_STATE_DIR", str(Path.home() / ".pfc")))
 STATE_FILE = STATE_DIR / "desktop_state.json"
 QUEUE_FILE = STATE_DIR / "queue.jsonl"
+CONFIG_FILE = STATE_DIR / "desktop_config.json"
+
+# 浏览器/窗口隐私：标题命中这些词的段直接丢弃；URL 只上报去掉查询串/片段的域名与路径。
+SENSITIVE_TITLE_KEYWORDS = (
+    "密码", "银行", "支付", "验证码", "身份证", "passport", "password", "1password",
+    "bitwarden", "keepass", "登录银行", "网银", "支付宝", "微信支付",
+)
+SENSITIVE_DOMAINS = (
+    "mail.google.com", "outlook.live.com", "outlook.office.com", "mail.qq.com", "mail.163.com",
+    "alipay.com", "bank", "icbc.com.cn", "ccb.com", "cmbchina.com", "boc.cn", "abchina.com",
+    "login.microsoftonline.com", "accounts.google.com", "passport.baidu.com", "paypal.com",
+)
+DEFAULT_AI_EXPORT_DIR = str(Path.home() / "Documents" / "PFC" / "AI Exports")
 
 
 def now_iso() -> str:
@@ -42,6 +57,133 @@ def now_iso() -> str:
 def stable_id(*parts: Any) -> str:
     h = hashlib.sha256("|".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:24]
     return f"desk-{h}"
+
+
+# ---------------------------------------------------------------- Config / DPAPI
+class DATA_BLOB(ctypes.Structure):
+    _fields_ = [("cbData", wt.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def dpapi_protect(text: str) -> str:
+    """用当前 Windows 用户的 DPAPI 加密文本，返回 base64；非 Windows 回退为明文。"""
+    raw = text.encode("utf-8")
+    if not is_windows():
+        return "plain:" + base64.b64encode(raw).decode("ascii")
+    try:
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = ctypes.create_string_buffer(raw, len(raw))
+        blob_in = DATA_BLOB(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+        blob_out = DATA_BLOB()
+        if not crypt32.CryptProtectData(ctypes.byref(blob_in), None, None, None, None, 0x01, ctypes.byref(blob_out)):
+            return "plain:" + base64.b64encode(raw).decode("ascii")
+        try:
+            protected = ctypes.string_at(blob_out.pbData, blob_out.cbData)
+            return "dpapi:" + base64.b64encode(protected).decode("ascii")
+        finally:
+            kernel32.LocalFree(blob_out.pbData)
+    except Exception:
+        return "plain:" + base64.b64encode(raw).decode("ascii")
+
+
+def dpapi_unprotect(value: str) -> str:
+    if not value:
+        return ""
+    try:
+        if value.startswith("plain:"):
+            return base64.b64decode(value[6:]).decode("utf-8")
+        if not value.startswith("dpapi:"):
+            return value
+        data = base64.b64decode(value[6:])
+        if not is_windows():
+            return ""
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = ctypes.create_string_buffer(data, len(data))
+        blob_in = DATA_BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+        blob_out = DATA_BLOB()
+        if not crypt32.CryptUnprotectData(ctypes.byref(blob_in), None, None, None, None, 0x01, ctypes.byref(blob_out)):
+            return ""
+        try:
+            return ctypes.string_at(blob_out.pbData, blob_out.cbData).decode("utf-8")
+        finally:
+            kernel32.LocalFree(blob_out.pbData)
+    except Exception:
+        return ""
+
+
+def default_config() -> dict[str, Any]:
+    return {
+        "hub_url": os.environ.get("PFC_HUB_URL", "https://siliconnomad.cn/pfc"),
+        "token_enc": "",
+        "device_id": "",
+        "device_name": "Windows Desktop",
+        "interval": 10.0,
+        "idle_threshold": 300.0,
+        "max_session_seconds": 60.0,
+        "ai_export_dir": DEFAULT_AI_EXPORT_DIR,
+        "exclude_apps": ["KeePass", "1Password", "Bitwarden"],
+        "exclude_domains": [],
+        "auto_start": True,
+        "paused_until": 0,
+    }
+
+
+def load_config(path: Path = CONFIG_FILE) -> dict[str, Any]:
+    cfg = default_config()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            cfg.update(raw)
+    except Exception:
+        pass
+    return cfg
+
+
+def save_config(cfg: dict[str, Any], path: Path = CONFIG_FILE) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def get_config_token(cfg: dict[str, Any]) -> str:
+    return dpapi_unprotect(str(cfg.get("token_enc") or "")).strip()
+
+
+def set_config_token(cfg: dict[str, Any], token: str) -> None:
+    cfg["token_enc"] = dpapi_protect(token.strip()) if token.strip() else ""
+
+
+def set_auto_start(enabled: bool, exe_cmd: str | None = None) -> bool:
+    """写/删 HKCU Run 键（无需管理员）。打包 exe 时用自身路径，开发模式用 pythonw + 脚本。"""
+    if not is_windows():
+        return False
+    try:
+        import winreg
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                if exe_cmd is None:
+                    exe_cmd = auto_start_command()
+                winreg.SetValueEx(key, "PFC Desktop", 0, winreg.REG_SZ, exe_cmd)
+            else:
+                try:
+                    winreg.DeleteValue(key, "PFC Desktop")
+                except FileNotFoundError:
+                    pass
+        return True
+    except Exception:
+        return False
+
+
+def auto_start_command() -> str:
+    if getattr(sys, "frozen", False):
+        return f'"{Path(sys.executable).resolve()}" --minimized'
+    script = Path(__file__).resolve().parent / "pfc_desktop_app.py"
+    py = Path(sys.executable)
+    pyw = py.with_name("pythonw.exe")
+    return f'"{pyw if pyw.exists() else py}" "{script}" --minimized'
 
 
 # ---------------------------------------------------------------- Windows APIs
@@ -105,6 +247,20 @@ def get_foreground_window() -> dict[str, str] | None:
     return {"app": app or "未知应用", "title": title or app or "桌面窗口"}
 
 
+def sanitize_window(win: dict[str, str] | None, exclude_apps: list[str] | None = None) -> dict[str, str] | None:
+    if not win:
+        return win
+    app = win.get("app", "")
+    title = win.get("title", "")
+    for ex in exclude_apps or []:
+        if ex and ex.lower() in app.lower():
+            return None
+    lower_title = title.lower()
+    if any(word.lower() in lower_title for word in SENSITIVE_TITLE_KEYWORDS):
+        return {"app": app, "title": "（隐私窗口已脱敏）"}
+    return {"app": app, "title": title[:180]}
+
+
 # ---------------------------------------------------------------- Browser history
 CHROME_EPOCH = datetime(1601, 1, 1, tzinfo=timezone.utc)
 
@@ -128,20 +284,67 @@ def browser_history_paths() -> list[tuple[str, Path]]:
                 db = root / profile / "History"
                 if db.exists():
                     paths.append((f"{browser}:{profile}", db))
+    # Firefox 历史（places.sqlite，只读副本）；未安装则跳过
+    appdata = Path(os.environ.get("APPDATA", ""))
+    ff_root = appdata / "Mozilla" / "Firefox" / "Profiles"
+    if ff_root.exists():
+        try:
+            for profile in sorted(ff_root.iterdir()):
+                db = profile / "places.sqlite"
+                if db.exists():
+                    paths.append((f"firefox:{profile.name}", db))
+        except OSError:
+            pass
     return paths
 
 
-def collect_browser_history(state: dict[str, Any], max_items: int = 12) -> list[dict[str, Any]]:
+def sanitize_url(url: str, exclude_domains: list[str] | None = None) -> tuple[str, str] | None:
+    """去掉查询串与片段；命中排除域名返回 None。"""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except Exception:
+        return None
+    domain = (parts.hostname or "").lower()
+    if domain.startswith("www."):
+        domain = domain[4:]
+    for ex in list(SENSITIVE_DOMAINS) + list(exclude_domains or []):
+        ex = ex.strip().lower()
+        if ex and (domain == ex or domain.endswith("." + ex) or ex in domain):
+            return None
+    clean = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))[:300]
+    return domain, clean
+
+
+def _firefox_rows(tmp_path: str, prev_ts_us: int, max_items: int) -> list[tuple[str, str, int]]:
+    """Firefox places.sqlite: visit_date 是 Unix 微秒。返回 (url, title, visit_time_us)。"""
+    con = sqlite3.connect(f"file:{tmp_path}?mode=ro", uri=True)
+    try:
+        return con.execute(
+            "SELECT p.url, COALESCE(p.title, ''), v.visit_date FROM moz_places p "
+            "JOIN moz_historyvisits v ON v.place_id = p.id "
+            "WHERE v.visit_date > ? ORDER BY v.visit_date ASC LIMIT ?",
+            (prev_ts_us, max_items),
+        ).fetchall()
+    finally:
+        con.close()
+
+
+def collect_browser_history(state: dict[str, Any], max_items: int = 12,
+                            exclude_domains: list[str] | None = None) -> list[dict[str, Any]]:
     """读取浏览器历史 SQLite 副本；返回新增访问事件，并更新 state 中的水位。"""
     events: list[dict[str, Any]] = []
     last_visit = state.setdefault("browser_last_visit", {})
     now = datetime.now(timezone.utc)
     for key, db_path in browser_history_paths():
+        is_firefox = key.startswith("firefox:")
         prev = int(last_visit.get(key) or 0)
         if prev <= 0:
             # 首次运行只采集最近 30 分钟，避免把整个历史灌入 Hub
             prev_epoch = now - timedelta(minutes=30)
-            prev_ts = int((prev_epoch - CHROME_EPOCH).total_seconds() * 1_000_000)
+            if is_firefox:
+                prev_ts = int(prev_epoch.timestamp() * 1_000_000)
+            else:
+                prev_ts = int((prev_epoch - CHROME_EPOCH).total_seconds() * 1_000_000)
         else:
             prev_ts = prev
         tmp_path = None
@@ -156,35 +359,37 @@ def collect_browser_history(state: dict[str, Any], max_items: int = 12) -> list[
                         shutil.copy2(side, tmp_path + suffix)
                     except OSError:
                         pass
-            con = sqlite3.connect(f"file:{tmp_path}?mode=ro", uri=True)
-            try:
-                rows = con.execute(
-                    "SELECT url, title, last_visit_time FROM urls "
-                    "WHERE last_visit_time > ? ORDER BY last_visit_time ASC LIMIT ?",
-                    (prev_ts, max_items),
-                ).fetchall()
-            finally:
-                con.close()
+            if is_firefox:
+                rows = _firefox_rows(tmp_path, prev_ts, max_items)
+            else:
+                con = sqlite3.connect(f"file:{tmp_path}?mode=ro", uri=True)
+                try:
+                    rows = con.execute(
+                        "SELECT url, title, last_visit_time FROM urls "
+                        "WHERE last_visit_time > ? ORDER BY last_visit_time ASC LIMIT ?",
+                        (prev_ts, max_items),
+                    ).fetchall()
+                finally:
+                    con.close()
             newest = prev_ts
             for url, title, visit_time in rows:
                 newest = max(newest, int(visit_time or 0))
-                domain = ""
-                try:
-                    from urllib.parse import urlsplit
-                    domain = urlsplit(url).hostname or ""
-                    if domain.startswith("www."):
-                        domain = domain[4:]
-                except Exception:
-                    pass
-                dt = chrome_time_to_dt(visit_time)
+                if is_firefox:
+                    dt = datetime.fromtimestamp(int(visit_time or 0) / 1_000_000, tz=timezone.utc)
+                else:
+                    dt = chrome_time_to_dt(visit_time)
+                clean = sanitize_url(str(url or ""), exclude_domains)
+                if not clean:
+                    continue
+                domain, clean_url = clean
                 clean_title = (title or domain or "网页").strip()[:180]
                 events.append({
-                    "event_id": stable_id("browser", key, url, visit_time),
+                    "event_id": stable_id("browser", key, clean_url, visit_time),
                     "type": "browser",
                     "ts": dt.astimezone().isoformat(timespec="seconds"),
                     "end_ts": (dt + timedelta(minutes=1)).astimezone().isoformat(timespec="seconds"),
                     "source": "desktop",
-                    "payload": {"domain": domain, "title": clean_title, "url": url[:300], "minutes": 1},
+                    "payload": {"domain": domain, "title": clean_title, "url": clean_url, "minutes": 1},
                 })
             if rows:
                 last_visit[key] = newest
@@ -258,6 +463,43 @@ def post_batch(base: str, token: str, events: list[dict[str, Any]]) -> dict[str,
         return json.loads(resp.read().decode("utf-8") or "{}")
 
 
+def hub_request(base: str, method: str, path: str, body: dict[str, Any] | None = None,
+                token: str = "", timeout: float = 12.0) -> dict[str, Any]:
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(base.rstrip("/") + path, data=data, method=method, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8") or "{}"
+        return json.loads(raw)
+
+
+def pair_with_code(base: str, code: str, device_name: str = "Windows Desktop") -> dict[str, Any]:
+    return hub_request(base, "POST", "/api/v1/pair/redeem", {
+        "code": str(code).strip(), "device_name": device_name or "Windows Desktop", "source": "desktop",
+    })
+
+
+def hub_health(base: str) -> dict[str, Any]:
+    return hub_request(base, "GET", "/api/v1/health")
+
+
+def _decode_queue_line(line: str) -> dict[str, Any]:
+    if line.startswith("dpapi:") or line.startswith("plain:"):
+        raw = dpapi_unprotect(line)
+    else:
+        raw = line  # 兼容旧版明文队列
+    return json.loads(raw)
+
+
+def _encode_queue_line(event: dict[str, Any]) -> str:
+    # 队列落盘即加密（DPAPI 绑定当前 Windows 用户）；不上报正文/截图/按键
+    return dpapi_protect(json.dumps(event, ensure_ascii=False))
+
+
 def flush_queue(base: str, token: str) -> int:
     if not QUEUE_FILE.exists():
         return 0
@@ -272,7 +514,7 @@ def flush_queue(base: str, token: str) -> int:
         bad: list[str] = []
         for line in chunk:
             try:
-                events.append(json.loads(line))
+                events.append(_decode_queue_line(line))
             except Exception:
                 bad.append(line)
         if not events:
@@ -282,9 +524,22 @@ def flush_queue(base: str, token: str) -> int:
             sent += len(events)
         except Exception:
             remaining.extend(chunk)
-    # 未成功发送的保留
-    if remaining:
-        QUEUE_FILE.write_text("\n".join(remaining) + "\n", encoding="utf-8")
+    # 未成功发送的保留；超过 7 天的旧事件丢弃（保留期上限）
+    cutoff = time.time() - 7 * 86400
+    kept: list[str] = []
+    for line in remaining:
+        try:
+            ev = _decode_queue_line(line)
+            ts = str(ev.get("ts") or "")
+            if ts:
+                dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                if dt.timestamp() < cutoff:
+                    continue
+        except Exception:
+            pass
+        kept.append(line)
+    if kept:
+        QUEUE_FILE.write_text("\n".join(kept) + "\n", encoding="utf-8")
     else:
         try:
             QUEUE_FILE.unlink()
@@ -297,7 +552,7 @@ def enqueue(events: list[dict[str, Any]]) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with QUEUE_FILE.open("a", encoding="utf-8") as fh:
         for ev in events:
-            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+            fh.write(_encode_queue_line(ev) + "\n")
 
 
 def send_or_queue(base: str, token: str, events: list[dict[str, Any]]) -> dict[str, Any]:
@@ -329,8 +584,10 @@ def sample_once(args: argparse.Namespace) -> dict[str, Any]:
     state = load_state()
     idle = get_idle_seconds()
     events: list[dict[str, Any]] = []
-    win = get_foreground_window()
-    if win and (args.mock_idle or idle <= args.idle_threshold):
+    exclude_apps = getattr(args, "exclude_apps", None) or []
+    exclude_domains = getattr(args, "exclude_domains", []) or []
+    win = sanitize_window(get_foreground_window(), exclude_apps)
+    if win and win.get("title") != "（隐私窗口已脱敏）" and (args.mock_idle or idle <= args.idle_threshold):
         # 单次采样只证明链路；持续模式按真实停留时长累计
         ts = datetime.now().astimezone() - timedelta(seconds=args.once_span)
         events.append({
@@ -341,8 +598,8 @@ def sample_once(args: argparse.Namespace) -> dict[str, Any]:
             "source": "desktop",
             "payload": {"app": win["app"], "title": win["title"], "minutes": max(0.02, round(args.once_span / 60.0, 2))},
         })
-    events.extend(collect_browser_history(state))
-    events.extend(collect_ai_exports(state, args.ai_export_dir))
+    events.extend(collect_browser_history(state, exclude_domains=exclude_domains))
+    events.extend(collect_ai_exports(state, getattr(args, "ai_export_dir", None)))
     if args.mock_idle and win:
         events = [e for e in events if e["type"] == "window"]
     save_state(state)
@@ -350,17 +607,24 @@ def sample_once(args: argparse.Namespace) -> dict[str, Any]:
     return {"mode": "once", "idle_seconds": round(idle, 1), "foreground": win, "events": len(events), "transport": transport}
 
 
-def run_loop(args: argparse.Namespace) -> None:
+def run_loop(args: argparse.Namespace, stop_event: Any = None, on_status: Callable[[dict[str, Any]], None] | None = None,
+             is_paused: Callable[[], bool] | None = None) -> None:
     state = load_state()
     current: dict[str, str] | None = None
     session_start = time.time()
-    last_sample = time.time()
-    while True:
+    exclude_apps = getattr(args, "exclude_apps", []) or []
+    exclude_domains = getattr(args, "exclude_domains", []) or []
+    last_status: dict[str, Any] = {}
+    while not (stop_event is not None and stop_event.is_set()):
         try:
             state = load_state()
             now = time.time()
             idle = get_idle_seconds()
-            win = get_foreground_window() if idle <= args.idle_threshold else None
+            raw_win = get_foreground_window() if idle <= args.idle_threshold else None
+            win = sanitize_window(raw_win, exclude_apps)
+            # 隐私窗口/排除应用只显示占位，不进入活跃段
+            if win and win.get("title") == "（隐私窗口已脱敏）":
+                win = None
             key = (win["app"] + "|" + win["title"]) if win else None
             cur_key = (current["app"] + "|" + current["title"]) if current else None
             events: list[dict[str, Any]] = []
@@ -378,15 +642,42 @@ def run_loop(args: argparse.Namespace) -> None:
             if win and not current:
                 current = win
                 session_start = now
-            events.extend(collect_browser_history(state))
-            events.extend(collect_ai_exports(state, args.ai_export_dir))
-            transport = send_or_queue(args.hub_url, args.token, events)
+            events.extend(collect_browser_history(state, exclude_domains=exclude_domains))
+            events.extend(collect_ai_exports(state, getattr(args, "ai_export_dir", None)))
+            paused = bool(is_paused and is_paused())
+            if paused and events:
+                enqueue(events)
+                transport = {"accepted": 0, "queued": len(events), "duplicates": 0, "paused": True}
+            elif paused:
+                transport = {"accepted": 0, "queued": 0, "duplicates": 0, "paused": True}
+            else:
+                transport = send_or_queue(args.hub_url, args.token, events)
             save_state(state)
             stamp = datetime.now().strftime("%H:%M:%S")
-            print(f"[{stamp}] win={current['app'] if current else 'idle/afk'} events={len(events)} accepted={transport.get('accepted', 0)} queued={transport.get('queued', 0)}", flush=True)
+            qsize = 0
+            try:
+                if QUEUE_FILE.exists():
+                    qsize = sum(1 for line in QUEUE_FILE.read_text(encoding="utf-8").splitlines() if line.strip())
+            except OSError:
+                pass
+            last_status = {
+                "time": stamp, "win": current["app"] if current else "idle/afk",
+                "title": current["title"] if current else "", "events": len(events),
+                "accepted": transport.get("accepted", 0), "queued": transport.get("queued", 0),
+                "duplicates": transport.get("duplicates", 0), "paused": paused, "queue_size": qsize,
+                "idle_seconds": round(idle, 1), "error": transport.get("error", ""),
+            }
+            if on_status:
+                on_status(last_status)
+            print(f"[{stamp}] win={last_status['win']} events={len(events)} accepted={last_status['accepted']} queued={last_status['queued']}" + (" paused" if paused else ""), flush=True)
         except Exception as exc:  # 常驻采集不因单次错误退出
             print(f"[warn] {exc}", file=sys.stderr, flush=True)
-        time.sleep(max(1.0, args.interval))
+            if on_status:
+                on_status({**last_status, "error": str(exc)})
+        # 可中断睡眠
+        deadline = time.time() + max(1.0, args.interval)
+        while time.time() < deadline and not (stop_event is not None and stop_event.is_set()):
+            time.sleep(0.25)
 
 
 def main() -> int:

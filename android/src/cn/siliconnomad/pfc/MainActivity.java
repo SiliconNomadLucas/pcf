@@ -1,0 +1,1301 @@
+package cn.siliconnomad.pfc;
+
+import android.Manifest;
+import android.app.AlarmManager;
+import android.app.AppOpsManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.text.InputType;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.TextStyle;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Single-activity native Android client for PFC Hub. */
+public final class MainActivity extends android.app.Activity {
+    private static final int C_BG = Color.parseColor("#F4F6F8");
+    private static final int C_CARD = Color.WHITE;
+    private static final int C_TEXT = Color.parseColor("#1F2937");
+    private static final int C_MUTED = Color.parseColor("#6B7280");
+    private static final int C_GREEN = Color.parseColor("#2F9E44");
+    private static final int C_GREEN_DARK = Color.parseColor("#143D28");
+    private static final int C_GREEN_SOFT = Color.parseColor("#E9F7ED");
+    private static final int C_ORANGE = Color.parseColor("#C76A15");
+    private static final int C_ORANGE_SOFT = Color.parseColor("#FDF1E3");
+    private static final int C_BORDER = Color.parseColor("#E5E7EB");
+    private static final int C_SUBTLE = Color.parseColor("#F8F9FB");
+    private static final int C_PURPLE = Color.parseColor("#6D5BD0");
+    private static final int C_BLUE = Color.parseColor("#2D6CDF");
+    private static final int C_TEAL = Color.parseColor("#0F766E");
+    private static final int REQ_LOCATION = 1001;
+    private static final int REQ_NOTIFICATION = 1002;
+    private static final DateTimeFormatter HHMM = DateTimeFormatter.ofPattern("HH:mm");
+    private static final DateTimeFormatter FULL_DATE = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA);
+    private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_OFFSET_DATE_TIME;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService netExecutor = Executors.newSingleThreadExecutor();
+    private LocalDate currentDate = LocalDate.now();
+    private int currentTab = 0;
+    private boolean bindingAuto = false;
+    private boolean timelineLoading = false;
+    private int connectionState = 0; // 0 unknown (paired), 1 connected, -1 failed
+
+    private FrameLayout contentHost;
+    private final ScrollView[] scrollViews = new ScrollView[3];
+    private final TextView[] tabViews = new TextView[3];
+
+    private TextView todayPill;
+    private TextView todayStatusSub;
+    private TextView todayStatusDetail;
+    private TextView dateLabel;
+    private TextView genLabel;
+    private TextView tlMeta;
+    private TextView tlGaps;
+    private LinearLayout statsContainer;
+    private LinearLayout timelineList;
+
+    private Switch autoSwitch;
+    private TextView collectStatusText;
+    private TextView collectResultText;
+    private TextView lastCollectText;
+    private TextView lastReminderText;
+    private TextView permSummary;
+    private LinearLayout permList;
+    private TextView notifyStatusText;
+
+    private TextView settingsPill;
+    private TextView settingsStatusSub;
+    private TextView settingsStatusDetail;
+    private EditText hubInput;
+    private EditText codeInput;
+    private EditText nameInput;
+
+    private final Runnable autoRefreshRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (currentDate.equals(LocalDate.now()) && currentTab == 0) loadTimeline(false);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        Window window = getWindow();
+        window.setStatusBarColor(C_GREEN_DARK);
+        window.setNavigationBarColor(Color.WHITE);
+        if (Build.VERSION.SDK_INT >= 26) {
+            View decor = window.getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            decor.setSystemUiVisibility(flags);
+        }
+        setContentView(buildRoot());
+        switchTab(0);
+        refreshStatusView();
+        refreshPermissions();
+        refreshCollectPanel();
+        loadTimeline(false);
+        Tasks.checkConnection(this, result -> {
+            if (result.optBoolean("ok", false)) {
+                AppConfig.setLastSync(this, OffsetDateTime.now().format(HHMM));
+                setConnectionUi(true, "已连接", "Hub " + AppConfig.hubUrl(this));
+            } else {
+                setConnectionUi(false, "未连接", result.optString("error", "检查网络或配对状态"));
+            }
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshPermissions();
+        refreshCollectPanel();
+        refreshStatusView();
+        handler.postDelayed(() -> {
+            refreshPermissions();
+            refreshCollectPanel();
+        }, 350);
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (currentTab != 0) {
+            switchTab(0);
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        refreshPermissions();
+        if (requestCode == REQ_LOCATION) {
+            Toast.makeText(this, "定位权限已更新", Toast.LENGTH_SHORT).show();
+        } else if (requestCode == REQ_NOTIFICATION) {
+            Toast.makeText(this, "通知权限已更新", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // ---------------- layout helpers ----------------
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable rounded(int color, float radiusDp, int strokeColor, float strokeDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0 && strokeDp > 0) g.setStroke(dp(strokeDp), strokeColor);
+        return g;
+    }
+
+    private GradientDrawable circle(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
+        return g;
+    }
+
+    private TextView text(String value, float sp, int color, boolean bold) {
+        TextView tv = new TextView(this);
+        tv.setText(value);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        tv.setTextColor(color);
+        tv.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
+        tv.setLineSpacing(0f, 1.16f);
+        return tv;
+    }
+
+    private LinearLayout.LayoutParams matchWrap() {
+        return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    private LinearLayout.LayoutParams weightParams(float weight) {
+        return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
+    }
+
+    private LinearLayout.LayoutParams wrapParams() {
+        return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    private void setMargins(View v, int left, int top, int right, int bottom) {
+        ViewGroup.LayoutParams raw = v.getLayoutParams();
+        if (raw instanceof LinearLayout.LayoutParams) {
+            ((LinearLayout.LayoutParams) raw).setMargins(dp(left), dp(top), dp(right), dp(bottom));
+            v.setLayoutParams(raw);
+        }
+    }
+
+    private TextView pill(String value, boolean ok) {
+        TextView tv = text(value, 11.5f, ok ? C_GREEN : C_ORANGE, true);
+        tv.setPadding(dp(10), dp(5), dp(10), dp(5));
+        tv.setBackground(rounded(ok ? C_GREEN_SOFT : C_ORANGE_SOFT, 999f, 0, 0));
+        return tv;
+    }
+
+    private TextView button(String label, boolean primary) {
+        TextView tv = text(label, 13f, primary ? Color.WHITE : C_TEXT, true);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(13), dp(10), dp(13), dp(10));
+        tv.setMinHeight(dp(40));
+        tv.setBackground(primary
+                ? rounded(C_GREEN, 10f, 0, 0)
+                : rounded(Color.WHITE, 10f, C_BORDER, 1f));
+        tv.setClickable(true);
+        tv.setFocusable(true);
+        return tv;
+    }
+
+    private LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(14), dp(14), dp(14), dp(14));
+        c.setBackground(rounded(C_CARD, 14f, C_BORDER, 1f));
+        c.setElevation(dp(1));
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.setMargins(dp(12), dp(8), dp(12), dp(2));
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    private View divider() {
+        View v = new View(this);
+        v.setBackgroundColor(Color.parseColor("#EEF0F2"));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        lp.setMargins(0, dp(10), 0, dp(10));
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    private LinearLayout buildRoot() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(C_BG);
+
+        // Header
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setBackgroundColor(C_GREEN_DARK);
+        header.setPadding(dp(18), dp(14), dp(18), dp(14));
+        TextView title = text("PFC", 22f, Color.WHITE, true);
+        TextView subtitle = text("外置前额叶 · Android 客户端", 11.5f, Color.parseColor("#B7E4C7"), false);
+        header.addView(title);
+        header.addView(subtitle);
+        root.addView(header);
+
+        contentHost = new FrameLayout(this);
+        LinearLayout.LayoutParams hostLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        contentHost.setLayoutParams(hostLp);
+        root.addView(contentHost);
+
+        scrollViews[0] = buildTodayTab();
+        scrollViews[1] = buildCollectTab();
+        scrollViews[2] = buildSettingsTab();
+        for (ScrollView sv : scrollViews) {
+            sv.setVisibility(View.GONE);
+            contentHost.addView(sv);
+        }
+
+        // Bottom tabs
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setBackgroundColor(Color.WHITE);
+        tabs.setElevation(dp(10));
+        tabs.setPadding(dp(8), dp(6), dp(8), dp(8));
+        String[] labels = {"今日", "采集", "设置"};
+        for (int i = 0; i < 3; i++) {
+            final int index = i;
+            TextView tab = text(labels[i], 13f, C_MUTED, true);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(0, dp(12), 0, dp(12));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(46), 1f);
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            tab.setLayoutParams(lp);
+            tab.setOnClickListener(v -> switchTab(index));
+            tabs.addView(tab);
+            tabViews[i] = tab;
+        }
+        root.addView(tabs);
+        return root;
+    }
+
+    private ScrollView buildTodayTab() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(0, dp(4), 0, dp(20));
+        scroll.addView(col);
+
+        // Status card
+        LinearLayout statusCard = card();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        todayPill = pill("已配对", true);
+        row.addView(todayPill);
+        todayStatusSub = text("设备 " + AppConfig.deviceId(this), 11.5f, C_MUTED, false);
+        LinearLayout.LayoutParams subLp = weightParams(1f);
+        subLp.setMargins(dp(10), 0, dp(6), 0);
+        todayStatusSub.setLayoutParams(subLp);
+        todayStatusSub.setMaxLines(2);
+        row.addView(todayStatusSub);
+        TextView check = button("检查", false);
+        check.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        check.setOnClickListener(v -> refreshConnection());
+        row.addView(check);
+        statusCard.addView(row);
+        todayStatusDetail = text("正在检查连接…", 11.5f, C_MUTED, false);
+        LinearLayout.LayoutParams detailLp = matchWrap();
+        detailLp.setMargins(0, dp(8), 0, 0);
+        todayStatusDetail.setLayoutParams(detailLp);
+        statusCard.addView(todayStatusDetail);
+        col.addView(statusCard);
+
+        // Date + summary card
+        LinearLayout summaryCard = card();
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setGravity(Gravity.CENTER_VERTICAL);
+        TextView prev = button("‹", false);
+        prev.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+        prev.setPadding(dp(12), dp(2), dp(12), dp(4));
+        prev.setOnClickListener(v -> shiftDate(-1));
+        nav.addView(prev);
+        LinearLayout dateCol = new LinearLayout(this);
+        dateCol.setOrientation(LinearLayout.VERTICAL);
+        dateCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        dateCol.setLayoutParams(weightParams(1f));
+        dateLabel = text("—", 15f, C_TEXT, true);
+        dateLabel.setGravity(Gravity.CENTER);
+        genLabel = text("—", 11f, C_MUTED, false);
+        genLabel.setGravity(Gravity.CENTER);
+        dateCol.addView(dateLabel);
+        dateCol.addView(genLabel);
+        nav.addView(dateCol);
+        TextView next = button("›", false);
+        next.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+        next.setPadding(dp(12), dp(2), dp(12), dp(4));
+        next.setOnClickListener(v -> shiftDate(1));
+        nav.addView(next);
+        summaryCard.addView(nav);
+
+        statsContainer = new LinearLayout(this);
+        statsContainer.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams statsLp = matchWrap();
+        statsLp.setMargins(0, dp(12), 0, 0);
+        statsContainer.setLayoutParams(statsLp);
+        summaryCard.addView(statsContainer);
+        col.addView(summaryCard);
+
+        // Timeline card
+        LinearLayout tlCard = card();
+        LinearLayout tlHead = new LinearLayout(this);
+        tlHead.setOrientation(LinearLayout.HORIZONTAL);
+        tlHead.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout tlTitleCol = new LinearLayout(this);
+        tlTitleCol.setOrientation(LinearLayout.VERTICAL);
+        tlTitleCol.setLayoutParams(weightParams(1f));
+        tlTitleCol.addView(text("行程时间轴", 15f, C_TEXT, true));
+        tlMeta = text("加载中…", 11f, C_MUTED, false);
+        tlTitleCol.addView(tlMeta);
+        tlHead.addView(tlTitleCol);
+        TextView refresh = button("刷新", false);
+        refresh.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        refresh.setPadding(dp(12), dp(8), dp(12), dp(8));
+        refresh.setOnClickListener(v -> loadTimeline(true));
+        tlHead.addView(refresh);
+        tlCard.addView(tlHead);
+
+        tlGaps = text("", 11f, C_ORANGE, false);
+        LinearLayout.LayoutParams gapsLp = matchWrap();
+        gapsLp.setMargins(0, dp(8), 0, 0);
+        tlGaps.setLayoutParams(gapsLp);
+        tlGaps.setVisibility(View.GONE);
+        tlCard.addView(tlGaps);
+
+        timelineList = new LinearLayout(this);
+        timelineList.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams listLp = matchWrap();
+        listLp.setMargins(0, dp(8), 0, 0);
+        timelineList.setLayoutParams(listLp);
+        tlCard.addView(timelineList);
+        col.addView(tlCard);
+
+        return scroll;
+    }
+
+    private ScrollView buildCollectTab() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(0, dp(4), 0, dp(20));
+        scroll.addView(col);
+
+        // Auto collect card
+        LinearLayout autoCard = card();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        titleCol.setLayoutParams(weightParams(1f));
+        titleCol.addView(text("自动采集", 15f, C_TEXT, true));
+        collectStatusText = text("每 15 分钟采集并同步提醒", 11f, C_MUTED, false);
+        titleCol.addView(collectStatusText);
+        row.addView(titleCol);
+        autoSwitch = new Switch(this);
+        autoSwitch.setChecked(AppConfig.autoCollect(this));
+        autoSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (bindingAuto) return;
+            AppConfig.setAutoCollect(this, isChecked);
+            if (isChecked) {
+                AppConfig.setNextPeriodic(this, 0L);
+                Tasks.ensurePeriodic(this);
+                Tasks.periodicSync(this);
+                Toast.makeText(this, "自动采集已开启", Toast.LENGTH_SHORT).show();
+            } else {
+                Tasks.ensurePeriodic(this);
+                Toast.makeText(this, "自动采集已关闭", Toast.LENGTH_SHORT).show();
+            }
+            refreshCollectPanel();
+        });
+        row.addView(autoSwitch);
+        autoCard.addView(row);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams actionsLp = matchWrap();
+        actionsLp.setMargins(0, dp(12), 0, 0);
+        actions.setLayoutParams(actionsLp);
+        TextView collectBtn = button("立即采集并上报", true);
+        collectBtn.setLayoutParams(weightParams(1f));
+        collectBtn.setOnClickListener(v -> runCollectNow());
+        actions.addView(collectBtn);
+        TextView syncBtn = button("同步提醒", false);
+        LinearLayout.LayoutParams syncLp = wrapParams();
+        syncLp.setMargins(dp(8), 0, 0, 0);
+        syncBtn.setLayoutParams(syncLp);
+        syncBtn.setOnClickListener(v -> runSyncReminders());
+        actions.addView(syncBtn);
+        autoCard.addView(actions);
+
+        collectResultText = text("", 12f, C_TEXT, false);
+        LinearLayout.LayoutParams resultLp = matchWrap();
+        resultLp.setMargins(0, dp(10), 0, 0);
+        collectResultText.setLayoutParams(resultLp);
+        collectResultText.setVisibility(View.GONE);
+        autoCard.addView(collectResultText);
+
+        lastCollectText = text("", 11.5f, C_MUTED, false);
+        LinearLayout.LayoutParams lastLp = matchWrap();
+        lastLp.setMargins(0, dp(8), 0, 0);
+        lastCollectText.setLayoutParams(lastLp);
+        autoCard.addView(lastCollectText);
+        lastReminderText = text("", 11.5f, C_MUTED, false);
+        LinearLayout.LayoutParams remLp = matchWrap();
+        remLp.setMargins(0, dp(4), 0, 0);
+        lastReminderText.setLayoutParams(remLp);
+        autoCard.addView(lastReminderText);
+        col.addView(autoCard);
+
+        // Permissions card
+        LinearLayout permCard = card();
+        LinearLayout permHead = new LinearLayout(this);
+        permHead.setOrientation(LinearLayout.HORIZONTAL);
+        permHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView permTitle = text("权限体检", 15f, C_TEXT, true);
+        permTitle.setLayoutParams(weightParams(1f));
+        permHead.addView(permTitle);
+        permSummary = pill("0/6", false);
+        permHead.addView(permSummary);
+        permCard.addView(permHead);
+        TextView permHint = text("点击每一项可跳到对应的系统设置页，返回后自动复查。", 11f, C_MUTED, false);
+        LinearLayout.LayoutParams hintLp = matchWrap();
+        hintLp.setMargins(0, dp(6), 0, 0);
+        permHint.setLayoutParams(hintLp);
+        permCard.addView(permHint);
+        permList = new LinearLayout(this);
+        permList.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams permListLp = matchWrap();
+        permListLp.setMargins(0, dp(6), 0, 0);
+        permList.setLayoutParams(permListLp);
+        permCard.addView(permList);
+        col.addView(permCard);
+
+        // Notification info card
+        LinearLayout infoCard = card();
+        infoCard.addView(text("采集范围与隐私", 15f, C_TEXT, true));
+        TextView info = text(
+                "使用情况：仅聚合最近 15 分钟各应用前台时长，不读取输入内容。\n"
+                        + "定位：优先用系统最近位置（6 小时内），太旧或缺失时尝试获取一次当前定位，失败不上报。\n"
+                        + "通知：仅微信、飞书、短信；验证码、支付、银行等敏感通知直接跳过，标题与正文在设备与 Hub 双重脱敏。\n"
+                        + "离线队列：网络失败时事件加密排队（最多 300 条），恢复后自动补传。",
+                12f, C_MUTED, false);
+        LinearLayout.LayoutParams infoLp = matchWrap();
+        infoLp.setMargins(0, dp(8), 0, 0);
+        info.setLayoutParams(infoLp);
+        infoCard.addView(info);
+        notifyStatusText = text("", 11.5f, C_MUTED, false);
+        LinearLayout.LayoutParams notifyLp = matchWrap();
+        notifyLp.setMargins(0, dp(8), 0, 0);
+        notifyStatusText.setLayoutParams(notifyLp);
+        infoCard.addView(notifyStatusText);
+        col.addView(infoCard);
+
+        return scroll;
+    }
+
+    private ScrollView buildSettingsTab() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(0, dp(4), 0, dp(20));
+        scroll.addView(col);
+
+        LinearLayout statusCard = card();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        settingsPill = pill("已配对", true);
+        row.addView(settingsPill);
+        settingsStatusSub = text("", 11.5f, C_MUTED, false);
+        LinearLayout.LayoutParams subLp = weightParams(1f);
+        subLp.setMargins(dp(10), 0, 0, 0);
+        settingsStatusSub.setLayoutParams(subLp);
+        row.addView(settingsStatusSub);
+        statusCard.addView(row);
+        settingsStatusDetail = text("", 11.5f, C_MUTED, false);
+        LinearLayout.LayoutParams detailLp = matchWrap();
+        detailLp.setMargins(0, dp(8), 0, 0);
+        settingsStatusDetail.setLayoutParams(detailLp);
+        statusCard.addView(settingsStatusDetail);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams actionsLp = matchWrap();
+        actionsLp.setMargins(0, dp(12), 0, 0);
+        actions.setLayoutParams(actionsLp);
+        TextView check = button("检查连接", true);
+        check.setLayoutParams(weightParams(1f));
+        check.setOnClickListener(v -> refreshConnection());
+        actions.addView(check);
+        TextView sync = button("同步提醒", false);
+        LinearLayout.LayoutParams syncLp = weightParams(1f);
+        syncLp.setMargins(dp(8), 0, 0, 0);
+        sync.setLayoutParams(syncLp);
+        sync.setOnClickListener(v -> runSyncReminders());
+        actions.addView(sync);
+        statusCard.addView(actions);
+        col.addView(statusCard);
+
+        LinearLayout pairCard = card();
+        pairCard.addView(text("设备配对", 15f, C_TEXT, true));
+        TextView pairDesc = text("输入 6 位配对码即可绑定。令牌使用 Android Keystore AES-GCM 加密保存在本机，不写入日志。",
+                11.5f, C_MUTED, false);
+        LinearLayout.LayoutParams descLp = matchWrap();
+        descLp.setMargins(0, dp(5), 0, dp(10));
+        pairDesc.setLayoutParams(descLp);
+        pairCard.addView(pairDesc);
+        hubInput = editText("Hub 地址", AppConfig.hubUrl(this), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        pairCard.addView(inputBlock("Hub 地址", hubInput));
+        codeInput = editText("6 位配对码", "", InputType.TYPE_CLASS_NUMBER);
+        codeInput.setMaxLines(1);
+        pairCard.addView(inputBlock("6 位配对码", codeInput));
+        nameInput = editText("设备名", AppConfig.deviceName(this), InputType.TYPE_CLASS_TEXT);
+        pairCard.addView(inputBlock("设备名", nameInput));
+
+        LinearLayout pairActions = new LinearLayout(this);
+        pairActions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams pairActionsLp = matchWrap();
+        pairActionsLp.setMargins(0, dp(12), 0, 0);
+        pairActions.setLayoutParams(pairActionsLp);
+        TextView pairBtn = button("配对并保存", true);
+        pairBtn.setLayoutParams(weightParams(1f));
+        pairBtn.setOnClickListener(v -> doPair());
+        pairActions.addView(pairBtn);
+        TextView clearBtn = button("清除令牌", false);
+        LinearLayout.LayoutParams clearLp = weightParams(1f);
+        clearLp.setMargins(dp(8), 0, 0, 0);
+        clearBtn.setLayoutParams(clearLp);
+        clearBtn.setOnClickListener(v -> clearPairing());
+        pairActions.addView(clearBtn);
+        pairCard.addView(pairActions);
+        col.addView(pairCard);
+
+        LinearLayout aboutCard = card();
+        aboutCard.addView(text("关于", 15f, C_TEXT, true));
+        TextView about = text("PFC Android 0.2.0-demo\n原生采集 · 离线队列 · 行程时间轴 · 提醒同步 · 无 GMS 依赖",
+                12f, C_MUTED, false);
+        LinearLayout.LayoutParams aboutLp = matchWrap();
+        aboutLp.setMargins(0, dp(6), 0, 0);
+        about.setLayoutParams(aboutLp);
+        aboutCard.addView(about);
+        col.addView(aboutCard);
+        return scroll;
+    }
+
+    private EditText editText(String hint, String value, int inputType) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setText(value);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        e.setTextColor(C_TEXT);
+        e.setHintTextColor(Color.parseColor("#9CA3AF"));
+        e.setInputType(inputType);
+        e.setSingleLine(true);
+        e.setPadding(dp(11), dp(9), dp(11), dp(9));
+        e.setBackground(rounded(Color.WHITE, 9f, C_BORDER, 1f));
+        return e;
+    }
+
+    private View inputBlock(String label, EditText editText) {
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.setMargins(0, dp(8), 0, 0);
+        block.setLayoutParams(lp);
+        block.addView(text(label, 11f, C_MUTED, false));
+        LinearLayout.LayoutParams editLp = matchWrap();
+        editLp.setMargins(0, dp(4), 0, 0);
+        editText.setLayoutParams(editLp);
+        block.addView(editText);
+        return block;
+    }
+
+    // ---------------- tab and status ----------------
+
+    private void switchTab(int index) {
+        currentTab = index;
+        for (int i = 0; i < 3; i++) {
+            scrollViews[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
+            tabViews[i].setBackground(i == index
+                    ? rounded(C_GREEN_SOFT, 11f, 0, 0)
+                    : rounded(Color.TRANSPARENT, 11f, 0, 0));
+            tabViews[i].setTextColor(i == index ? C_GREEN : C_MUTED);
+        }
+        if (index == 0) {
+            if (!timelineLoading) loadTimeline(false);
+        } else if (index == 1) {
+            refreshPermissions();
+            refreshCollectPanel();
+        } else if (index == 2) {
+            refreshStatusView();
+        }
+    }
+
+    private void refreshStatusView() {
+        boolean paired = AppConfig.hasToken(this);
+        String pillText = !paired ? "未配对" : connectionState > 0 ? "已连接" : connectionState < 0 ? "未连接" : "已配对";
+        boolean good = paired && connectionState >= 0;
+        if (todayPill != null) {
+            todayPill.setText(pillText);
+            todayPill.setTextColor(good ? C_GREEN : C_ORANGE);
+            todayPill.setBackground(rounded(good ? C_GREEN_SOFT : C_ORANGE_SOFT, 999f, 0, 0));
+            todayStatusSub.setText(paired
+                    ? "设备 " + AppConfig.deviceId(this) + " · " + AppConfig.deviceName(this)
+                    : "在“设置”中输入配对码");
+            if (settingsPill != null) {
+                settingsPill.setText(pillText);
+                settingsPill.setTextColor(good ? C_GREEN : C_ORANGE);
+                settingsPill.setBackground(rounded(good ? C_GREEN_SOFT : C_ORANGE_SOFT, 999f, 0, 0));
+                settingsStatusSub.setText(paired ? AppConfig.deviceName(this) : "尚未配对");
+            }
+        }
+        String detail = "Hub " + AppConfig.hubUrl(this);
+        String last = AppConfig.lastSync(this);
+        if (last != null && !last.isEmpty()) detail += " · 最近同步 " + last;
+        if (todayStatusDetail != null) todayStatusDetail.setText(detail);
+        if (settingsStatusDetail != null) settingsStatusDetail.setText(detail);
+        if (hubInput != null && !hubInput.hasFocus()) hubInput.setText(AppConfig.hubUrl(this));
+        if (nameInput != null && !nameInput.hasFocus()) nameInput.setText(AppConfig.deviceName(this));
+    }
+
+    private void setConnectionUi(boolean online, String pillText, String detail) {
+        connectionState = online ? 1 : ("未配对".equals(pillText) ? 0 : -1);
+        if (online) {
+            todayPill.setText(pillText);
+            todayPill.setTextColor(C_GREEN);
+            todayPill.setBackground(rounded(C_GREEN_SOFT, 999f, 0, 0));
+            todayStatusSub.setText("设备 " + AppConfig.deviceId(this) + " · " + AppConfig.deviceName(this));
+            todayStatusDetail.setText(detail);
+            if (settingsPill != null) {
+                settingsPill.setText(pillText);
+                settingsPill.setTextColor(C_GREEN);
+                settingsPill.setBackground(rounded(C_GREEN_SOFT, 999f, 0, 0));
+                settingsStatusSub.setText(AppConfig.deviceName(this));
+                settingsStatusDetail.setText(detail);
+            }
+        } else {
+            todayPill.setText(pillText);
+            todayPill.setTextColor(C_ORANGE);
+            todayPill.setBackground(rounded(C_ORANGE_SOFT, 999f, 0, 0));
+            todayStatusDetail.setText(detail);
+            if (settingsPill != null) {
+                settingsPill.setText(pillText);
+                settingsPill.setTextColor(C_ORANGE);
+                settingsPill.setBackground(rounded(C_ORANGE_SOFT, 999f, 0, 0));
+                settingsStatusDetail.setText(detail);
+            }
+        }
+    }
+
+    private void refreshConnection() {
+        if (!AppConfig.hasToken(this)) {
+            Toast.makeText(this, "请先在“设置”中配对设备", Toast.LENGTH_SHORT).show();
+            switchTab(2);
+            return;
+        }
+        todayStatusDetail.setText("正在检查连接…");
+        Tasks.checkConnection(this, result -> {
+            if (result.optBoolean("ok", false)) {
+                String stamp = OffsetDateTime.now().format(HHMM);
+                AppConfig.setLastSync(this, stamp);
+                setConnectionUi(true, "已连接", "Hub " + AppConfig.hubUrl(this));
+                Toast.makeText(this, "连接正常", Toast.LENGTH_SHORT).show();
+                loadTimeline(false);
+            } else {
+                setConnectionUi(false, "未连接", result.optString("error", "检查网络或配对状态"));
+                Toast.makeText(this, "连接失败：" + result.optString("error", "未知错误"), Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void refreshCollectPanel() {
+        if (autoSwitch != null) {
+            bindingAuto = true;
+            autoSwitch.setChecked(AppConfig.autoCollect(this));
+            bindingAuto = false;
+        }
+        if (collectStatusText != null) {
+            long next = AppConfig.nextPeriodic(this);
+            String suffix = "";
+            if (AppConfig.autoCollect(this) && next > System.currentTimeMillis()) {
+                long mins = Math.max(1, (next - System.currentTimeMillis() + 59999) / 60000);
+                suffix = " · 约 " + mins + " 分钟后";
+            }
+            collectStatusText.setText(AppConfig.autoCollect(this) ? "每 15 分钟采集并同步提醒" + suffix : "自动采集已关闭");
+        }
+        if (lastCollectText != null) {
+            String last = AppConfig.lastCollect(this);
+            lastCollectText.setText(last == null || last.isEmpty() ? "尚未采集" : "最近：" + last);
+        }
+        if (lastReminderText != null) {
+            String rem = AppConfig.lastReminderSync(this);
+            lastReminderText.setTextColor(C_MUTED);
+            lastReminderText.setText(rem == null || rem.isEmpty() ? "提醒同步：尚未同步" : "提醒同步：" + rem);
+        }
+        if (notifyStatusText != null) {
+            String n = AppConfig.getString(this, "last_notification", "");
+            notifyStatusText.setText(n.isEmpty() ? "通知监听：等待授权或新通知" : "最近：" + n);
+        }
+    }
+
+    private void runCollectNow() {
+        if (!AppConfig.hasToken(this)) {
+            Toast.makeText(this, "请先在“设置”中配对设备", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        collectResultText.setVisibility(View.VISIBLE);
+        collectResultText.setText("正在采集…");
+        Tasks.collectNow(this, result -> {
+            refreshCollectPanel();
+            if (result.optBoolean("ok", false)) {
+                connectionState = 1;
+                refreshStatusView();
+                String summary = "本次事件 " + result.optInt("events", 0)
+                        + " 条（应用 " + result.optInt("usage_events", 0)
+                        + "，定位 " + (result.optBoolean("location", false) ? "1" : "无") + "）\n"
+                        + "新接收 " + result.optInt("accepted", 0)
+                        + " · 队列补传 " + result.optInt("flushed", 0)
+                        + " · 待补传 " + result.optInt("queued", 0);
+                collectResultText.setText(summary);
+                collectResultText.setTextColor(C_TEXT);
+                if (currentDate.equals(LocalDate.now()) && currentTab == 0) loadTimeline(true);
+            } else {
+                connectionState = -1;
+                refreshStatusView();
+                String err = result.optString("error", "上报失败");
+                collectResultText.setText("上报失败：" + err + "\n已加密排队 " + result.optInt("queued", 0) + " 条");
+                collectResultText.setTextColor(C_ORANGE);
+            }
+        });
+    }
+
+    private void runSyncReminders() {
+        if (!AppConfig.hasToken(this)) {
+            Toast.makeText(this, "请先在“设置”中配对设备", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "正在同步提醒…", Toast.LENGTH_SHORT).show();
+        Tasks.syncReminders(this, result -> {
+            if (result.optBoolean("ok", false)) {
+                connectionState = 1;
+                refreshCollectPanel();
+                refreshStatusView();
+                Toast.makeText(this, "已同步提醒，安排 " + result.optInt("scheduled", 0) + " 项", Toast.LENGTH_SHORT).show();
+            } else {
+                String err = result.optString("error", "未知错误");
+                connectionState = -1;
+                refreshStatusView();
+                if (lastReminderText != null) {
+                    lastReminderText.setTextColor(C_ORANGE);
+                    lastReminderText.setText("提醒同步失败：" + err);
+                }
+                Toast.makeText(this, "同步失败：" + err, Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    // ---------------- permissions ----------------
+
+    private static final class PermItem {
+        final String title;
+        final String desc;
+        final boolean ok;
+        final Runnable action;
+        PermItem(String title, String desc, boolean ok, Runnable action) {
+            this.title = title;
+            this.desc = desc;
+            this.ok = ok;
+            this.action = action;
+        }
+    }
+
+    private void refreshPermissions() {
+        if (permList == null) return;
+        boolean usage = Collector.hasUsageAccess(this);
+        boolean location = Collector.hasLocationAccess(this);
+        boolean notif = Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        boolean listener = Collector.isNotificationListenerEnabled(this);
+        boolean exact;
+        if (Build.VERSION.SDK_INT >= 31) {
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            exact = am != null && am.canScheduleExactAlarms();
+        } else {
+            exact = true;
+        }
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        boolean battery = pm == null || pm.isIgnoringBatteryOptimizations(getPackageName());
+
+        List<PermItem> items = new ArrayList<>();
+        items.add(new PermItem("使用情况访问", "采集手机各应用前台使用时长", usage, () -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+            } catch (Exception e) {
+                openAppDetails();
+            }
+        }));
+        items.add(new PermItem("定位权限", "记录最近位置；太旧或缺失时尝试获取当前定位", location, () -> {
+            if (!Collector.hasLocationAccess(this)) {
+                requestPermissions(new String[]{
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);
+            } else {
+                openAppDetails();
+            }
+        }));
+        items.add(new PermItem("通知权限", "提醒到时在通知栏显示", notif, () -> {
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATION);
+            } else {
+                openNotificationSettings();
+            }
+        }));
+        items.add(new PermItem("通知监听", "仅采集微信 / 飞书 / 短信，敏感通知跳过", listener, () -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            } catch (Exception e) {
+                openAppDetails();
+            }
+        }));
+        items.add(new PermItem("精确闹钟", "提醒准点触发；未开启时使用近似时间", exact, () -> {
+            if (Build.VERSION.SDK_INT >= 31) {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                            Uri.parse("package:" + getPackageName()));
+                    startActivity(intent);
+                } catch (Exception e) {
+                    openAppDetails();
+                }
+            }
+        }));
+        items.add(new PermItem("电池优化", "避免系统在后台停止定时采集与提醒", battery, () -> {
+            try {
+                Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            } catch (Exception e) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                } catch (Exception ignored) {}
+            }
+        }));
+
+        int okCount = 0;
+        for (PermItem item : items) if (item.ok) okCount++;
+        permSummary.setText(okCount + "/" + items.size());
+        permSummary.setTextColor(okCount == items.size() ? C_GREEN : C_ORANGE);
+        permSummary.setBackground(rounded(okCount == items.size() ? C_GREEN_SOFT : C_ORANGE_SOFT, 999f, 0, 0));
+
+        permList.removeAllViews();
+        for (int i = 0; i < items.size(); i++) {
+            PermItem item = items.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(10), 0, dp(10));
+            row.setClickable(true);
+            row.setOnClickListener(v -> item.action.run());
+            LinearLayout textCol = new LinearLayout(this);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+            textCol.setLayoutParams(weightParams(1f));
+            textCol.addView(text(item.title, 13.5f, C_TEXT, true));
+            TextView desc = text(item.desc, 11f, C_MUTED, false);
+            textCol.addView(desc);
+            row.addView(textCol);
+            TextView chip = pill(item.ok ? "已开启" : "待开启", item.ok);
+            row.addView(chip);
+            TextView arrow = text("  ›", 16f, Color.parseColor("#9CA3AF"), false);
+            row.addView(arrow);
+            permList.addView(row);
+            if (i < items.size() - 1) permList.addView(divider());
+        }
+        refreshCollectPanel();
+    }
+
+    private void openAppDetails() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception ignored) {}
+    }
+
+    private void openNotificationSettings() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            intent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            startActivity(intent);
+        } catch (Exception e) {
+            openAppDetails();
+        }
+    }
+
+    // ---------------- pairing ----------------
+
+    private void doPair() {
+        final String hub = AppConfig.normalizeHubUrl(hubInput.getText().toString());
+        final String code = codeInput.getText().toString().trim();
+        final String name = nameInput.getText().toString().trim().isEmpty()
+                ? "Android 手机" : nameInput.getText().toString().trim();
+        if (!code.matches("\\d{6}")) {
+            Toast.makeText(this, "请输入 6 位数字配对码", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "正在配对…", Toast.LENGTH_SHORT).show();
+        Tasks.executor().execute(() -> {
+            try {
+                JSONObject res = ApiClient.pair(this, hub, code, name);
+                String token = res.optString("device_token", "");
+                String deviceId = res.optString("device_id", "");
+                if (token.isEmpty()) throw new Exception("Hub 未返回设备令牌");
+                Tasks.postMain(() -> {
+                    AppConfig.setHubUrl(this, hub);
+                    AppConfig.savePair(this, token, deviceId, name);
+                    codeInput.setText("");
+                    AppConfig.setNextPeriodic(this, 0L);
+                    Tasks.ensurePeriodic(this);
+                    refreshStatusView();
+                    refreshConnection();
+                    switchTab(0);
+                    Toast.makeText(this, "配对成功", Toast.LENGTH_SHORT).show();
+                    Tasks.syncReminders(this, null);
+                    loadTimeline(true);
+                });
+            } catch (Exception e) {
+                Tasks.postMain(() -> Toast.makeText(this,
+                        "配对失败：" + ApiClient.friendlyMessage(e),
+                        Toast.LENGTH_SHORT).show());
+            }
+        });
+    }
+
+    private void clearPairing() {
+        AppConfig.clearPair(this);
+        Tasks.ensurePeriodic(this);
+        refreshStatusView();
+        setConnectionUi(false, "未配对", "在“设置”中输入配对码完成配对");
+        timelineList.removeAllViews();
+        tlMeta.setText("尚未配对");
+        statsContainer.removeAllViews();
+        genLabel.setText("—");
+        Toast.makeText(this, "已清除本机设备令牌", Toast.LENGTH_SHORT).show();
+    }
+
+    // ---------------- timeline ----------------
+
+    private void shiftDate(int delta) {
+        LocalDate next = currentDate.plusDays(delta);
+        if (next.isAfter(LocalDate.now())) {
+            Toast.makeText(this, "不能查看未来日期", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        currentDate = next;
+        loadTimeline(false);
+    }
+
+    private void loadTimeline(boolean force) {
+        if (timelineList == null) return;
+        if (!AppConfig.hasToken(this)) {
+            tlMeta.setText("尚未配对");
+            timelineList.removeAllViews();
+            timelineList.addView(centeredMuted("请在“设置”中配对设备"));
+            statsContainer.removeAllViews();
+            dateLabel.setText(dateTitle(currentDate));
+            genLabel.setText("—");
+            return;
+        }
+        if (timelineLoading) return;
+        timelineLoading = true;
+        handler.removeCallbacks(autoRefreshRunnable);
+        final LocalDate requested = currentDate;
+        dateLabel.setText(dateTitle(requested));
+        tlMeta.setText("正在加载…");
+        if (timelineList.getChildCount() == 0) {
+            timelineList.addView(centeredMuted("加载中…"));
+        }
+        netExecutor.execute(() -> {
+            try {
+                String path = "/api/v1/timeline/" + requested + (force ? "?refresh=1" : "");
+                JSONObject json = ApiClient.get(this, path);
+                Tasks.postMain(() -> {
+                    timelineLoading = false;
+                    if (!requested.equals(currentDate)) {
+                        loadTimeline(false);
+                        return;
+                    }
+                    connectionState = 1;
+                    refreshStatusView();
+                    renderTimeline(requested, json);
+                });
+            } catch (Exception e) {
+                final String message = ApiClient.friendlyMessage(e);
+                Tasks.postMain(() -> {
+                    timelineLoading = false;
+                    if (requested.equals(currentDate)) {
+                        connectionState = -1;
+                        refreshStatusView();
+                        tlMeta.setText("加载失败");
+                        genLabel.setText("离线或连接失败");
+                        timelineList.removeAllViews();
+                        timelineList.addView(centeredMuted("加载失败：" + message));
+                    }
+                });
+            }
+        });
+    }
+
+    private String dateTitle(LocalDate date) {
+        String suffix = date.equals(LocalDate.now()) ? " · 今天" : "";
+        return date.format(FULL_DATE) + " " + date.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.CHINA) + suffix;
+    }
+
+    private TextView centeredMuted(String value) {
+        TextView tv = text(value, 12f, C_MUTED, false);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(8), dp(22), dp(8), dp(18));
+        return tv;
+    }
+
+    private void renderTimeline(LocalDate date, JSONObject tl) {
+        timelineList.removeAllViews();
+        statsContainer.removeAllViews();
+        String generated = tl.optString("generated_at", "");
+        String next = tl.optString("next_refresh_at", "");
+        genLabel.setText("生成 " + safeTime(generated) + " · 下次 " + safeTime(next)
+                + (tl.optBoolean("stale", false) ? " · stale" : ""));
+        tlMeta.setText(tl.optJSONArray("items") == null ? "0 条事件" : tl.optJSONArray("items").length() + " 条事件");
+
+        JSONObject summary = tl.optJSONObject("summary");
+        if (summary == null) summary = new JSONObject();
+        buildStats(summary);
+
+        JSONArray gaps = tl.optJSONArray("gaps");
+        Set<String> missing = new HashSet<>();
+        if (gaps != null) {
+            for (int i = 0; i < gaps.length(); i++) {
+                JSONObject gap = gaps.optJSONObject(i);
+                if (gap == null) continue;
+                String source = gap.optString("source", "");
+                if ("health".equals(source)) missing.add("睡眠/健康");
+                else if ("location".equals(source)) missing.add("位置");
+                else if ("usage".equals(source)) missing.add("使用");
+            }
+        }
+        if (missing.isEmpty()) {
+            tlGaps.setVisibility(View.GONE);
+        } else {
+            StringBuilder sb = new StringBuilder("缺失数据源：");
+            int i = 0;
+            for (String s : missing) {
+                if (i++ > 0) sb.append("、");
+                sb.append(s);
+            }
+            tlGaps.setText(sb.toString());
+            tlGaps.setVisibility(View.VISIBLE);
+        }
+
+        JSONArray items = tl.optJSONArray("items");
+        if (items == null || items.length() == 0) {
+            timelineList.addView(centeredMuted("当天暂无事件"));
+        } else {
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item != null) timelineList.addView(timelineRow(item));
+            }
+        }
+
+        if (date.equals(LocalDate.now())) {
+            long delay = 15L * 60L * 1000L;
+            try {
+                if (!next.isEmpty()) {
+                    long nextMs = OffsetDateTime.parse(next).toInstant().toEpochMilli();
+                    delay = nextMs - System.currentTimeMillis() + 3000L;
+                }
+            } catch (Exception ignored) {}
+            delay = Math.max(10_000L, Math.min(delay, 15L * 60L * 1000L));
+            handler.removeCallbacks(autoRefreshRunnable);
+            handler.postDelayed(autoRefreshRunnable, delay);
+        }
+    }
+
+    private void buildStats(JSONObject summary) {
+        int sleep = summary.has("sleep_minutes") && !summary.isNull("sleep_minutes")
+                ? summary.optInt("sleep_minutes", -1) : -1;
+        int phone = summary.optInt("phone_minutes", 0);
+        int tasksTotal = summary.has("tasks_total") && !summary.isNull("tasks_total")
+                ? summary.optInt("tasks_total", 0) : -1;
+        int tasksDone = summary.optInt("tasks_done", 0);
+        int voice = summary.optInt("voice_count", 0);
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.addView(statBox("睡眠", sleep < 0 ? "无数据" : duration(sleep), halfStat(true)));
+        row1.addView(statBox("手机使用", phone <= 0 ? "无数据" : duration(phone), halfStat(false)));
+        statsContainer.addView(row1);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp2 = matchWrap();
+        lp2.setMargins(0, dp(8), 0, 0);
+        row2.setLayoutParams(lp2);
+        row2.addView(statBox("待办完成", tasksTotal < 0 ? "无数据" : tasksDone + "/" + tasksTotal, halfStat(true)));
+        row2.addView(statBox("录音", voice + " 条", halfStat(false)));
+        statsContainer.addView(row2);
+    }
+
+    private LinearLayout.LayoutParams halfStat(boolean left) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(dp(left ? 0 : 4), 0, dp(left ? 4 : 0), 0);
+        return lp;
+    }
+
+    private LinearLayout statBox(String label, String value, LinearLayout.LayoutParams lp) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(11), dp(10), dp(11), dp(10));
+        box.setBackground(rounded(C_SUBTLE, 10f, 0, 0));
+        box.setLayoutParams(lp);
+        box.addView(text(label, 11f, C_MUTED, false));
+        TextView v = text(value, 16f, C_TEXT, true);
+        LinearLayout.LayoutParams vLp = matchWrap();
+        vLp.setMargins(0, dp(3), 0, 0);
+        v.setLayoutParams(vLp);
+        box.addView(v);
+        return box;
+    }
+
+    private View timelineRow(JSONObject item) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(9), 0, dp(9));
+
+        String start = item.optString("start", "");
+        String end = item.optString("end", "");
+        TextView time = text(safeTime(start), 10.5f, C_MUTED, false);
+        time.setGravity(Gravity.RIGHT);
+        LinearLayout.LayoutParams timeLp = new LinearLayout.LayoutParams(dp(40), ViewGroup.LayoutParams.WRAP_CONTENT);
+        timeLp.setMargins(0, dp(2), dp(6), 0);
+        time.setLayoutParams(timeLp);
+        if (!end.isEmpty() && !safeTime(end).equals(safeTime(start))) {
+            time.setText(safeTime(start) + "\n" + safeTime(end));
+        }
+        row.addView(time);
+
+        View dot = new View(this);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dotLp.setMargins(0, dp(6), dp(8), 0);
+        dot.setLayoutParams(dotLp);
+        dot.setBackground(circle(kindColor(item.optString("kind", ""))));
+        row.addView(dot);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setLayoutParams(weightParams(1f));
+        TextView title = text(item.optString("title", "事件"), 13f, C_TEXT, true);
+        body.addView(title);
+        String summary = item.optString("summary", "");
+        if (!summary.isEmpty()) {
+            TextView s = text(summary, 11.5f, C_MUTED, false);
+            LinearLayout.LayoutParams sLp = matchWrap();
+            sLp.setMargins(0, dp(2), 0, 0);
+            s.setLayoutParams(sLp);
+            body.addView(s);
+        }
+        row.addView(body);
+        return row;
+    }
+
+    private int kindColor(String kind) {
+        switch (kind) {
+            case "voice": return C_PURPLE;
+            case "trip": return C_BLUE;
+            case "stay": return C_GREEN;
+            case "task": return C_ORANGE;
+            case "window_focus": return C_TEAL;
+            case "sleep": return C_BLUE;
+            case "notification": return Color.parseColor("#64748B");
+            default: return Color.parseColor("#94A3B8");
+        }
+    }
+
+    private String safeTime(String iso) {
+        if (iso == null || iso.isEmpty()) return "—";
+        try {
+            return OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).format(HHMM);
+        } catch (Exception e) {
+            return iso.length() >= 16 ? iso.substring(11, 16) : "—";
+        }
+    }
+
+    private String duration(int minutes) {
+        if (minutes < 60) return minutes + " 分钟";
+        int h = minutes / 60;
+        int m = minutes % 60;
+        return m == 0 ? h + " 小时" : h + " 小时 " + m + " 分";
+    }
+}
