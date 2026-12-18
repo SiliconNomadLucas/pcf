@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pfc.ai.quick_capture.v1",
+  "description": "快速录入：create_task 为主，证据可用 user_input；最多 5 条（拆分建议），仅提案不写入。",
+  "$ref": "proposal.schema.json"
+}

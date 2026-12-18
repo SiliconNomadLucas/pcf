@@ -1,0 +1,25 @@
+{
+  "name": "缺失/冲突日：无睡眠位置数据时无证据提案应被拒",
+  "kind": "adjust",
+  "now": "2026-12-17T12:00:00",
+  "timeline": {
+    "date": "2026-12-17",
+    "generated_at": "2026-12-17T11:45:00+08:00",
+    "stale": true,
+    "summary": { "sources": { "health": "missing", "location": "missing", "usage": "partial" } },
+    "items": [],
+    "gaps": [
+      { "start": "2026-12-17T00:00:00+08:00", "end": "2026-12-17T12:00:00+08:00", "source": "location", "reason": "位置服务关闭" }
+    ]
+  },
+  "tasks": [
+    { "pfcId": "t_conflict", "title": "交报告", "scheduled": "2026-12-17", "due": "2026-12-16", "tags": [], "notes": "", "done": false, "archived": false, "repeatVirtual": false }
+  ],
+  "raw_output": {
+    "proposals": [
+      { "kind": "advice", "title": "昨晚睡眠充足", "rationale": "编造睡眠 8 小时", "evidence": ["fake_sleep_id"] },
+      { "kind": "reschedule", "task_id": "t_conflict", "title": "编造改期原因", "rationale": "根据不存在的定位", "evidence": ["fake_location"], "patch": { "scheduled": "2026-12-18" } }
+    ]
+  },
+  "expect": { "rejects": true, "reason": "所有提案证据均不在上下文，必须抛错并回退确定性摘要" }
+}

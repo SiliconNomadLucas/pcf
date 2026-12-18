@@ -895,7 +895,7 @@ try {
     return { opened: true, tabs, sections, fieldCount: fields.length, hasFileField: fields.includes('taskFilePath'), hasDayBoundary: fields.includes('dayBoundary'), hasHubFields: ['hubUrl', 'hubToken', 'traceFolder', 'hubAutoArchive'].every((k) => fields.includes(k)), searchCount, emptyDisplay, clearWorks, hasShortcutText };
   }));
   if (settingsFlow) {
-    check('H1 真实 Obsidian 设置页插件标签可打开：4 个分类页签、9 个分组（含 PFC Hub）、字段齐全且无快捷键残留', settingsFlow.opened && settingsFlow.tabs.join(',') === 'general,tasks,time,data' && settingsFlow.sections === 9 && settingsFlow.fieldCount >= 20 && settingsFlow.hasFileField && settingsFlow.hasDayBoundary && settingsFlow.hasHubFields && settingsFlow.hasShortcutText === false, JSON.stringify(settingsFlow));
+    check('H1 真实 Obsidian 设置页插件标签可打开：4 个分类页签、10 个分组（含 PFC Hub / 按需 AI）、字段齐全且无快捷键残留', settingsFlow.opened && settingsFlow.tabs.join(',') === 'general,tasks,time,data' && settingsFlow.sections === 10 && settingsFlow.fieldCount >= 20 && settingsFlow.hasFileField && settingsFlow.hasDayBoundary && settingsFlow.hasHubFields && settingsFlow.hasShortcutText === false, JSON.stringify(settingsFlow));
     check('H2 设置搜索可过滤「备份」并显示匹配计数，清除按钮恢复', /项匹配/.test(settingsFlow.searchCount || '') && settingsFlow.clearWorks && settingsFlow.emptyDisplay !== '', JSON.stringify({ count: settingsFlow.searchCount, clear: settingsFlow.clearWorks, empty: settingsFlow.emptyDisplay }));
   }
 
@@ -969,7 +969,7 @@ try {
         'utf8',
       );
     }
-    const timelineFlow = await attempt('J 行程时间轴', async () => h.page(async (url, token, latestDate) => {
+    const timelineFlow = await attempt('J 行程时间轴', async () => h.page(async (url, token, latestDate, syncScheduled, syncDue) => {
       const a = window.__e2e;
       const app = window.app;
       const plugin = app.plugins.plugins['pfc-obsidian'];
@@ -1009,18 +1009,47 @@ try {
       const voiceRows = view?.contentEl?.querySelectorAll('.pfc-tl-row[data-kind="voice"]').length ?? 0;
       view?.contentEl?.querySelector('[data-action="tl-filter"][data-filter="all"]')?.click();
       await a.sleep(250);
+      // 自动同步：新增任务后等待防抖推送（2s + 网络余量）
+      const added = await plugin.services.taskStore.addTask({
+        title: 'E2E 同步任务',
+        scheduled: syncScheduled,
+        scheduledTime: '09:00',
+        due: syncDue,
+        notes: 'E2E 私密备注不应上传 Hub',
+        tags: ['sync'],
+      });
+      await a.sleep(2800);
       return {
         ok, selectedDate, expectedLatest: latestDate, rowCount, summaryCards, sourceRows, statusText, generatedText,
         archivePath, archiveHasManaged: typeof archiveRaw === 'string' && /<!-- pfc:managed:start sha256=[0-9a-f]{64} -->/.test(archiveRaw),
         archiveHasHeading: typeof archiveRaw === 'string' && /## 当天总结/.test(archiveRaw) && /## 时间轴/.test(archiveRaw),
         archivePreservedNotes: typeof archiveRaw === 'string' && archiveRaw.includes('E2E 用户手写备注'),
         archiveInfo, privacyActive, privacyMasksLocation, voiceRows,
+        syncTaskId: added.task.pfcId,
       };
-    }, hubCreds.url, hubCreds.token, hubCreds.latestDate));
+    }, hubCreds.url, hubCreds.token, hubCreds.latestDate, tomorrow, due2));
     if (timelineFlow) {
       check('J1 打开行程时间轴视图：从本地 Hub 拉取时间轴并展示摘要/时间轴/来源状态', timelineFlow.ok && timelineFlow.rowCount > 0 && timelineFlow.summaryCards === 6 && timelineFlow.sourceRows === 6 && /Hub 在线/.test(timelineFlow.statusText) && /数据截至/.test(timelineFlow.generatedText), JSON.stringify({ ok: timelineFlow.ok, rows: timelineFlow.rowCount, cards: timelineFlow.summaryCards, sources: timelineFlow.sourceRows, status: timelineFlow.statusText }));
       check('J2 自动归档到 PFC/trace/YYYYMMDD.md（受管区块 + 可读 Markdown），保留用户手写备注', timelineFlow.archiveHasManaged && timelineFlow.archiveHasHeading && timelineFlow.archivePreservedNotes && /已写入|无变化/.test(timelineFlow.archiveInfo), JSON.stringify({ date: timelineFlow.selectedDate, path: timelineFlow.archivePath, managed: timelineFlow.archiveHasManaged, heading: timelineFlow.archiveHasHeading, notes: timelineFlow.archivePreservedNotes, info: timelineFlow.archiveInfo }));
       check('J3 隐私模式隐藏地点/录音摘要，过滤芯片可筛选录音事件', timelineFlow.privacyActive && timelineFlow.privacyMasksLocation && timelineFlow.voiceRows >= 1, JSON.stringify({ active: timelineFlow.privacyActive, masked: timelineFlow.privacyMasksLocation, voiceRows: timelineFlow.voiceRows }));
+      // J4：轮询 Hub 检查插件自动推送 reminders / plan-context（设备 token，白名单）
+      let syncFlow = null;
+      const syncDeadline = Date.now() + 12000;
+      while (Date.now() < syncDeadline) {
+        const remRes = await fetch(`${hubCreds.url}/api/v1/reminders`, { headers: { Authorization: `Bearer ${hubCreds.token}` } });
+        const planRes = await fetch(`${hubCreds.url}/api/v1/plan-context`, { headers: { Authorization: `Bearer ${hubCreds.token}` } });
+        const rem = await remRes.json().catch(() => ({}));
+        const plan = await planRes.json().catch(() => ({}));
+        const remHit = (rem.items ?? []).some((i) => i.task_id === timelineFlow.syncTaskId);
+        const planTasks = plan?.plan_context?.tasks ?? [];
+        const planHit = planTasks.some((t) => t.id === timelineFlow.syncTaskId && t.title === 'E2E 同步任务');
+        if (remHit && planHit) {
+          syncFlow = { remHit, planHit, planRaw: JSON.stringify(plan), remCount: (rem.items ?? []).length, planCount: planTasks.length };
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      check('J4 新增任务后 2 秒内自动推送 reminders/plan-context 到 Hub（白名单，不含备注）', Boolean(syncFlow) && !/E2E 私密备注/.test(syncFlow.planRaw ?? '') && !/"notes"/.test(syncFlow.planRaw ?? ''), JSON.stringify({ hit: Boolean(syncFlow), syncTaskId: timelineFlow.syncTaskId, remCount: syncFlow?.remCount, planCount: syncFlow?.planCount, lease: 'plan-context 不含 notes' }));
     }
     await shot('current-08-timeline.png');
     timelineFlowOk = Boolean(timelineFlow);

@@ -22,6 +22,7 @@ import sqlite3
 import threading
 import time
 import urllib.parse
+import uuid
 import zipfile
 from datetime import date as date_cls, datetime, timedelta, timezone
 from http import HTTPStatus
@@ -160,8 +161,16 @@ class PfcHub:
         self.db_path = self.data_dir / "pfc.sqlite"
         self.setup_secret = setup_secret or os.environ.get("PFC_SETUP_SECRET") or "pfc-demo-setup"
         self.demo_mode = demo_mode
+        try:
+            self.retention_days = max(7, int(os.environ.get("PFC_RETENTION_DAYS") or 90))
+        except ValueError:
+            self.retention_days = 90
+        self._rate_lock = threading.Lock()
+        self._rate_buckets: dict[str, list[float]] = {}
         self._lock = threading.RLock()
+        self._last_prune_day: str | None = None
         self._init_db()
+        self.prune_old_data(self.retention_days)
 
     @contextmanager
     def _connect(self):
@@ -260,10 +269,57 @@ class PfcHub:
                   action TEXT NOT NULL,
                   detail TEXT
                 );
+                CREATE TABLE IF NOT EXISTS source_sessions (
+                  id TEXT PRIMARY KEY,
+                  kind TEXT NOT NULL,
+                  status TEXT NOT NULL DEFAULT 'pending',
+                  expires_at TEXT NOT NULL,
+                  created_at TEXT NOT NULL,
+                  updated_at TEXT,
+                  detail TEXT
+                );
                 """
             )
 
     # ---------------- auth / audit ----------------
+    def check_rate(self, key: str, limit: int, window_sec: float = 60.0) -> None:
+        now = time.monotonic()
+        with self._rate_lock:
+            bucket = [t for t in self._rate_buckets.get(key, []) if now - t < window_sec]
+            if len(bucket) >= limit:
+                retry = max(1, int(window_sec - (now - bucket[0])))
+                self._rate_buckets[key] = bucket
+                raise HttpError(429, "rate_limited", "请求过于频繁，请稍后再试", {"retry_after": retry})
+            bucket.append(now)
+            self._rate_buckets[key] = bucket
+
+    def prune_old_data(self, days: int | None = None) -> dict[str, int]:
+        """删除超过保留期的原始事件/时间轴/快照/草稿/审计；Vault 归档由插件保留。"""
+        keep = max(7, int(days or self.retention_days))
+        cutoff_day = (datetime.now(local_tz()).date() - timedelta(days=keep)).isoformat()
+        counts: dict[str, int] = {}
+        with self._connect() as conn:
+            for table, col in (("events", "day"), ("timeline_days", "date"),
+                               ("daily_snapshots", "date"), ("drafts", "date")):
+                cur = conn.execute(f"DELETE FROM {table} WHERE {col} < ?", (cutoff_day,))
+                counts[table] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+            cur = conn.execute("DELETE FROM audit WHERE ts < ?", (cutoff_day + "T00:00:00",))
+            counts["audit"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+        removed_files = 0
+        for f in self.files_dir.glob("*.json"):
+            stem = f.stem.replace("-", "")
+            if len(stem) == 8 and stem.isdigit() and f"{stem[:4]}-{stem[4:6]}-{stem[6:]}" < cutoff_day:
+                try:
+                    f.unlink()
+                    removed_files += 1
+                except OSError:
+                    pass
+        counts["files"] = removed_files
+        self._last_prune_day = datetime.now(local_tz()).date().isoformat()
+        if sum(counts.values()) > 0:
+            self.audit("system", "retention.prune", json.dumps(counts, ensure_ascii=False))
+        return counts
+
     def audit(self, actor: str, action: str, detail: str = "") -> None:
         with self._connect() as conn:
             conn.execute(
@@ -294,6 +350,21 @@ class PfcHub:
             )
         self.audit("admin", "bootstrap")
         return {"ok": True, "admin_token": token, "api_version": API_VERSION}
+
+    def rotate_admin_token(self, actor: str) -> dict[str, Any]:
+        if not self.has_owner():
+            raise HttpError(409, "not_bootstrapped", "Hub 尚未初始化")
+        token = "pfc_admin_" + secrets.token_hex(24)
+        with self._connect() as conn:
+            conn.execute("UPDATE owners SET admin_token_hash=? WHERE id=1", (sha256_hex(token),))
+        token_file = self.secrets_dir / "admin_token"
+        token_file.write_text(token, encoding="utf-8")
+        try:
+            os.chmod(token_file, 0o600)
+        except OSError:
+            pass
+        self.audit(actor or "admin", "admin.rotate", "admin token rotated")
+        return {"ok": True, "admin_token": token, "rotated_at": now_iso()}
 
     def _admin_token_hash(self) -> str | None:
         with self._connect() as conn:
@@ -758,23 +829,163 @@ class PfcHub:
             })
         return result
 
+    # ---------------- data source adapters (Stage 1 demo flows) ----------------
+    def _upsert_source_status(self, source: str, status: str, detail: str = "") -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO source_status(source, last_event_at, status, detail, updated_at) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(source) DO UPDATE SET status=excluded.status, detail=excluded.detail, updated_at=excluded.updated_at",
+                (source, None, status, detail, now_iso()),
+            )
+
+    def get_source_adapters(self) -> dict[str, Any]:
+        xiaomi_session = self.secrets_dir / "xiaomi_session.json"
+        weread_key = self.secrets_dir / "weread_key"
+        with self._connect() as conn:
+            latest = conn.execute(
+                "SELECT * FROM source_sessions WHERE kind='xiaomi' ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+        return {
+            "xiaomi": {
+                "configured": xiaomi_session.exists(),
+                "status": "ok" if xiaomi_session.exists() else "missing",
+                "adapter": "demo" if self.demo_mode else "unavailable",
+                "latest_login": self._session_dict(latest) if latest else None,
+            },
+            "weread": {
+                "configured": weread_key.exists(),
+                "status": "ok" if weread_key.exists() else "missing",
+                "adapter": "demo" if self.demo_mode else "unavailable",
+                "note": "Key 只进不出；日阅读分钟由安卓 UsageStats 提供，不混算",
+            },
+        }
+
+    def _session_dict(self, row: sqlite3.Row) -> dict[str, Any]:
+        data = {
+            "login_id": row["id"],
+            "adapter": "demo" if self.demo_mode else "unavailable",
+            "status": row["status"],
+            "expires_at": row["expires_at"],
+            "created_at": row["created_at"],
+            "detail": row["detail"] or "",
+        }
+        if data["status"] == "pending" and data["expires_at"] < now_iso():
+            data["status"] = "expired"
+        return data
+
+    def start_xiaomi_login(self, actor: str) -> dict[str, Any]:
+        if not self.demo_mode:
+            raise HttpError(501, "adapter_unavailable", "当前构建尚未集成真实 mifit 适配器；请使用 demo 模式验证登录流程")
+        login_id = "xlog_" + uuid.uuid4().hex[:16]
+        created = now_iso()
+        expires = (datetime.now(local_tz()) + timedelta(minutes=10)).isoformat(timespec="seconds")
+        detail = "等待扫码（demo 适配器：不连接小米云端，不发起真实登录）"
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO source_sessions(id, kind, status, expires_at, created_at, updated_at, detail) VALUES (?,?,?,?,?,?,?)",
+                (login_id, "xiaomi", "pending", expires, created, created, detail),
+            )
+            row = conn.execute("SELECT * FROM source_sessions WHERE id=?", (login_id,)).fetchone()
+        self.audit(actor, "sources.xiaomi.login.start", f"login_id={login_id}")
+        out = self._session_dict(row)
+        out["qr_text"] = f"pfc-demo://xiaomi-login/{login_id}"
+        out["guidance"] = "此二维码仅为 demo 流程占位；正式版由 Hub 内置 mifit 适配器生成真实登录链接。"
+        return out
+
+    def get_xiaomi_login(self, login_id: str) -> dict[str, Any]:
+        if not login_id:
+            raise HttpError(400, "invalid_request", "缺少 login_id")
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM source_sessions WHERE id=? AND kind='xiaomi'", (login_id,)).fetchone()
+        if not row:
+            raise HttpError(404, "not_found", "登录会话不存在")
+        return self._session_dict(row)
+
+    def confirm_xiaomi_login(self, login_id: str, actor: str) -> dict[str, Any]:
+        if not self.demo_mode:
+            raise HttpError(501, "adapter_unavailable", "非 demo 模式不允许模拟确认登录")
+        if not login_id:
+            raise HttpError(400, "invalid_request", "缺少 login_id")
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM source_sessions WHERE id=? AND kind='xiaomi'", (login_id,)).fetchone()
+            if not row:
+                raise HttpError(404, "not_found", "登录会话不存在")
+            session = self._session_dict(row)
+            if session["status"] == "expired":
+                raise HttpError(400, "login_expired", "登录会话已过期，请重新发起")
+            if session["status"] == "success":
+                return session
+            updated = now_iso()
+            conn.execute(
+                "UPDATE source_sessions SET status='success', updated_at=?, detail=? WHERE id=?",
+                (updated, "demo 登录成功（未连接真实小米云）", login_id),
+            )
+            row = conn.execute("SELECT * FROM source_sessions WHERE id=?", (login_id,)).fetchone()
+        marker = {"adapter": "demo", "login_id": login_id, "created_at": updated, "note": "占位会话，不含任何真实凭据"}
+        target = self.secrets_dir / "xiaomi_session.json"
+        target.write_text(json.dumps(marker, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+        self._upsert_source_status("health", "ok", "demo session")
+        self.audit(actor, "sources.xiaomi.login.confirm", f"login_id={login_id}")
+        return self._session_dict(row)
+
+    def put_weread_key(self, api_key: Any, actor: str) -> dict[str, Any]:
+        key = str(api_key or "").strip()
+        if len(key) < 8 or len(key) > 256 or any(ch.isspace() for ch in key):
+            raise HttpError(400, "invalid_request", "WeRead Key 格式不合法（8–256 字符且不含空白）")
+        target = self.secrets_dir / "weread_key"
+        target.write_text(key, encoding="utf-8")
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+        self._upsert_source_status("weread", "ok" if self.demo_mode else "partial", "demo" if self.demo_mode else "key saved")
+        self.audit(actor, "sources.weread.key", "configured")
+        return {"ok": True, "configured": True, "status": "ok", "masked": "***" + key[-4:], "adapter": "demo" if self.demo_mode else "unavailable"}
+
+    def test_weread(self, actor: str) -> dict[str, Any]:
+        if not (self.secrets_dir / "weread_key").exists():
+            raise HttpError(400, "weread_not_configured", "尚未提交 WeRead Key")
+        if not self.demo_mode:
+            raise HttpError(501, "adapter_unavailable", "当前构建尚未集成真实 WeRead 适配器；Key 已保存，待适配器启用")
+        self._upsert_source_status("weread", "ok", "demo connection test")
+        self.audit(actor, "sources.weread.test", "ok")
+        return {"ok": True, "status": "ok", "adapter": "demo", "message": "demo 连接测试通过（未访问微信读书官方接口）"}
+
     # ---------------- reminders / plan / brief ----------------
     def put_reminders(self, payload: dict[str, Any]) -> dict[str, Any]:
         items = payload.get("items")
         if not isinstance(items, list):
             raise HttpError(400, "invalid_request", "items 必须为数组")
+        import re as _re
+        id_re = _re.compile(r"^[A-Za-z0-9_.:/-]{1,120}$")
+        def safe_id(raw: Any) -> str:
+            val = str(raw or "").strip()
+            return val if id_re.match(val) else ""
+        def safe_iso(raw: Any) -> str:
+            val = str(raw or "").strip()
+            if not val:
+                return ""
+            try:
+                datetime.fromisoformat(val.replace("Z", "+00:00"))
+                return val
+            except ValueError:
+                return ""
         clean_items = []
         for item in items[:500]:
             if not isinstance(item, dict):
                 continue
             clean_items.append({
-                "id": clean_text(item.get("id"), 100),
-                "task_id": clean_text(item.get("task_id"), 100),
+                "id": safe_id(item.get("id")),
+                "task_id": safe_id(item.get("task_id")),
                 "kind": item.get("kind") if item.get("kind") in ("start", "due", "alarm") else "start",
-                "at": clean_text(item.get("at"), 40),
+                "at": safe_iso(item.get("at")),
                 "title": clean_text(item.get("title"), 120),
             })
-        stored = {"window_start": payload.get("window_start"), "window_end": payload.get("window_end"),
+        stored = {"window_start": safe_iso(payload.get("window_start")), "window_end": safe_iso(payload.get("window_end")),
                   "items": clean_items, "updated_at": now_iso()}
         with self._connect() as conn:
             conn.execute(
@@ -878,7 +1089,7 @@ class PfcHub:
     def health(self) -> dict[str, Any]:
         return {"ok": True, "service": "pfc-hub", "api_version": API_VERSION,
                 "schema_version": SCHEMA_VERSION, "bootstrapped": self.has_owner(),
-                "time": now_iso()}
+                "retention_days": self.retention_days, "time": now_iso()}
 
     # ---------------- scheduler ----------------
     def run_aggregation_once(self) -> None:
@@ -891,6 +1102,11 @@ class PfcHub:
                     self.rebuild_day(day)
             except Exception as exc:  # pragma: no cover - scheduler best effort
                 self.audit("scheduler", "aggregate.error", f"{day}:{exc}")
+        if self._last_prune_day != today.isoformat():
+            try:
+                self.prune_old_data(self.retention_days)
+            except Exception as exc:  # pragma: no cover
+                self.audit("scheduler", "retention.error", str(exc)[:200])
 
     def start_scheduler(self) -> threading.Thread:
         def loop() -> None:
@@ -972,6 +1188,8 @@ class HubHandler(BaseHTTPRequestHandler):
             raise
         if admin and a.get("role") != "admin":
             raise HttpError(403, "forbidden", "需要 admin 令牌")
+        key = "api:" + str(a.get("device_id") or a.get("role") or "unknown")
+        self.hub.check_rate(key, 300)
         return a
 
     def _read_json(self) -> dict[str, Any]:
@@ -1047,7 +1265,11 @@ class HubHandler(BaseHTTPRequestHandler):
                 self._auth()
                 with self.hub._connect() as conn:
                     rows = [dict(r) for r in conn.execute("SELECT * FROM source_status ORDER BY source").fetchall()]
-                return self._json(200, {"sources": rows})
+                return self._json(200, {"sources": rows, "adapters": self.hub.get_source_adapters()})
+            if path == "/api/v1/sources/xiaomi/login/status":
+                self._auth()
+                login_id = (qs.get("login_id") or [""])[0]
+                return self._json(200, self.hub.get_xiaomi_login(login_id))
             if path == "/api/v1/audit":
                 self._auth(admin=True)
                 with self.hub._connect() as conn:
@@ -1070,6 +1292,7 @@ class HubHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/bootstrap":
                 return self._json(200, self.hub.bootstrap(str(body.get("setup_secret") or "")))
             if path == "/api/v1/pair/redeem":
+                self.hub.check_rate("pair-ip:" + self.client_ip, 60)
                 return self._json(200, self.hub.redeem_pair_code(
                     body.get("code", ""), body.get("device_name", ""), body.get("source", "client")))
             if path == "/api/v1/pair/codes":
@@ -1077,7 +1300,17 @@ class HubHandler(BaseHTTPRequestHandler):
                 return self._json(200, self.hub.create_pair_code(auth["device_id"]))
             if path == "/api/v1/ingest/batch":
                 auth = self._auth()
+                self.hub.check_rate("ingest:" + str(auth.get("device_id") or auth.get("role") or "unknown"), 120)
                 return self._json(200, self.hub.ingest_batch(auth, body))
+            if path == "/api/v1/admin/prune":
+                self._auth(admin=True)
+                days = body.get("days")
+                counts = self.hub.prune_old_data(int(days) if isinstance(days, int) else None)
+                return self._json(200, {"ok": True, "removed": counts})
+            if path == "/api/v1/admin/rotate":
+                auth = self._auth(admin=True)
+                actor = str(auth.get("device_id") or auth.get("actor") or "admin")
+                return self._json(200, self.hub.rotate_admin_token(actor))
             m = re.fullmatch(r"/api/v1/aggregate/(\d{4}-\d{2}-\d{2})", path)
             if m:
                 self._auth(admin=True)
@@ -1089,6 +1322,19 @@ class HubHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/backup":
                 self._auth(admin=True)
                 return self._json(200, self.hub.backup())
+            if path == "/api/v1/sources/xiaomi/login/start":
+                auth = self._auth()
+                actor = str(auth.get("device_id") or auth.get("actor") or "")
+                self.hub.check_rate("sources:" + actor, 60)
+                return self._json(200, self.hub.start_xiaomi_login(actor))
+            if path == "/api/v1/sources/xiaomi/login/confirm":
+                auth = self._auth()
+                actor = str(auth.get("device_id") or auth.get("actor") or "")
+                return self._json(200, self.hub.confirm_xiaomi_login(str(body.get("login_id") or ""), actor))
+            if path == "/api/v1/sources/weread/test":
+                auth = self._auth()
+                actor = str(auth.get("device_id") or auth.get("actor") or "")
+                return self._json(200, self.hub.test_weread(actor))
             raise HttpError(404, "not_found", "路径不存在")
         except HttpError as exc:
             self._error(exc)
@@ -1103,8 +1349,15 @@ class HubHandler(BaseHTTPRequestHandler):
                 self._auth()
                 return self._json(200, self.hub.put_reminders(body))
             if path == "/api/v1/plan-context":
-                self._auth(admin=True)
-                return self._json(200, self.hub.put_plan_context(body))
+                auth = self._auth()
+                stored = self.hub.put_plan_context(body)
+                self.hub.audit(str(auth.get("device_id") or auth.get("actor") or ""), "plan_context.update",
+                               f"tasks={len(body.get('tasks') or [])}")
+                return self._json(200, stored)
+            if path == "/api/v1/sources/weread/key":
+                auth = self._auth()
+                actor = str(auth.get("device_id") or auth.get("actor") or "")
+                return self._json(200, self.hub.put_weread_key(body.get("api_key"), actor))
             raise HttpError(404, "not_found", "路径不存在")
         except HttpError as exc:
             self._error(exc)

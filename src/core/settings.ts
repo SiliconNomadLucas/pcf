@@ -146,6 +146,18 @@ export interface PfcSettings {
   traceFolder: string;
   /** 从 Hub 成功获取时间轴后是否自动归档到 PFC/trace/YYYYMMDD.md。 */
   hubAutoArchive: boolean;
+  /** 任务/设置变化后是否自动向 Hub 推送提醒计划与计划摘要（白名单，不含备注/坐标/转写）。 */
+  hubAutoSync: boolean;
+  /** 按需 AI：默认关闭；仅在用户点击生成时调用 OpenAI 兼容接口，Key 只存本机 data.json。 */
+  aiEnabled: boolean;
+  aiBaseUrl: string;
+  aiApiKey: string;
+  aiModelFast: string;
+  aiModelSmart: string;
+  aiDailyBudget: number;
+  /** AI 预算计数（按本地日期重置；仅计真实网络调用，缓存命中不计）。 */
+  aiUsageDate: string;
+  aiUsageCount: number;
 }
 
 export type FocusModeKind = 'flowtime' | 'pomodoro' | 'countdown';
@@ -409,6 +421,15 @@ export const DEFAULT_SETTINGS: PfcSettings = {
   hubToken: '',
   traceFolder: 'PFC/trace',
   hubAutoArchive: true,
+  hubAutoSync: true,
+  aiEnabled: false,
+  aiBaseUrl: '',
+  aiApiKey: '',
+  aiModelFast: 'gpt-4o-mini',
+  aiModelSmart: 'gpt-4o',
+  aiDailyBudget: 20,
+  aiUsageDate: '',
+  aiUsageCount: 0,
 };
 
 const SORT_BY_VALUES = ['manual', 'priority', 'scheduled', 'due', 'title', 'created'] as const;
@@ -571,5 +592,18 @@ export function normalizeSettings(raw: unknown): PfcSettings {
         : DEFAULT_SETTINGS.traceFolder,
     hubAutoArchive:
       typeof src.hubAutoArchive === 'boolean' ? src.hubAutoArchive : DEFAULT_SETTINGS.hubAutoArchive,
+    hubAutoSync:
+      typeof src.hubAutoSync === 'boolean' ? src.hubAutoSync : DEFAULT_SETTINGS.hubAutoSync,
+    aiEnabled: typeof src.aiEnabled === 'boolean' ? src.aiEnabled : DEFAULT_SETTINGS.aiEnabled,
+    aiBaseUrl: typeof src.aiBaseUrl === 'string' ? src.aiBaseUrl.trim().replace(/\/+$/, '') : DEFAULT_SETTINGS.aiBaseUrl,
+    aiApiKey: typeof src.aiApiKey === 'string' ? src.aiApiKey.trim() : DEFAULT_SETTINGS.aiApiKey,
+    aiModelFast: typeof src.aiModelFast === 'string' && src.aiModelFast.trim() ? src.aiModelFast.trim() : DEFAULT_SETTINGS.aiModelFast,
+    aiModelSmart: typeof src.aiModelSmart === 'string' && src.aiModelSmart.trim() ? src.aiModelSmart.trim() : DEFAULT_SETTINGS.aiModelSmart,
+    aiDailyBudget: (() => {
+      const n = typeof src.aiDailyBudget === 'number' && Number.isFinite(src.aiDailyBudget) ? Math.round(src.aiDailyBudget) : DEFAULT_SETTINGS.aiDailyBudget;
+      return Math.min(200, Math.max(1, n));
+    })(),
+    aiUsageDate: typeof src.aiUsageDate === 'string' ? src.aiUsageDate : '',
+    aiUsageCount: typeof src.aiUsageCount === 'number' && Number.isFinite(src.aiUsageCount) && src.aiUsageCount > 0 ? Math.floor(src.aiUsageCount) : 0,
   };
 }

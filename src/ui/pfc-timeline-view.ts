@@ -11,6 +11,18 @@ import {
   type TimelineItem,
   type TimelineSummary,
 } from '../core/trace';
+import {
+  aiContextHash,
+  buildAiContext,
+  canUseAiBudget,
+  effectiveUsageCount,
+  localUsageDate,
+  requestAiProposals,
+  type AiPatch,
+  type AiProposal,
+  type AiRequestKind,
+} from '../core/ai';
+import type { NewTaskInput, Task, TaskPatch } from '../domain/task';
 import { createEl, createIcon } from './view-helpers';
 
 const FILTER_DEFS: { id: string; label: string }[] = [
@@ -48,6 +60,45 @@ const SOURCE_LABEL: Record<string, string> = {
   notification: '通知',
 };
 
+interface AiDecision {
+  status: 'accepted' | 'rejected' | 'undone';
+  previous?: Partial<Task>;
+  createdId?: string;
+  at: number;
+}
+
+interface AiUiState {
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  requestKind: AiRequestKind;
+  proposals: AiProposal[];
+  decisions: Record<string, AiDecision>;
+  error: string;
+  notice: string;
+  cacheHit: boolean;
+  expiresAt: number;
+  contextText: string;
+  used: number;
+  userInput: string;
+}
+
+function initialAiState(): AiUiState {
+  return {
+    status: 'idle',
+    requestKind: 'adjust',
+    proposals: [],
+    decisions: {},
+    error: '',
+    notice: '',
+    cacheHit: false,
+    expiresAt: 0,
+    contextText: '',
+    used: 0,
+    userInput: '',
+  };
+}
+
+const AI_PROPOSAL_TTL_MS = 30 * 60 * 1000;
+
 interface TimelineState {
   date: string;
   timeline: TimelineData | null;
@@ -56,9 +107,11 @@ interface TimelineState {
   loading: boolean;
   error: string;
   offlineReason: string;
+  refreshError: string;
   filter: string;
   privacy: boolean;
   archiveText: string;
+  ai: AiUiState;
   autoTimer: ReturnType<typeof setTimeout> | null;
   disposed: boolean;
 }
@@ -119,6 +172,12 @@ export class PfcTimelineView extends ItemView {
   private root: HTMLElement | null = null;
   private state: TimelineState;
   private onClickBound = (ev: MouseEvent): void => this.handleClick(ev);
+  private onInputBound = (ev: Event): void => this.handleInput(ev);
+  private onVisibilityBound = (): void => this.handleVisibilityChange();
+  private onFocusBound = (): void => this.handleFocus();
+  private docEl: Document | null = null;
+  private winEl: Window | null = null;
+  private aiCache = new Map<string, { proposals: AiProposal[]; generatedAt: number }>();
 
   constructor(leaf: WorkspaceLeaf, services: PluginServices) {
     super(leaf);
@@ -131,9 +190,11 @@ export class PfcTimelineView extends ItemView {
       loading: false,
       error: '',
       offlineReason: '',
+      refreshError: '',
       filter: 'all',
       privacy: false,
       archiveText: '',
+      ai: initialAiState(),
       autoTimer: null,
       disposed: false,
     };
@@ -154,13 +215,50 @@ export class PfcTimelineView extends ItemView {
   override async onOpen(): Promise<void> {
     this.state.disposed = false;
     this.buildShell();
+    const doc = this.contentEl.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+    const win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+    this.docEl = doc;
+    this.winEl = win;
+    doc?.addEventListener('visibilitychange', this.onVisibilityBound);
+    win?.addEventListener('focus', this.onFocusBound);
     await this.initialize();
   }
 
   override async onClose(): Promise<void> {
     this.state.disposed = true;
     this.clearAutoTimer();
+    this.docEl?.removeEventListener('visibilitychange', this.onVisibilityBound);
+    this.winEl?.removeEventListener('focus', this.onFocusBound);
     this.root?.removeEventListener('click', this.onClickBound);
+    this.root?.removeEventListener('input', this.onInputBound);
+    this.docEl = null;
+    this.winEl = null;
+  }
+
+  /** 页面从后台回到前台：仅在今天视图且已过 next_refresh_at 时拉取；历史日期不请求。 */
+  private handleVisibilityChange(): void {
+    if (this.state.disposed) return;
+    if (this.docEl && this.docEl.visibilityState === 'hidden') {
+      this.clearAutoTimer();
+      return;
+    }
+    this.refreshIfDue();
+  }
+
+  private handleFocus(): void {
+    if (this.state.disposed) return;
+    this.refreshIfDue();
+  }
+
+  private refreshIfDue(): void {
+    const tl = this.state.timeline;
+    if (!tl || this.state.source !== 'hub' || this.state.date !== localDateStr()) return;
+    const next = Date.parse(tl.next_refresh_at || '');
+    if (Number.isFinite(next) && Date.now() < next) {
+      this.scheduleAutoRefresh();
+      return;
+    }
+    void this.loadDate(this.state.date, false);
   }
 
   private clearAutoTimer(): void {
@@ -176,6 +274,7 @@ export class PfcTimelineView extends ItemView {
     const root = createEl(doc, 'div', { cls: 'pfc-timeline-view', attrs: { 'data-view': 'timeline' } });
     this.root = root;
     root.addEventListener('click', this.onClickBound);
+    root.addEventListener('input', this.onInputBound);
 
     const header = createEl(doc, 'header', { cls: 'pfc-tl-header' });
     const brand = createEl(doc, 'div', { cls: 'pfc-tl-brand' });
@@ -283,6 +382,12 @@ export class PfcTimelineView extends ItemView {
     factsPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-facts', attrs: { 'data-role': 'tl-facts' } }));
     side.appendChild(factsPanel);
 
+    const aiPanel = createEl(doc, 'div', { cls: 'pfc-tl-panel pfc-tl-ai', attrs: { 'data-role': 'tl-ai-panel' } });
+    aiPanel.appendChild(createEl(doc, 'h3', { text: 'AI 建议' }));
+    aiPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-ai-meta', attrs: { 'data-role': 'tl-ai-meta' } }));
+    aiPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-body', attrs: { 'data-role': 'tl-ai-body' } }));
+    side.appendChild(aiPanel);
+
     const sourcePanel = createEl(doc, 'div', { cls: 'pfc-tl-panel' });
     sourcePanel.appendChild(createEl(doc, 'h3', { text: '数据来源' }));
     sourcePanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-sources', attrs: { 'data-role': 'tl-sources' } }));
@@ -380,18 +485,25 @@ export class PfcTimelineView extends ItemView {
     return null;
   }
 
-  private async loadDate(date: string, initial = false): Promise<void> {
+  private async loadDate(date: string, initial = false, manual = false): Promise<void> {
     const settings = this.settings();
+    const previous = this.state.timeline;
+    const previousDate = this.state.date;
+    const previousSource = this.state.source;
+    const sameDay = previousDate === date;
     this.state.date = date;
+    // 自动刷新时不打断用户当前筛选，也不闪回骨架屏；只有切换日期/首次加载才清筛选。
+    if (initial || !sameDay) this.state.filter = 'all';
     this.state.loading = true;
     this.state.error = '';
     this.state.offlineReason = '';
-    this.state.archiveText = '';
-    this.render();
+    if (initial || !sameDay) this.state.archiveText = '';
+    this.state.refreshError = '';
+    if (initial || !sameDay || !previous) this.render();
     try {
       const base = settings.hubUrl;
       if (!base || !settings.hubToken) throw new Error('未配置 Hub 地址或设备 Token');
-      const tl = await this.fetchJson<TimelineData>(base, `/api/v1/timeline/${date}`);
+      const tl = await this.fetchJson<TimelineData>(base, `/api/v1/timeline/${date}${manual ? '?refresh=1' : ''}`);
       if (this.state.disposed) return;
       if (initial && (!tl.items || tl.items.length === 0)) {
         // 今天还没有事件时，自动回退到最近有数据的日期（Hub 可能已生成今天的空聚合，需跳过 items=0）。
@@ -406,10 +518,28 @@ export class PfcTimelineView extends ItemView {
           /* 保留今天的空视图 */
         }
       }
+      const unchanged =
+        !initial &&
+        !manual &&
+        sameDay &&
+        previousSource === 'hub' &&
+        previous !== null &&
+        previous.generated_at === tl.generated_at &&
+        previous.next_refresh_at === tl.next_refresh_at;
+      if (unchanged) {
+        // 15 分钟边界聚合结果没变化：不重绘、不重写归档（避免闪烁）。
+        this.state.timeline = tl;
+        this.state.loading = false;
+        this.state.refreshError = '';
+        this.scheduleAutoRefresh();
+        return;
+      }
       this.state.timeline = tl;
       this.state.source = 'hub';
-      this.state.facts = [];
-      this.state.filter = 'all';
+      if (initial || !sameDay) {
+        this.state.facts = [];
+        this.state.ai = initialAiState();
+      }
       this.state.loading = false;
       this.render();
       if (settings.hubAutoArchive) await this.archiveCurrent(false);
@@ -419,6 +549,15 @@ export class PfcTimelineView extends ItemView {
       if (this.state.disposed) return;
       const message = err instanceof Error ? err.message : String(err);
       this.state.loading = false;
+      if (!initial && previous && previousSource === 'hub' && sameDay) {
+        // 自动/手动刷新失败：保留上次成功时间轴与用户筛选，不清空已有视图。
+        this.state.timeline = previous;
+        this.state.source = 'hub';
+        this.state.refreshError = `刷新失败：${message}（保留上次数据 ${hhmm(previous.generated_at)}）`;
+        this.updateBanner();
+        this.scheduleAutoRefresh(60000);
+        return;
+      }
       this.state.offlineReason = `Hub 不可达：${message}`;
       const latest = initial ? await this.latestArchiveDate() : null;
       const archiveDate = latest || date;
@@ -433,6 +572,7 @@ export class PfcTimelineView extends ItemView {
 
   private async loadArchive(date: string): Promise<boolean> {
     const settings = this.settings();
+    this.clearAutoTimer();
     const folder = settings.traceFolder || 'PFC/trace';
     const path = tracePathFor(folder, date);
     try {
@@ -441,6 +581,7 @@ export class PfcTimelineView extends ItemView {
       const parsed = parseTraceMarkdown(content, date);
       const timezone = new Date().getTimezoneOffset();
       void timezone;
+      if (this.state.date !== parsed.date) this.state.ai = initialAiState();
       this.state.date = parsed.date || date;
       this.state.timeline = {
         date: parsed.date || date,
@@ -457,6 +598,7 @@ export class PfcTimelineView extends ItemView {
       this.state.filter = 'all';
       this.state.loading = false;
       this.state.error = '';
+      this.state.refreshError = '';
       this.state.archiveText = `已读取本地归档 ${path}（${parsed.source || 'local'}）`;
       this.state.timeline.summary = { sources: {} };
       this.render();
@@ -493,22 +635,31 @@ export class PfcTimelineView extends ItemView {
     this.render();
   }
 
-  private scheduleAutoRefresh(): void {
+  private scheduleAutoRefresh(retryDelayMs = 0): void {
     this.clearAutoTimer();
     if (this.state.disposed || this.state.source !== 'hub' || !this.state.timeline) return;
     if (this.state.date !== localDateStr()) return;
-    if (!this.state.timeline.next_refresh_at) return;
-    const next = Date.parse(this.state.timeline.next_refresh_at);
-    if (!Number.isFinite(next)) return;
-    const delay = Math.max(15000, Math.min(next - Date.now() + 3000, 60 * 60 * 1000));
+    if (this.docEl && this.docEl.visibilityState === 'hidden') return;
+    const next = Date.parse(this.state.timeline.next_refresh_at || '');
+    if (!Number.isFinite(next) && !retryDelayMs) return;
+    const delay = retryDelayMs > 0
+      ? retryDelayMs
+      : Math.max(15000, Math.min(next - Date.now() + 3000, 60 * 60 * 1000));
     this.state.autoTimer = setTimeout(() => {
       if (this.state.disposed) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        this.scheduleAutoRefresh();
+      if (this.docEl && this.docEl.visibilityState === 'hidden') {
+        this.state.autoTimer = null;
         return;
       }
       void this.loadDate(this.state.date, false);
     }, delay);
+  }
+
+  private handleInput(ev: Event): void {
+    const target = ev.target as HTMLElement | null;
+    if (target && target.dataset && target.dataset.role === 'tl-ai-input') {
+      this.state.ai.userInput = (target as HTMLTextAreaElement).value;
+    }
   }
 
   private handleClick(ev: MouseEvent): void {
@@ -531,7 +682,7 @@ export class PfcTimelineView extends ItemView {
       return;
     }
     if (action === 'tl-refresh') {
-      void this.loadDate(this.state.date, false);
+      void this.loadDate(this.state.date, false, true);
       return;
     }
     if (action === 'tl-privacy') {
@@ -546,7 +697,432 @@ export class PfcTimelineView extends ItemView {
     if (action === 'tl-filter') {
       this.state.filter = actionEl.dataset.filter || 'all';
       this.render();
+      return;
     }
+    if (action === 'tl-ai-kind') {
+      const rawKind = actionEl.dataset.kind;
+      const kind: AiRequestKind =
+        rawKind === 'brief' || rawKind === 'quick_capture' || rawKind === 'weekly_review' ? rawKind : 'adjust';
+      if (kind !== this.state.ai.requestKind) {
+        this.state.ai = { ...initialAiState(), requestKind: kind };
+        this.renderAiPanel();
+      }
+      return;
+    }
+    if (action === 'tl-ai-generate') {
+      void this.generateAi(actionEl.dataset.force === '1');
+      return;
+    }
+    if (action === 'tl-ai-accept') {
+      void this.decideAi(actionEl.dataset.proposalId || '', 'accept');
+      return;
+    }
+    if (action === 'tl-ai-reject') {
+      void this.decideAi(actionEl.dataset.proposalId || '', 'reject');
+      return;
+    }
+    if (action === 'tl-ai-undo') {
+      void this.decideAi(actionEl.dataset.proposalId || '', 'undo');
+    }
+  }
+
+  private async generateAi(force: boolean): Promise<void> {
+    const settings = this.settings();
+    const tl = this.state.timeline;
+    const kind = this.state.ai.requestKind;
+    if (!tl) {
+      this.state.ai = { ...this.state.ai, status: 'error', error: '暂无可分析的时间轴数据' };
+      this.renderAiPanel();
+      return;
+    }
+    if (!settings.aiEnabled) {
+      this.state.ai = { ...this.state.ai, status: 'error', error: '未启用按需 AI：请到设置 → 按需 AI 开启并配置接口。已保留确定性摘要。' };
+      this.renderAiPanel();
+      return;
+    }
+    if (!settings.aiBaseUrl) {
+      this.state.ai = { ...this.state.ai, status: 'error', error: '未配置 AI 接口地址：请到设置 → 按需 AI 填写 OpenAI 兼容地址。' };
+      this.renderAiPanel();
+      return;
+    }
+    const now = new Date();
+    const tasks = this.services.taskStore.snapshot?.().tasks ?? [];
+    const userInput = (this.state.ai.userInput || '').trim();
+    if (kind === 'quick_capture' && !userInput) {
+      this.state.ai = { ...this.state.ai, status: 'error', error: '请输入一句话（≤500 字），例如“明天下午三点前交周报，顺便把下周计划拆出来”。' };
+      this.renderAiPanel();
+      return;
+    }
+    let extraDays: TimelineData[] = [];
+    if (kind === 'weekly_review' && this.state.source === 'hub' && settings.hubUrl) {
+      const base = new Date(`${tl.date}T12:00:00`);
+      if (!Number.isNaN(base.getTime())) {
+        const dates: string[] = [];
+        for (let i = 1; i <= 6; i += 1) {
+          dates.push(localDateStr(new Date(base.getFullYear(), base.getMonth(), base.getDate() - i)));
+        }
+        const fetched = await Promise.allSettled(
+          dates.map((d) => this.fetchJson<TimelineData>(settings.hubUrl, `/api/v1/timeline/${d}`, 6000)),
+        );
+        extraDays = fetched
+          .filter((r): r is PromiseFulfilledResult<TimelineData> => r.status === 'fulfilled' && Boolean(r.value && Array.isArray(r.value.items)))
+          .map((r) => r.value);
+        if (this.state.disposed) return;
+      }
+    }
+    const context = buildAiContext(tl, tasks, kind, now, { userInput, extraDays });
+    const hash = aiContextHash(context);
+    const fastKind = kind === 'brief' || kind === 'quick_capture';
+    const model = fastKind
+      ? (settings.aiModelFast || settings.aiModelSmart || 'gpt-4o-mini')
+      : (settings.aiModelSmart || settings.aiModelFast || 'gpt-4o');
+    const cacheKey = `${hash}:${model}:${kind}`;
+    const contextText = kind === 'quick_capture'
+      ? `仅发送：输入的一句话（≤500 字）+ ${context.tasks.length} 个任务白名单字段（不含录音/备注/附件）`
+      : kind === 'weekly_review'
+        ? `仅发送：${(context.period_days ?? [tl.date]).length} 天摘要 + ${context.timeline_items.length} 条非录音事件 + ${context.tasks.length} 个任务（不含录音/备注/附件）`
+        : `仅发送：摘要 + ${context.timeline_items.length} 条非录音事件 + ${context.tasks.length} 个任务（不含录音/备注/附件）`;
+    const cached = this.aiCache.get(cacheKey);
+    const usedNow = effectiveUsageCount(settings.aiUsageDate, settings.aiUsageCount, now);
+    if (!force && cached && now.getTime() - cached.generatedAt < AI_PROPOSAL_TTL_MS) {
+      this.state.ai = {
+        ...initialAiState(),
+        requestKind: kind,
+        status: 'ready',
+        proposals: cached.proposals,
+        cacheHit: true,
+        expiresAt: cached.generatedAt + AI_PROPOSAL_TTL_MS,
+        contextText,
+        used: usedNow,
+      };
+      this.renderAiPanel();
+      return;
+    }
+    const budget = Math.max(1, Math.floor(settings.aiDailyBudget || 1));
+    if (!canUseAiBudget(settings.aiUsageDate, settings.aiUsageCount, budget, now)) {
+      this.state.ai = {
+        ...this.state.ai,
+        status: 'error',
+        proposals: [],
+        cacheHit: false,
+        error: `今日 AI 预算已用完（${usedNow}/${budget} 次），已回退到确定性摘要。`,
+      };
+      this.renderAiPanel();
+      return;
+    }
+    this.state.ai = {
+      ...initialAiState(),
+      requestKind: kind,
+      status: 'loading',
+      contextText,
+      used: usedNow,
+    };
+    this.renderAiPanel();
+    try {
+      const res = await requestAiProposals({
+        baseUrl: settings.aiBaseUrl,
+        apiKey: settings.aiApiKey,
+        model,
+        kind,
+        timeline: tl,
+        tasks,
+        ...(kind === 'quick_capture' ? { userInput } : {}),
+        extraDays,
+        now,
+      });
+      if (this.state.disposed) return;
+      this.aiCache.set(cacheKey, { proposals: res.proposals, generatedAt: now.getTime() });
+      const nextCount = usedNow + 1;
+      try {
+        await this.services.preferences.updateSettings({
+          aiUsageDate: localUsageDate(now),
+          aiUsageCount: nextCount,
+        });
+      } catch {
+        // 预算计数写失败不影响本次已拿到的提案
+      }
+      this.state.ai = {
+        ...initialAiState(),
+        requestKind: kind,
+        status: 'ready',
+        proposals: res.proposals,
+        cacheHit: false,
+        expiresAt: now.getTime() + AI_PROPOSAL_TTL_MS,
+        contextText: kind === 'quick_capture'
+          ? `仅发送：输入的一句话（≤500 字）+ ${res.context.tasks.length} 个任务白名单字段（不含录音/备注/附件）`
+          : kind === 'weekly_review'
+            ? `仅发送：${(res.context.period_days ?? [tl.date]).length} 天摘要 + ${res.context.timeline_items.length} 条非录音事件 + ${res.context.tasks.length} 个任务（不含录音/备注/附件）`
+            : `仅发送：摘要 + ${res.context.timeline_items.length} 条非录音事件 + ${res.context.tasks.length} 个任务（不含录音/备注/附件）`,
+        used: nextCount,
+      };
+      this.renderAiPanel();
+    } catch (err) {
+      if (this.state.disposed) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.state.ai = {
+        ...initialAiState(),
+        requestKind: kind,
+        status: 'error',
+        error: `AI 暂不可用：${message}（已显示确定性摘要）`,
+        contextText,
+        used: usedNow,
+      };
+      this.renderAiPanel();
+    }
+  }
+
+  private async decideAi(proposalId: string, action: 'accept' | 'reject' | 'undo'): Promise<void> {
+    const ai = this.state.ai;
+    const proposal = ai.proposals.find((p) => p.id === proposalId);
+    if (!proposal) return;
+    const existing = ai.decisions[proposalId];
+    if (action === 'reject') {
+      if (existing?.status === 'accepted') return;
+      this.state.ai = {
+        ...ai,
+        notice: '已拒绝该建议（未修改任何文件）',
+        error: '',
+        decisions: { ...ai.decisions, [proposalId]: { status: 'rejected', at: Date.now() } },
+      };
+      this.renderAiPanel();
+      return;
+    }
+    if (action === 'accept') {
+      if (existing?.status === 'accepted') return;
+      if (ai.expiresAt > 0 && Date.now() > ai.expiresAt) {
+        this.state.ai = { ...ai, error: '', notice: '提案已过期，请重新生成后再应用。' };
+        this.renderAiPanel();
+        return;
+      }
+      const taskStore = this.services.taskStore;
+      try {
+        if (proposal.kind === 'advice') {
+          this.state.ai = {
+            ...ai,
+            error: '',
+            notice: '已采纳建议（仅记录，不修改任何文件）',
+            decisions: { ...ai.decisions, [proposalId]: { status: 'accepted', at: Date.now() } },
+          };
+        } else if (proposal.kind === 'create_task') {
+          const p: AiPatch = proposal.patch ?? {};
+          const input: NewTaskInput = { title: p.title || proposal.title };
+          if (p.scheduled !== undefined) input.scheduled = p.scheduled;
+          if (p.scheduledTime !== undefined) input.scheduledTime = p.scheduledTime;
+          if (p.due !== undefined) input.due = p.due;
+          if (p.dueTime !== undefined) input.dueTime = p.dueTime;
+          if (p.priority !== undefined) input.priority = p.priority;
+          if (p.project !== undefined) input.project = p.project;
+          if (p.tags !== undefined) input.tags = p.tags;
+          if (p.timeEstimate !== undefined) input.timeEstimate = p.timeEstimate;
+          const added = await taskStore.addTask(input);
+          this.state.ai = {
+            ...ai,
+            error: '',
+            notice: '已新建任务并写入 Vault（可撤销）',
+            decisions: {
+              ...ai.decisions,
+              [proposalId]: { status: 'accepted', createdId: added.task.pfcId, at: Date.now() },
+            },
+          };
+          this.services.refreshTaskViews?.();
+        } else {
+          const taskId = proposal.task_id || '';
+          const task = taskStore.snapshot().tasks.find((t) => t.pfcId === taskId);
+          if (!task) throw new Error('目标任务不存在或已被删除');
+          const patch = proposal.patch as TaskPatch;
+          if (!patch) throw new Error('提案缺少可应用的修改');
+          const previous: Partial<Task> = {};
+          for (const key of Object.keys(patch) as (keyof TaskPatch)[]) {
+            (previous as Record<string, unknown>)[key] = (task as unknown as Record<string, unknown>)[key];
+          }
+          await taskStore.updateTask(taskId, patch);
+          this.state.ai = {
+            ...ai,
+            error: '',
+            notice: '已应用提案并写入 Vault（可撤销）',
+            decisions: {
+              ...ai.decisions,
+              [proposalId]: { status: 'accepted', previous, at: Date.now() },
+            },
+          };
+          this.services.refreshTaskViews?.();
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.state.ai = { ...ai, notice: '', error: `应用失败：${message}` };
+      }
+      this.renderAiPanel();
+      return;
+    }
+    // undo
+    if (!existing || existing.status !== 'accepted') return;
+    const taskStore = this.services.taskStore;
+    try {
+      if (proposal.kind === 'create_task' && existing.createdId) {
+        await taskStore.deleteTask(existing.createdId);
+      } else if (proposal.kind !== 'advice' && existing.previous && proposal.task_id) {
+        await taskStore.updateTask(proposal.task_id, existing.previous as TaskPatch);
+      }
+      this.state.ai = {
+        ...ai,
+        error: '',
+        notice: '已撤销上一次应用（任务文件已恢复）',
+        decisions: { ...ai.decisions, [proposalId]: { ...existing, status: 'undone', at: Date.now() } },
+      };
+      this.services.refreshTaskViews?.();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.state.ai = { ...ai, notice: '', error: `撤销失败：${message}` };
+    }
+    this.renderAiPanel();
+  }
+
+  private renderAiPanel(): void {
+    const panel = this.q('tl-ai-panel');
+    if (!panel) return;
+    const doc = panel.ownerDocument;
+    const meta = this.q('tl-ai-meta');
+    const body = this.q('tl-ai-body');
+    if (!body) return;
+    const settings = this.settings();
+    const ai = this.state.ai;
+    const used = effectiveUsageCount(settings.aiUsageDate, settings.aiUsageCount);
+    const budget = Math.max(1, Math.floor(settings.aiDailyBudget || 1));
+    clearNode(body);
+
+    const tabs = createEl(doc, 'div', { cls: 'pfc-tl-ai-tabs' });
+    const kinds: { id: AiRequestKind; label: string }[] = [
+      { id: 'adjust', label: '调整建议' },
+      { id: 'brief', label: '日简报' },
+      { id: 'quick_capture', label: '快速录入' },
+      { id: 'weekly_review', label: '周回顾' },
+    ];
+    for (const def of kinds) {
+      tabs.appendChild(
+        createEl(doc, 'button', {
+          cls: `pfc-tl-chip pfc-tl-chip--sm${ai.requestKind === def.id ? ' is-active' : ''}`,
+          text: def.label,
+          attrs: { type: 'button', 'data-action': 'tl-ai-kind', 'data-kind': def.id },
+        }),
+      );
+    }
+    body.appendChild(tabs);
+
+    if (!settings.aiEnabled) {
+      if (meta) meta.textContent = '未启用';
+      body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-hint', text: '按需 AI 默认关闭。到“设置 → 按需 AI”开启并配置接口后，才会生成提案；不开启时本页只展示确定性摘要。' }));
+      return;
+    }
+    if (meta) {
+      meta.textContent = ai.status === 'loading'
+        ? '生成中…'
+        : ai.cacheHit
+          ? '缓存命中 · 未消耗今日预算'
+          : `今日已用 ${used}/${budget} 次 · 提案 30 分钟内有效`;
+    }
+    if (ai.requestKind === 'quick_capture') {
+      const input = createEl(doc, 'textarea', {
+        cls: 'pfc-tl-ai-input',
+        attrs: {
+          'data-role': 'tl-ai-input',
+          rows: '3',
+          maxlength: '500',
+          placeholder: '一句话描述，例如：明天下午三点前交周报，顺便把下周计划拆出来',
+        },
+      }) as HTMLTextAreaElement;
+      input.value = ai.userInput || '';
+      body.appendChild(input);
+    }
+    const expired = ai.expiresAt > 0 && Date.now() > ai.expiresAt;
+    const generateLabel: Record<AiRequestKind, string> = {
+      adjust: '生成调整建议',
+      brief: '生成日简报',
+      quick_capture: '整理成任务建议',
+      weekly_review: '生成周回顾',
+    };
+    const actions = createEl(doc, 'div', { cls: 'pfc-tl-ai-actions' });
+    const genBtn = createEl(doc, 'button', {
+      cls: 'pfc-tl-btn pfc-tl-btn--sm pfc-tl-btn--primary',
+      text: ai.status === 'loading' ? '生成中…' : expired ? '重新生成' : generateLabel[ai.requestKind],
+      attrs: {
+        type: 'button',
+        'data-action': 'tl-ai-generate',
+        ...(expired ? { 'data-force': '1' } : {}),
+      },
+    }) as HTMLButtonElement;
+    genBtn.disabled = ai.status === 'loading';
+    actions.appendChild(genBtn);
+    body.appendChild(actions);
+
+    if (ai.contextText) {
+      body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-ai-scope', text: ai.contextText }));
+    }
+    if (ai.error) body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-error', text: ai.error }));
+    if (ai.notice) body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-notice', text: ai.notice }));
+    if (ai.status === 'loading') {
+      body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted', text: '正在请求模型；只生成提案，不会自动写入任何文件…' }));
+      return;
+    }
+    if (ai.status === 'ready' && ai.proposals.length === 0) {
+      body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted', text: '模型没有提出有证据支持的建议。' }));
+      return;
+    }
+    const kindLabel: Record<string, string> = { reschedule: '改期', prioritize: '优先级', create_task: '新建任务', advice: '建议' };
+    for (const proposal of ai.proposals) {
+      const decision = ai.decisions[proposal.id];
+      const item = createEl(doc, 'div', {
+        cls: `pfc-tl-ai-item${decision ? ` is-${decision.status}` : ''}`,
+        attrs: { 'data-proposal-id': proposal.id },
+      });
+      const head = createEl(doc, 'div', { cls: 'pfc-tl-ai-head' });
+      head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-kind', text: kindLabel[proposal.kind] || proposal.kind }));
+      head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-title', text: proposal.title }));
+      item.appendChild(head);
+      item.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-rationale', text: proposal.rationale }));
+      if (proposal.diff.length > 0) {
+        const diff = createEl(doc, 'div', { cls: 'pfc-tl-ai-diff' });
+        for (const line of proposal.diff) diff.appendChild(createEl(doc, 'div', { text: line }));
+        item.appendChild(diff);
+      }
+      item.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-evidence', text: `证据：${proposal.evidence.join('、')}` }));
+      const row = createEl(doc, 'div', { cls: 'pfc-tl-ai-decision' });
+      if (decision?.status === 'accepted') {
+        row.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-badge is-accepted', text: proposal.kind === 'advice' ? '已采纳' : '已应用' }));
+        if (proposal.kind !== 'advice') {
+          row.appendChild(
+            createEl(doc, 'button', {
+              cls: 'pfc-tl-btn pfc-tl-btn--sm',
+              text: '撤销',
+              attrs: { type: 'button', 'data-action': 'tl-ai-undo', 'data-proposal-id': proposal.id },
+            }),
+          );
+        }
+      } else if (decision?.status === 'rejected') {
+        row.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-badge', text: '已拒绝 · 未写入' }));
+      } else if (decision?.status === 'undone') {
+        row.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-badge', text: '已撤销' }));
+      } else if (expired) {
+        row.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-badge is-expired', text: '已过期，请重新生成' }));
+      } else {
+        row.appendChild(
+          createEl(doc, 'button', {
+            cls: 'pfc-tl-btn pfc-tl-btn--sm pfc-tl-btn--primary',
+            text: proposal.kind === 'advice' ? '采纳建议' : '接受并写入',
+            attrs: { type: 'button', 'data-action': 'tl-ai-accept', 'data-proposal-id': proposal.id },
+          }),
+        );
+        row.appendChild(
+          createEl(doc, 'button', {
+            cls: 'pfc-tl-btn pfc-tl-btn--sm',
+            text: '拒绝',
+            attrs: { type: 'button', 'data-action': 'tl-ai-reject', 'data-proposal-id': proposal.id },
+          }),
+        );
+      }
+      item.appendChild(row);
+      body.appendChild(item);
+    }
+    body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-ai-hint', text: 'AI 只提出建议；所有写入都需要你点“接受并写入”，并会落成普通的 Markdown 任务变更。' }));
   }
 
   /** 查询最近 7 天中最新有事件的一天（跳过 Hub 自动生成的空聚合日）。 */
@@ -653,24 +1229,29 @@ export class PfcTimelineView extends ItemView {
       privacyBtn.textContent = this.state.privacy ? '隐私模式 · 开' : '隐私模式';
     }
 
-    // banner
-    const banner = this.q('tl-banner');
-    if (banner) {
-      let bannerText = '';
-      if (this.state.error) bannerText = this.state.error;
-      else if (this.state.source === 'archive') bannerText = `${this.state.offlineReason || 'Hub 未连接'}，当前显示本地归档（只读，可能不是最新）。`;
-      else if (tl?.stale) bannerText = '最新聚合失败，当前显示上次成功结果（stale）。';
-      banner.textContent = bannerText;
-      banner.classList.toggle('is-visible', bannerText !== '');
-      banner.classList.toggle('is-error', Boolean(this.state.error));
-    }
+    this.updateBanner();
 
     this.renderSummary(tl);
     this.renderTimeline(tl, doc);
     this.renderFacts(tl);
     this.renderSources(tl);
     this.renderGaps(tl, doc);
+    this.renderAiPanel();
     this.renderArchiveInfo();
+  }
+
+  private updateBanner(): void {
+    const banner = this.q('tl-banner');
+    if (!banner) return;
+    const tl = this.state.timeline;
+    let bannerText = '';
+    if (this.state.error) bannerText = this.state.error;
+    else if (this.state.refreshError) bannerText = this.state.refreshError;
+    else if (this.state.source === 'archive') bannerText = `${this.state.offlineReason || 'Hub 未连接'}，当前显示本地归档（只读，可能不是最新）。`;
+    else if (tl?.stale) bannerText = '最新聚合失败，当前显示上次成功结果（stale）。';
+    banner.textContent = bannerText;
+    banner.classList.toggle('is-visible', bannerText !== '');
+    banner.classList.toggle('is-error', Boolean(this.state.error));
   }
 
   private renderSummary(tl: TimelineData | null): void {

@@ -1,7 +1,8 @@
 import { Plugin, type WorkspaceLeaf } from 'obsidian';
 import { COMMAND_OPEN_TIMELINE, COMMAND_OPEN_TODO, PLUGIN_ID, VIEW_TYPE_TIMELINE, VIEW_TYPE_TODO } from './core/constants';
 import { normalizeVaultPath, resolvePfcPaths } from './core/paths';
-import type { AttachmentPort, BackupPort, PluginServices } from './core/ports';
+import { buildPlanContextPayload, buildRemindersPayload, pushHubPlanSync } from './core/hub-sync';
+import type { AttachmentPort, BackupPort, PluginServices, TaskStorePort } from './core/ports';
 import {
   FILE_REFRESH_DEBOUNCE_MS,
   normalizeSettings,
@@ -52,6 +53,18 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
   private fileRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private notesSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingNotesSync = new Set<string>();
+  private hubSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private hubSyncInFlight: Promise<void> | null = null;
+  private hubSyncPending = false;
+  private hubSyncFailures = 0;
+  private ready = false;
+  private readonly mutatingTaskMethods = new Set<string>([
+    'addTask', 'updateTask', 'setDone', 'toggleDone', 'moveTask', 'deleteTask',
+    'restoreDeleted', 'restoreDeletedBlocks', 'reorderTask', 'dragTask',
+    'bulkUpdate', 'bulkSetDone', 'bulkDelete', 'undo', 'restoreRecentlyDeleted',
+    'emptyRecentlyDeleted', 'clearAllTasks', 'markWontDo', 'finishDay',
+    'renameProject', 'deleteProject', 'renameTag', 'deleteTag', 'syncNotesFromItemFile',
+  ]);
 
   override async onload(): Promise<void> {
     const preferences = new PluginPreferences(this);
@@ -62,10 +75,11 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       // schema v2：项目/标签的唯一权威是 PFC/projects、PFC/tags 下的 Markdown
       const paths = resolvePfcPaths(saved.taskFilePath);
       await syncEntityMarkdown(vaultFiles, saved, paths.baseDir);
+      this.scheduleHubSync();
     };
     let settings = await this.migrateCanonicalData(preferences, vaultFiles);
     const paths = resolvePfcPaths(settings.taskFilePath);
-    const taskStore = new TaskFileStore({
+    const rawTaskStore = new TaskFileStore({
       files: vaultFiles,
       path: paths.todoPath,
       mirrorDir: paths.itemsDir,
@@ -74,7 +88,8 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       getWorklogMinMinutes: () => this.services.preferences.getSettings().worklogMinMinutes,
       getEntityFilePath: (kind, name) => this.entityFilePath(kind, name),
     });
-    taskStore.purgeExpiredRecentlyDeleted();
+    const taskStore = this.wrapTaskStore(rawTaskStore);
+    rawTaskStore.purgeExpiredRecentlyDeleted();
     const attachments: AttachmentPort = {
       exists: async (path) => Boolean(await (this.app.vault.adapter as unknown as { exists?: (p: string) => Promise<boolean> }).exists?.(path)),
       writeBinary: async (path, data) => {
@@ -168,6 +183,9 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       openTimeline: () => {
         void this.activateTimelineView();
       },
+      refreshTaskViews: () => {
+        this.applyTaskSnapshotToViews(this.services.taskStore.snapshot());
+      },
       openPluginSettings: () => {
         const setting = (this.app as unknown as {
           setting?: { open?: () => void; openTabById?: (id: string) => void };
@@ -202,9 +220,16 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
     this.addSettingTab(this.settingTab);
 
     this.registerVaultEvents();
+    this.ready = true;
+    this.scheduleHubSync(1200);
   }
 
   override async onunload(): Promise<void> {
+    this.ready = false;
+    if (this.hubSyncTimer) {
+      clearTimeout(this.hubSyncTimer);
+      this.hubSyncTimer = null;
+    }
     if (this.fileRefreshTimer) {
       clearTimeout(this.fileRefreshTimer);
       this.fileRefreshTimer = null;
@@ -358,10 +383,10 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
     const preview = normalizeSettings({ ...prev, ...normalizedPatch });
     const pathChanged = preview.taskFilePath !== prev.taskFilePath;
 
-    let newStore: TaskFileStore | null = null;
+    let newStore: TaskStorePort | null = null;
     if (pathChanged) {
       const nextPaths = resolvePfcPaths(preview.taskFilePath);
-      newStore = new TaskFileStore({
+      newStore = this.wrapTaskStore(new TaskFileStore({
         files: this.vaultFiles,
         path: nextPaths.todoPath,
         mirrorDir: nextPaths.itemsDir,
@@ -369,12 +394,13 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
         onRecentlyDeletedChange: (entries) => this.persistRecentlyDeleted(entries),
         getWorklogMinMinutes: () => this.services.preferences.getSettings().worklogMinMinutes,
         getEntityFilePath: (kind, name) => this.entityFilePath(kind, name),
-      });
+      }));
       await newStore.ensureFile();
       await newStore.load();
     }
 
     const saved = await this.services.preferences.updateSettings(normalizedPatch);
+    this.scheduleHubSync(800);
 
     if (pathChanged && newStore) {
       const store = newStore;
@@ -767,13 +793,93 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
         await view.reloadIfChanged();
       }
     }
+    this.scheduleHubSync(500);
+  }
+
+  /** 包装任务存储：任何写操作成功后 2 秒内防抖推送提醒计划与计划摘要到 Hub（失败不阻塞本地）。 */
+  private wrapTaskStore(raw: TaskFileStore): TaskStorePort {
+    return new Proxy(raw, {
+      get: (target, prop, receiver) => {
+        const value = Reflect.get(target, prop, receiver);
+        if (typeof value !== 'function') return value;
+        const name = String(prop);
+        if (!this.mutatingTaskMethods.has(name)) return value.bind(target);
+        return (...args: unknown[]) => {
+          const result = value.apply(target, args);
+          if (result && typeof (result as Promise<unknown>).then === 'function') {
+            return (result as Promise<unknown>).then((resolved) => {
+              this.scheduleHubSync();
+              return resolved;
+            });
+          }
+          this.scheduleHubSync();
+          return result;
+        };
+      },
+    }) as TaskStorePort;
+  }
+
+  /** 任务/设置/外部文件变化后调度 Hub 同步（防抖；同一时刻只跑一个请求链）。 */
+  private scheduleHubSync(delayMs = 2000): void {
+    if (!this.ready) return;
+    this.hubSyncFailures = 0;
+    if (this.hubSyncTimer) clearTimeout(this.hubSyncTimer);
+    this.hubSyncTimer = setTimeout(() => {
+      this.hubSyncTimer = null;
+      void this.flushHubSync();
+    }, delayMs);
+  }
+
+  private async flushHubSync(): Promise<void> {
+    if (!this.ready) return;
+    if (this.hubSyncInFlight) {
+      this.hubSyncPending = true;
+      return;
+    }
+    const run = (async () => {
+      const settings = this.services.preferences.getSettings();
+      if (!settings.hubAutoSync || !settings.hubUrl || !settings.hubToken) return;
+      const snapshot = await this.services.taskStore.load();
+      const now = new Date();
+      await pushHubPlanSync(settings.hubUrl, settings.hubToken, {
+        reminders: buildRemindersPayload(snapshot.tasks, now),
+        planContext: buildPlanContextPayload(snapshot.tasks, {
+          projects: (settings.projectEntities ?? []).map((p) => p.name),
+          tags: (settings.tagEntities ?? []).map((t) => t.name),
+          now,
+        }),
+      });
+      this.hubSyncFailures = 0;
+    })().catch((err) => {
+      this.hubSyncFailures += 1;
+      const message = err instanceof Error ? err.message : String(err);
+      // 不打印 token / 任务内容；仅提示同步失败
+      console.debug(`[pfc] Hub 计划同步失败（第 ${this.hubSyncFailures} 次）：${message}`);
+      if (this.hubSyncFailures <= 3 && this.ready) {
+        if (this.hubSyncTimer) clearTimeout(this.hubSyncTimer);
+        this.hubSyncTimer = setTimeout(() => {
+          this.hubSyncTimer = null;
+          void this.flushHubSync();
+        }, 30000);
+      }
+    });
+    this.hubSyncInFlight = run;
+    try {
+      await run;
+    } finally {
+      this.hubSyncInFlight = null;
+      if (this.hubSyncPending) {
+        this.hubSyncPending = false;
+        this.scheduleHubSync(1000);
+      }
+    }
   }
 
   /** 任务文件被外部重命名：跟随新路径并持久化设置，视图切到新存储且保留数据。 */
   private async handleExternalRename(newPath: string): Promise<void> {
     try {
       const nextPaths = resolvePfcPaths(newPath);
-      const newStore = new TaskFileStore({
+      const rawNewStore = new TaskFileStore({
         files: this.vaultFiles,
         path: nextPaths.todoPath,
         mirrorDir: nextPaths.itemsDir,
@@ -782,9 +888,11 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
         getWorklogMinMinutes: () => this.services.preferences.getSettings().worklogMinMinutes,
         getEntityFilePath: (kind, name) => this.entityFilePath(kind, name),
       });
+      const newStore = this.wrapTaskStore(rawNewStore);
       const snapshot = await newStore.load();
       await this.services.preferences.updateSettings({ taskFilePath: newPath });
       this.services = { ...this.services, taskStore: newStore };
+      this.scheduleHubSync(800);
       for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_TODO)) {
         const view = (leaf as unknown as { view?: PfcTodoView } | undefined)?.view;
         if (view && typeof view.setServices === 'function') {

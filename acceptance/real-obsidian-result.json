@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-17T19:21:16.376Z",
+  "generatedAt": "2026-12-18T04:29:34.763Z",
   "mode": "desktop-real-obsidian-e2e",
   "mobile": "not-tested-by-explicit-request",
   "obsidianVersion": null,
@@ -7,15 +7,15 @@
     "title": "",
     "url": "app://obsidian.md/index.html"
   },
-  "today": "2026-12-17",
-  "total": 61,
-  "passed": 61,
+  "today": "2026-12-18",
+  "total": 62,
+  "passed": 62,
   "failed": 0,
   "checks": [
     {
       "name": "A1 真实 Obsidian 中打开插件视图，标题为今天且副标题含今天日期",
       "ok": true,
-      "detail": "[\"今天\",\"2026-12-17 周四\"]"
+      "detail": "[\"今天\",\"2026-12-18 周五\"]"
     },
     {
       "name": "A2 空数据时显示空态说明与添加任务入口，且无已移除的 Shift+A 旧提示",
@@ -55,17 +55,17 @@
     {
       "name": "B1 侧栏创建标签：类型/图标/名称保存并生成可读 Markdown 镜像",
       "ok": true,
-      "detail": "{\"name\":\"验收标签\",\"color\":\"green\",\"category\":\"attribute\",\"icon\":\"zap\"}"
+      "detail": "{\"name\":\"验收标签\",\"color\":\"orange\",\"category\":\"attribute\",\"icon\":\"zap\"}"
     },
     {
       "name": "B2 侧栏创建项目文件夹并显示在侧栏",
       "ok": true,
-      "detail": "{\"id\":\"pf_mxry243b_ymy96\",\"title\":\"工作区\",\"parentId\":null}"
+      "detail": "{\"id\":\"pf_mxshn65x_ssb6e\",\"title\":\"工作区\",\"parentId\":null}"
     },
     {
       "name": "B3 创建项目写入属性（颜色/开始/截止/文件夹/标签）且同步到 Markdown",
       "ok": true,
-      "detail": "{\"name\":\"验收项目\",\"color\":\"red\",\"archived\":false,\"status\":\"active\",\"folderId\":\"pf_mxry243b_ymy96\",\"startDate\":\"2026-12-17\",\"dueDate\":\"2026-12-18\",\"tags\":[\"验收标签\"]}"
+      "detail": "{\"name\":\"验收项目\",\"color\":\"red\",\"archived\":false,\"status\":\"active\",\"folderId\":\"pf_mxshn65x_ssb6e\",\"startDate\":\"2026-12-18\",\"dueDate\":\"2026-12-19\",\"tags\":[\"验收标签\"]}"
     },
     {
       "name": "B4 悬停编辑按钮打开单实体编辑弹窗，项目标签为多选网格且可关闭",
@@ -90,17 +90,17 @@
     {
       "name": "C3 短语法解析：标题/标签/计划/截止写入 Markdown 且任务行显示 chips",
       "ok": true,
-      "detail": "{\"task\":{\"indent\":0,\"checked\":false,\"title\":\"写周报\",\"raw\":\"- [ ] 写周报 #工作 ⏳ 2026-12-17 📅 2026-12-19 %% pfc: {\\\"pfc_id\\\":\\\"pfc_1178206d-41e7-457d-bdc3-daf9c56caebe\\\",\\\"project\\\":null,\\\"priority\\\":null,\\\"scheduled\\\":\\\"2026-12-17\\\",\\\"due\\\":\\\"2026-12-19\\\",\\\"tags\\\":[\\\"工作\\\"],\\\"created\\\":\\\"2026-12-17T19:20:22.524Z\\\",\\\"completedAt\\\":null,\\\"parent\\\":null} %%\",\"meta\":{\"pfc_id\":\"pfc_1178206d-41e7-457d-bdc3-daf"
+      "detail": "{\"task\":{\"indent\":0,\"checked\":false,\"title\":\"写周报\",\"raw\":\"- [ ] 写周报 #工作 ⏳ 2026-12-18 📅 2026-12-20 %% pfc: {\\\"pfc_id\\\":\\\"pfc_41cf6035-08a3-4d2e-914a-5101cbc9b64e\\\",\\\"project\\\":null,\\\"priority\\\":null,\\\"scheduled\\\":\\\"2026-12-18\\\",\\\"due\\\":\\\"2026-12-20\\\",\\\"tags\\\":[\\\"工作\\\"],\\\"created\\\":\\\"2026-12-18T04:28:37.748Z\\\",\\\"completedAt\\\":null,\\\"parent\\\":null} %%\",\"meta\":{\"pfc_id\":\"pfc_41cf6035-08a3-4d2e-914a-510"
     },
     {
       "name": "C4 属性面板：项目输入聚焦、chip 出现且可清除；优先级/标签随任务写盘",
       "ok": true,
-      "detail": "{\"pfc_id\":\"pfc_97a0b5e2-837c-480b-8da3-013089f9afd8\",\"project\":\"验收项目\",\"priority\":\"high\",\"scheduled\":\"2026-12-17\",\"due\":null,\"tags\":[\"重要\"],\"created\":\"2026-12-17T19:20:24.300Z\",\"completedAt\":null,\"parent\":null}"
+      "detail": "{\"pfc_id\":\"pfc_4fdfd997-d79c-4506-a1d4-d54363b7817b\",\"project\":\"验收项目\",\"priority\":\"high\",\"scheduled\":\"2026-12-18\",\"due\":null,\"tags\":[\"重要\"],\"created\":\"2026-12-18T04:28:39.538Z\",\"completedAt\":null,\"parent\":null}"
     },
     {
       "name": "C5 任务行显示项目/优先级 chips",
       "ok": true,
-      "detail": "{\"id\":\"pfc_97a0b5e2-837c-480b-8da3-013089f9afd8\",\"title\":\"整理笔记\",\"done\":false,\"depth\":\"0\",\"selected\":true,\"project\":\"验收项目\",\"scheduled\":\"2026-12-17\",\"due\":null,\"priority\":\"高\",\"metaText\":\"验收项目#重要2026-12-17高\",\"group\":\"today\"}"
+      "detail": "{\"id\":\"pfc_4fdfd997-d79c-4506-a1d4-d54363b7817b\",\"title\":\"整理笔记\",\"done\":false,\"depth\":\"0\",\"selected\":true,\"project\":\"验收项目\",\"scheduled\":\"2026-12-18\",\"due\":null,\"priority\":\"高\",\"metaText\":\"验收项目#重要2026-12-18高\",\"group\":\"today\"}"
     },
     {
       "name": "C6 默认添加到末尾；切顶部后新任务位于最前并持久化偏好，切回恢复",
@@ -135,7 +135,7 @@
     {
       "name": "D5 规划表按日期分组显示明日任务，且隐藏右上角视图选项按钮/面板",
       "ok": true,
-      "detail": "{\"heading\":\"规划表\",\"hasTomorrow\":true,\"tomorrowRows\":[\"date:2026-12-18\"],\"hasViewOptions\":false,\"hasPanel\":false}"
+      "detail": "{\"heading\":\"规划表\",\"hasTomorrow\":true,\"tomorrowRows\":[\"date:2026-12-19\"],\"hasViewOptions\":false,\"hasPanel\":false}"
     },
     {
       "name": "D6 日程视图可切换日/周/月且隐藏视图选项按钮",
@@ -159,7 +159,7 @@
     {
       "name": "E1 勾选完成写入 completedAt 并移入 Done 组，Done 默认折叠且带计数",
       "ok": true,
-      "detail": "{\"done\":\"2026-12-17T19:20:37.140Z\",\"collapsed\":true,\"count\":\"1\",\"gone\":true}"
+      "detail": "{\"done\":\"2026-12-18T04:28:52.372Z\",\"collapsed\":true,\"count\":\"1\",\"gone\":true}"
     },
     {
       "name": "E2 展开 Done 组显示删除线与已完成勾选状态；取消完成清空 completedAt 并回到 Today 原相对顺序",
@@ -169,7 +169,7 @@
     {
       "name": "E3 详情栏字段齐全（含标签选择器）并支持编辑标题/优先级写回 Markdown 和任务行",
       "ok": true,
-      "detail": "{\"title\":\"整理笔记（改）\",\"meta\":{\"pfc_id\":\"pfc_97a0b5e2-837c-480b-8da3-013089f9afd8\",\"project\":\"验收项目\",\"priority\":\"low\",\"scheduled\":\"2026-12-17\",\"due\":null,\"tags\":[\"重要\"],\"created\":\"2026-12-17T19:20:24.300Z\",\"completedAt\":null,\"parent\":null},\"row\":{\"id\":\"pfc_97a0b5e2-837c-480b-8da3-013089f9afd8\",\"title\":\"整理笔记（改）\",\"done\":false,\"depth\":\"0\",\"selected\":true,\"project\":\"验收项目\",\"scheduled\":\"2026-12-17\",\"due\":null"
+      "detail": "{\"title\":\"整理笔记（改）\",\"meta\":{\"pfc_id\":\"pfc_4fdfd997-d79c-4506-a1d4-d54363b7817b\",\"project\":\"验收项目\",\"priority\":\"low\",\"scheduled\":\"2026-12-18\",\"due\":null,\"tags\":[\"重要\"],\"created\":\"2026-12-18T04:28:39.538Z\",\"completedAt\":null,\"parent\":null},\"row\":{\"id\":\"pfc_4fdfd997-d79c-4506-a1d4-d54363b7817b\",\"title\":\"整理笔记（改）\",\"done\":false,\"depth\":\"0\",\"selected\":true,\"project\":\"验收项目\",\"scheduled\":\"2026-12-18\",\"due\":null"
     },
     {
       "name": "E4 空标题校验不写盘并提示错误，恢复后正常保存",
@@ -179,12 +179,12 @@
     {
       "name": "E5 底部纯文本备注只写入任务独立 md（权威），Todo.md 不再双写 notes",
       "ok": true,
-      "detail": "{\"notesInTodoMeta\":false,\"todoHasAnyNotesField\":false,\"itemHas\":true,\"itemTail\":\"ted: \\\"2026-12-17T19:20:24.300Z\\\"\\ncompleted_at: null\\ntime_estimate_min: 0\\ntime_spent_min: 0\\narchived: false\\n---\\n\\n# 整理笔记\\n\\n<!-- 结构化字段由 PFC/Todo.md 自动生成并维护；仅下方「## 备注」正文为权威内容，可直接编辑。 -->\\n\\n- [ ] 整理笔记 ⏳ 2026-12-17 #重要\\n\\n## 备注\\n\\n# 会议纪要\\n- [ ] 跟进\\n**重点**\\n\"}"
+      "detail": "{\"notesInTodoMeta\":false,\"todoHasAnyNotesField\":false,\"itemHas\":true,\"itemTail\":\"ted: \\\"2026-12-18T04:28:39.538Z\\\"\\ncompleted_at: null\\ntime_estimate_min: 0\\ntime_spent_min: 0\\narchived: false\\n---\\n\\n# 整理笔记\\n\\n<!-- 结构化字段由 PFC/Todo.md 自动生成并维护；仅下方「## 备注」正文为权威内容，可直接编辑。 -->\\n\\n- [ ] 整理笔记 ⏳ 2026-12-18 #重要\\n\\n## 备注\\n\\n# 会议纪要\\n- [ ] 跟进\\n**重点**\\n\"}"
     },
     {
       "name": "E6 详情栏添加一层子任务（parent + 2 空格缩进），子任务完成不联动父任务，详情栏复选框/删除线即时生效",
       "ok": true,
-      "detail": "{\"children\":[{\"title\":\"收集数据\",\"parent\":\"pfc_97a0b5e2-837c-480b-8da3-013089f9afd8\",\"indent\":2},{\"title\":\"确认数字\",\"parent\":\"pfc_97a0b5e2-837c-480b-8da3-013089f9afd8\",\"indent\":2}],\"doneShown\":true,\"styled\":true}"
+      "detail": "{\"children\":[{\"title\":\"收集数据\",\"parent\":\"pfc_4fdfd997-d79c-4506-a1d4-d54363b7817b\",\"indent\":2},{\"title\":\"确认数字\",\"parent\":\"pfc_4fdfd997-d79c-4506-a1d4-d54363b7817b\",\"indent\":2}],\"doneShown\":true,\"styled\":true}"
     },
     {
       "name": "E7 子任务随父折叠/展开，详情关闭按钮生效",
@@ -229,27 +229,27 @@
     {
       "name": "G2 时间估算弹窗写回估时/已用时间，并添加其他日期工作日志",
       "ok": true,
-      "detail": "{\"timeEstimate\":60,\"timeSpent\":45,\"worklog\":[{\"date\":\"2026-12-16\",\"minutes\":30,\"at\":\"2026-12-17T19:20:55.926Z\"}]}"
+      "detail": "{\"timeEstimate\":60,\"timeSpent\":45,\"worklog\":[{\"date\":\"2026-12-17\",\"minutes\":30,\"at\":\"2026-12-18T04:29:11.224Z\"}]}"
     },
     {
       "name": "G3 截止日期弹窗写回 due/dueTime/remindAt（提前 10 分钟）",
       "ok": true,
-      "detail": "{\"due\":\"2026-12-18\",\"dueTime\":\"14:30\",\"remindAt\":\"2026-12-18T06:20:00.000Z\"}"
+      "detail": "{\"due\":\"2026-12-19\",\"dueTime\":\"14:30\",\"remindAt\":\"2026-12-19T06:20:00.000Z\"}"
     },
     {
       "name": "G4 工作日志统计与 CSV 导出状态可用",
       "ok": true,
-      "detail": "{\"open\":true,\"total\":\"30m\",\"status\":\"已导出 CSV：1 条记录（pfc-worklog-2026-12-17.csv）\"}"
+      "detail": "{\"open\":true,\"total\":\"30m\",\"status\":\"已导出 CSV：1 条记录（pfc-worklog-2026-12-18.csv）\"}"
     },
     {
       "name": "G5 截止提醒进入提醒中心；稍后 30 分钟写回未来 remindAt，清除后为空",
       "ok": true,
-      "detail": "{\"badge\":true,\"rows\":2,\"snoozed\":\"2026-12-17T19:51:01.516Z\",\"cleared\":null}"
+      "detail": "{\"badge\":true,\"rows\":2,\"snoozed\":\"2026-12-18T04:59:16.923Z\",\"cleared\":null}"
     },
     {
       "name": "G6 专注模式显示当前任务、可暂停计时并“完成并结束”完成任务",
       "ok": true,
-      "detail": "{\"open\":true,\"paused\":true,\"closed\":true,\"done\":\"2026-12-17T19:21:04.155Z\"}"
+      "detail": "{\"open\":true,\"paused\":true,\"closed\":true,\"done\":\"2026-12-18T04:29:19.580Z\"}"
     },
     {
       "name": "G7 完成一天弹窗：3 个标签页/顺延入口/评估星级/备注写回摘要并关闭",
@@ -257,9 +257,9 @@
       "detail": "{\"open\":true,\"tabs\":[\"1. 回顾任务\",\"2. 评估\",\"3. 计划明天\"],\"moveLeftovers\":true,\"impactActive\":true,\"closed\":true,\"summaryInMd\":true,\"noteInMd\":true}"
     },
     {
-      "name": "H1 真实 Obsidian 设置页插件标签可打开：4 个分类页签、9 个分组（含 PFC Hub）、字段齐全且无快捷键残留",
+      "name": "H1 真实 Obsidian 设置页插件标签可打开：4 个分类页签、10 个分组（含 PFC Hub / 按需 AI）、字段齐全且无快捷键残留",
       "ok": true,
-      "detail": "{\"opened\":true,\"tabs\":[\"general\",\"tasks\",\"time\",\"data\"],\"sections\":9,\"fieldCount\":48,\"hasFileField\":true,\"hasDayBoundary\":true,\"hasHubFields\":true,\"searchCount\":\"1 项匹配\",\"emptyDisplay\":\"none\",\"clearWorks\":true,\"hasShortcutText\":false}"
+      "detail": "{\"opened\":true,\"tabs\":[\"general\",\"tasks\",\"time\",\"data\"],\"sections\":10,\"fieldCount\":55,\"hasFileField\":true,\"hasDayBoundary\":true,\"hasHubFields\":true,\"searchCount\":\"1 项匹配\",\"emptyDisplay\":\"none\",\"clearWorks\":true,\"hasShortcutText\":false}"
     },
     {
       "name": "H2 设置搜索可过滤「备份」并显示匹配计数，清除按钮恢复",
@@ -269,7 +269,7 @@
     {
       "name": "H3 外部修改任务文件后 2 秒内刷新视图，保留非任务手写内容",
       "ok": true,
-      "detail": "{\"seen\":true,\"elapsed\":260}"
+      "detail": "{\"seen\":true,\"elapsed\":266}"
     },
     {
       "name": "H4 禁用/重新启用插件（等价重启）后任务与元数据不丢，Markdown 保持完整",
@@ -302,9 +302,14 @@
       "detail": "{\"active\":true,\"masked\":true,\"voiceRows\":1}"
     },
     {
+      "name": "J4 新增任务后 2 秒内自动推送 reminders/plan-context 到 Hub（白名单，不含备注）",
+      "ok": true,
+      "detail": "{\"hit\":true,\"syncTaskId\":\"pfc_77da6cfe-60fc-4469-99cc-d557795b7094\",\"remCount\":7,\"planCount\":9,\"lease\":\"plan-context 不含 notes\"}"
+    },
+    {
       "name": "H6 删除插件目录（卸载）后任务文件未被删除/改写，仍为可读 Markdown 复选框清单",
       "ok": true,
-      "detail": "{\"rawSame\":true,\"rawChangedOnDisable\":true,\"taskCount\":10,\"metaValid\":true,\"hasNotes\":true,\"hasSummary\":true}"
+      "detail": "{\"rawSame\":true,\"rawChangedOnDisable\":true,\"taskCount\":11,\"metaValid\":true,\"hasNotes\":true,\"hasSummary\":true}"
     },
     {
       "name": "I1 全程无未捕获异常/控制台错误",
@@ -325,6 +330,10 @@
     "http://127.0.0.1:8765/api/v1/days?limit=7",
     "http://127.0.0.1:8765/api/v1/days?limit=7",
     "http://127.0.0.1:8765/api/v1/timeline/2026-12-17",
-    "http://127.0.0.1:8765/api/v1/timeline/2026-12-17"
+    "http://127.0.0.1:8765/api/v1/timeline/2026-12-17",
+    "http://127.0.0.1:8765/api/v1/reminders",
+    "http://127.0.0.1:8765/api/v1/reminders",
+    "http://127.0.0.1:8765/api/v1/plan-context",
+    "http://127.0.0.1:8765/api/v1/plan-context"
   ]
 }

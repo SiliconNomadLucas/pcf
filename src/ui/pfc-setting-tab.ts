@@ -102,7 +102,7 @@ export class PfcSettingTab extends PluginSettingTab {
         doc,
         'p',
         'pfc-settings__subtitle',
-        '纯本地 Todo：任务只写入 Vault 的 Markdown 文件；不联网、不申请密钥或系统权限。',
+        'Markdown-first：任务只写入 Vault 的 Markdown 文件；PFC Hub 与按需 AI 均为可选，默认关闭。',
       ),
     );
     titleRow.appendChild(titleText);
@@ -226,7 +226,87 @@ export class PfcSettingTab extends PluginSettingTab {
         checked: settings.hubAutoArchive,
       }),
     );
+    hubSection.appendChild(
+      this.createCheckboxField(doc, {
+        key: 'hubAutoSync',
+        label: '自动同步提醒与计划摘要',
+        description: '任务或设置变化后 2 秒内推送 /reminders 与 /plan-context（仅任务标题/日期/项目/标签，不含备注、坐标或转写）；失败不影响本地写入。',
+        checked: settings.hubAutoSync,
+      }),
+    );
     cards.appendChild(hubSection);
+
+    // ---- 按需 AI（可选，默认关闭） ----
+    const aiSection = this.createSection(doc, {
+      id: 'ai',
+      title: '按需 AI（可选）',
+      icon: 'sparkles',
+      description: '默认关闭；仅在你点击生成时调用 OpenAI 兼容接口。发送脱敏摘要、非录音时间轴与任务标题/日期，不发送备注、转写、附件或坐标；提案需手动接受才写入。',
+    });
+    aiSection.appendChild(
+      this.createCheckboxField(doc, {
+        key: 'aiEnabled',
+        label: '启用按需 AI',
+        description: '关闭时不影响任务、时间轴与 Hub 功能；设置页与时间轴均不会发起 AI 请求。',
+        checked: settings.aiEnabled,
+      }),
+    );
+    aiSection.appendChild(
+      this.createTextField(doc, {
+        key: 'aiBaseUrl',
+        label: '接口地址',
+        description: 'OpenAI 兼容 base URL（如 https://api.openai.com/v1 或 iOS/本地 Ollama 的 http://127.0.0.1:11434/v1）；可填完整 .../chat/completions。',
+        value: settings.aiBaseUrl,
+        placeholder: 'https://api.openai.com/v1',
+      }),
+    );
+    aiSection.appendChild(
+      this.createTextField(doc, {
+        key: 'aiApiKey',
+        label: 'API Key',
+        description: '仅保存在本机 data.json；不写入 Markdown、不发给 Hub、不打印日志。本地 Ollama 可留空。',
+        value: settings.aiApiKey,
+        placeholder: 'sk-…（本地模型可留空）',
+        inputType: 'password',
+      }),
+    );
+    aiSection.appendChild(
+      this.createTextField(doc, {
+        key: 'aiModelFast',
+        label: '快速模型',
+        description: '用于日简报与轻量提案。',
+        value: settings.aiModelFast,
+        placeholder: 'gpt-4o-mini',
+      }),
+    );
+    aiSection.appendChild(
+      this.createTextField(doc, {
+        key: 'aiModelSmart',
+        label: '智能模型',
+        description: '用于调整提案与复杂回顾。',
+        value: settings.aiModelSmart,
+        placeholder: 'gpt-4o',
+      }),
+    );
+    aiSection.appendChild(
+      this.createTextField(doc, {
+        key: 'aiDailyBudget',
+        label: '每日调用预算（次）',
+        description: `仅统计真实模型请求，缓存命中不计；默认 20，范围 1–200。今日已用 ${settings.aiUsageDate === new Date().toLocaleDateString('sv-SE') ? settings.aiUsageCount : 0} 次，超限后回退确定性摘要。`,
+        value: String(settings.aiDailyBudget),
+        placeholder: '20',
+        inputType: 'number',
+      }),
+    );
+    aiSection.appendChild(
+      this.createNoteRow(
+        doc,
+        '发送范围与安全',
+        '发送前字段摘要：当天摘要、非录音时间轴条目（标题/时间/摘要）、未完成任务标题/项目/标签/日期；录音条目（含摘要/转写）、任务备注、附件、坐标、通知正文与 Token 永不发送。模型输出只作为提案，必须携带合法证据并通过字段校验；接受才写入 Vault，可撤销。',
+        'ai-safety-hint',
+      ),
+    );
+    cards.appendChild(aiSection);
 
     // ---- 任务与视图行为 ----
     const behaviorSection = this.createSection(doc, {
@@ -1168,6 +1248,47 @@ export class PfcSettingTab extends PluginSettingTab {
     if (key === 'hubAutoArchive') {
       return { hubAutoArchive: (target as HTMLInputElement).checked };
     }
+    if (key === 'hubAutoSync') {
+      return { hubAutoSync: (target as HTMLInputElement).checked };
+    }
+    if (key === 'aiEnabled') {
+      return { aiEnabled: (target as HTMLInputElement).checked };
+    }
+    if (key === 'aiBaseUrl') {
+      const value = target.value.trim().replace(/\/+$/, '');
+      if (value !== '' && !/^https?:\/\//i.test(value)) {
+        this.setStatus('保存失败：AI 接口地址需以 http:// 或 https:// 开头', true);
+        return null;
+      }
+      return { aiBaseUrl: value };
+    }
+    if (key === 'aiApiKey') {
+      return { aiApiKey: target.value.trim() };
+    }
+    if (key === 'aiModelFast') {
+      const value = target.value.trim();
+      if (!value) {
+        this.setStatus('保存失败：快速模型不能为空', true);
+        return null;
+      }
+      return { aiModelFast: value };
+    }
+    if (key === 'aiModelSmart') {
+      const value = target.value.trim();
+      if (!value) {
+        this.setStatus('保存失败：智能模型不能为空', true);
+        return null;
+      }
+      return { aiModelSmart: value };
+    }
+    if (key === 'aiDailyBudget') {
+      const n = Number(target.value);
+      if (!Number.isFinite(n) || n < 1 || n > 200) {
+        this.setStatus('保存失败：每日 AI 预算需在 1–200 次', true);
+        return null;
+      }
+      return { aiDailyBudget: Math.round(n) };
+    }
     return null;
   }
 
@@ -1191,6 +1312,13 @@ export class PfcSettingTab extends PluginSettingTab {
     const hubToken = q<HTMLInputElement>('hubToken');
     const traceFolder = q<HTMLInputElement>('traceFolder');
     const hubAutoArchive = q<HTMLInputElement>('hubAutoArchive');
+    const hubAutoSync = q<HTMLInputElement>('hubAutoSync');
+    const aiEnabled = q<HTMLInputElement>('aiEnabled');
+    const aiBaseUrl = q<HTMLInputElement>('aiBaseUrl');
+    const aiApiKey = q<HTMLInputElement>('aiApiKey');
+    const aiModelFast = q<HTMLInputElement>('aiModelFast');
+    const aiModelSmart = q<HTMLInputElement>('aiModelSmart');
+    const aiDailyBudget = q<HTMLInputElement>('aiDailyBudget');
     const patch: Partial<PfcSettings> = {};
     if (path) {
       if (!path.value.trim()) throw new Error('任务文件路径不能为空');
@@ -1241,6 +1369,27 @@ export class PfcSettingTab extends PluginSettingTab {
       patch.traceFolder = value;
     }
     if (hubAutoArchive) patch.hubAutoArchive = hubAutoArchive.checked;
+    if (hubAutoSync) patch.hubAutoSync = hubAutoSync.checked;
+    if (aiEnabled) patch.aiEnabled = aiEnabled.checked;
+    if (aiBaseUrl) {
+      const value = aiBaseUrl.value.trim().replace(/\/+$/, '');
+      if (value !== '' && !/^https?:\/\//i.test(value)) throw new Error('AI 接口地址需以 http:// 或 https:// 开头');
+      patch.aiBaseUrl = value;
+    }
+    if (aiApiKey) patch.aiApiKey = aiApiKey.value.trim();
+    if (aiModelFast) {
+      if (!aiModelFast.value.trim()) throw new Error('快速模型不能为空');
+      patch.aiModelFast = aiModelFast.value.trim();
+    }
+    if (aiModelSmart) {
+      if (!aiModelSmart.value.trim()) throw new Error('智能模型不能为空');
+      patch.aiModelSmart = aiModelSmart.value.trim();
+    }
+    if (aiDailyBudget) {
+      const n = Number(aiDailyBudget.value);
+      if (!Number.isFinite(n) || n < 1 || n > 200) throw new Error('每日 AI 预算需在 1–200 次');
+      patch.aiDailyBudget = Math.round(n);
+    }
     // 嵌套分组（专注/提醒/短语法等）从当前设置出发叠加 DOM 控件值
     const current = this.host.getSettings() as unknown as Record<string, unknown>;
     const nestedPatch: Record<string, Record<string, unknown>> = {};

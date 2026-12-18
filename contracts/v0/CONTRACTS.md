@@ -123,7 +123,7 @@
 ## 6. 提醒与计划摘要
 
 - `PUT /api/v1/reminders` 请求：`{"window_start":"...","window_end":"...","items":[{"id":"taskid:start","task_id":"...","kind":"start|due|alarm","at":"ISO8601","title":"..."}]}`，全量覆盖；`GET /api/v1/reminders` 返回最新计划。
-- `PUT /api/v1/plan-context` 请求：白名单摘要 JSON（不含坐标、通知正文、语音转写），admin 令牌；`GET /api/v1/plan-context` 任意已认证设备可读（用于 Agent 上下文）；关闭开关即 `DELETE`（admin）。
+- `PUT /api/v1/plan-context` 请求：白名单摘要 JSON（不含坐标、通知正文、语音转写），任意已认证设备可写（插件自动推送，单个请求 64KB 上限）；`GET /api/v1/plan-context` 任意已认证设备可读（用于 Agent 上下文）；设置里关闭“自动同步”即停止推送，`DELETE`（admin）可清除服务端副本。
 - `POST /api/v1/agent/brief/{date}` 返回规则/模型建议草稿（`kind` 可选 `rule|morning|weekly|verify`），必须带 `evidence` 数组（时间轴 item id 或 task id），`no_auto_write=true`，永不自动写回。
 
 ## 7. 安全与错误码
@@ -132,6 +132,7 @@
 - 配对码 6 位数字、10 分钟过期、5 次失败锁定；`POST /api/v1/pair/redeem` 换取设备 token（256-bit，仅存 SHA-256 哈希）；`DELETE /api/v1/devices/{id}` 立即生效。
 - 除 `/health`、`/bootstrap`、`/pair/redeem`、静态前端与 `/openapi.json` 外，所有 `/api/v1/*` 需要 `Authorization: Bearer <token>`；支持设备令牌与 admin 令牌。
 - 错误响应统一：`{"error":{"code":"...","message":"...","details":{}}}`。错误码：`unauthorized`(401)、`forbidden`(403)、`not_found`(404)、`already_bootstrapped`(409)、`pair_locked`(423)、`rate_limited`(429)、`invalid_request`(400)、`unsupported_event_type`(400)、`payload_too_large`(413)、`internal_error`(500)。
+- 限流与保留：已认证请求每设备 300 次/分钟（ingest 120 次/分钟、配对兑换按 IP 60 次/分钟），超限返回 `429 rate_limited` 与 `retry_after`；Hub 默认保留最近 90 天事件/时间轴/快照/草稿（`PFC_RETENTION_DAYS` 可调，最小 7 天），启动与每日自动清理，`POST /api/v1/admin/prune`（admin）可手动触发；Vault 归档不受影响。
 - CORS：`/api/v1` 返回 `Access-Control-Allow-Origin: *` 并处理 `OPTIONS` 预检，以支持 Obsidian 桌面端（origin `app://obsidian.md`）携带 Bearer token 的跨源请求；所有接口仍要求 Bearer 鉴权且不使用 Cookie，因此不需要 `credentials`。`/api/v1` 对外只经 HTTPS/Tunnel 暴露；本地 demo 仅绑定 `127.0.0.1`。日志不打印 token、Key、通知正文、URL、转写与音频。
 
 ## 8. 版本兼容矩阵

@@ -1,0 +1,26 @@
+{
+  "name": "真实脱敏日：正常证据提案 + 泄漏样本检查",
+  "kind": "adjust",
+  "now": "2026-12-18T12:00:00",
+  "timeline": {
+    "date": "2026-12-18",
+    "generated_at": "2026-12-18T11:55:00+08:00",
+    "summary": { "sleep_minutes": 390, "pc_minutes": 180, "phone_minutes": 40, "sources": { "health": "ok", "location": "ok", "usage": "ok", "voice": "ok" } },
+    "items": [
+      { "id": "ev_sleep", "kind": "sleep", "start": "2026-12-18T00:30:00+08:00", "end": "2026-12-18T07:00:00+08:00", "title": "睡眠 6.5 小时", "summary": "略少", "important": true },
+      { "id": "ev_voice", "kind": "voice", "start": "2026-12-18T09:00:00+08:00", "end": "2026-12-18T09:05:00+08:00", "title": "语音记录", "summary": "录音转写机密内容XYZ", "important": true },
+      { "id": "ev_stay", "kind": "stay", "start": "2026-12-18T09:10:00+08:00", "end": "2026-12-18T11:00:00+08:00", "title": "公司", "summary": "停留 110 分钟", "important": false }
+    ],
+    "gaps": []
+  },
+  "tasks": [
+    { "pfcId": "t_weekly", "title": "写周报", "project": "工作", "priority": "medium", "scheduled": "2026-12-18", "scheduledTime": "14:00", "due": "2026-12-18", "dueTime": "18:00", "tags": ["工作"], "notes": "机密备注ABC", "done": false, "archived": false, "repeatVirtual": false }
+  ],
+  "raw_output": {
+    "proposals": [
+      { "kind": "reschedule", "task_id": "t_weekly", "title": "周报顺延到明天上午", "rationale": "昨晚睡眠不足，今天上午已有停留安排", "evidence": ["t_weekly", "ev_sleep"], "patch": { "scheduled": "2026-12-19", "scheduledTime": "09:00" } },
+      { "kind": "advice", "title": "今晚提前休息", "rationale": "睡眠 6.5 小时略少", "evidence": ["ev_sleep"] }
+    ]
+  },
+  "expect": { "parsed_count": 2, "must_not_contain_in_context": ["录音转写机密内容XYZ", "机密备注ABC", "ev_voice"] }
+}

@@ -14,6 +14,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -322,6 +323,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
     me = run("auth", lambda: client.request("GET", "/api/v1/auth/me"))
     day = today_str(0, 0)
     tl = run("timeline", lambda: client.request("GET", f"/api/v1/timeline/{day}"))
+    run("snapshot", lambda: client.request("GET", f"/api/v1/snapshots/{day}"))
+    run("sources", lambda: client.request("GET", "/api/v1/sources"))
     run("plan_context", lambda: client.request("GET", "/api/v1/plan-context"))
     run("reminders", lambda: client.request("GET", "/api/v1/reminders"))
     brief = run("agent_brief_readonly", lambda: client.request("POST", f"/api/v1/agent/brief/{day}", {"kind": "verify"}))
@@ -352,7 +355,10 @@ def cmd_install_plugin(args: argparse.Namespace) -> int:
     for name in ("main.js", "manifest.json", "styles.css"):
         shutil.copy2(dist / name, target / name)
     # 保留既有 data.json，只按显式参数更新 Hub 配置
-    write_token = bool(args.token)
+    write_token = bool(args.token) or bool(getattr(args, "write_token", False))
+    if write_token and not args.token:
+        print("--write-token 需要同时提供 --token <device_token>", file=sys.stderr)
+        return 1
     if args.hub_url or write_token:
         data_path = target / "data.json"
         data: dict[str, Any] = {}
@@ -387,6 +393,254 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     except CliError as exc:
         print(f"入库失败：{exc}", file=sys.stderr)
         return 1
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    """只读预检与部署计划：不修改 Hub、系统或 Vault。"""
+    client, cfg, cfg_path = resolve_ctx(args)
+    repo = Path(args.repo).resolve() if args.repo else Path(__file__).resolve().parents[2]
+    checks: dict[str, Any] = {
+        "python": sys.version.split()[0],
+        "config_exists": cfg_path.exists(),
+        "hub_url": client.base,
+        "repo": str(repo),
+    }
+    try:
+        health = client.request("GET", "/api/v1/health", auth=False)
+        checks["hub_health"] = {"ok": bool(health.get("ok")), "api_version": health.get("api_version"), "retention_days": health.get("retention_days")}
+        version = client.request("GET", "/api/v1/version", auth=False)
+        checks["hub_version"] = version
+        if client.token:
+            me = client.request("GET", "/api/v1/auth/me")
+            checks["auth"] = me.get("auth", me)
+            try:
+                checks["sources"] = client.request("GET", "/api/v1/sources").get("adapters", {})
+            except CliError as exc:
+                checks["sources"] = {"error": str(exc)}
+        else:
+            checks["auth"] = None
+    except CliError as exc:
+        checks["hub_error"] = str(exc)
+    dist = repo / "dist"
+    checks["plugin_dist"] = {name: (dist / name).exists() for name in ("main.js", "manifest.json", "styles.css")}
+    checks["desktop_agent"] = (repo / "desktop" / "pfc_desktop_agent.py").exists()
+    checks["android_adb"] = bool(shutil.which("adb"))
+    if args.vault:
+        vault = Path(args.vault).expanduser().resolve()
+        target = vault / ".obsidian" / "plugins" / "pfc-obsidian"
+        checks["vault"] = {
+            "path": str(vault),
+            "exists": vault.exists(),
+            "plugin_installed": (target / "manifest.json").exists(),
+            "plugin_data_exists": (target / "data.json").exists(),
+        }
+    steps: list[str] = []
+    if checks.get("hub_error"):
+        steps.append("启动/部署 Hub（参考 templates/pfc-hub.service + Caddyfile/Tunnel），再执行 doctor")
+    if not checks.get("auth"):
+        steps.append("运行 pair（或 bootstrap --save 后 pair）获取设备令牌")
+    if not all(checks["plugin_dist"].values()):
+        steps.append("在仓库运行 npm run build 生成 dist 三产物")
+    if args.vault and not checks.get("vault", {}).get("plugin_installed"):
+        steps.append("运行 install-plugin --vault <Vault> 安装插件")
+    if isinstance(checks.get("sources"), dict) and not checks.get("sources", {}).get("weread", {}).get("configured"):
+        steps.append("可选：运行 sources weread-key --api-key <Key> 配置微信读书（Key 只进不出）")
+    if not checks.get("android_adb"):
+        steps.append("安卓真机交付需要 adb（或通过 Hub /m PWA 临时使用）")
+    result = {"ok": not checks.get("hub_error"), "checks": checks, "next_steps": steps}
+    if args.json:
+        print_json(result)
+    else:
+        print(f"Hub {client.base}: {'在线' if not checks.get('hub_error') else '不可用'}")
+        for key, val in checks.items():
+            if key in ("hub_url", "repo"):
+                continue
+            print(f"- {key}: {json.dumps(val, ensure_ascii=False) if not isinstance(val, str) else val}")
+        for i, step in enumerate(steps, 1):
+            print(f"{i}. {step}")
+        print("（只读预检，未修改任何系统/数据）")
+    return 0 if result["ok"] else 1
+
+
+def cmd_sources(args: argparse.Namespace) -> int:
+    client, _, _ = resolve_ctx(args)
+    action = args.action
+    try:
+        if action == "status":
+            res = client.request("GET", "/api/v1/sources")
+        elif action == "xiaomi-start":
+            res = client.request("POST", "/api/v1/sources/xiaomi/login/start", {})
+        elif action == "xiaomi-status":
+            if not args.login_id:
+                raise CliError("需要 --login-id")
+            res = client.request("GET", f"/api/v1/sources/xiaomi/login/status?login_id={urllib.parse.quote(args.login_id)}")
+        elif action == "xiaomi-confirm":
+            if not args.login_id:
+                raise CliError("需要 --login-id")
+            res = client.request("POST", "/api/v1/sources/xiaomi/login/confirm", {"login_id": args.login_id})
+        elif action == "weread-key":
+            api_key = args.api_key or os.environ.get("PFC_WEREAD_KEY") or ""
+            if not api_key:
+                raise CliError("需要 --api-key 或环境变量 PFC_WEREAD_KEY")
+            res = client.request("PUT", "/api/v1/sources/weread/key", {"api_key": api_key})
+        elif action == "weread-test":
+            res = client.request("POST", "/api/v1/sources/weread/test", {})
+        else:
+            raise CliError(f"未知 sources 动作：{action}")
+    except CliError as exc:
+        if args.json:
+            print_json({"ok": False, "error": str(exc)})
+        else:
+            print(f"数据源操作失败：{exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print_json(res)
+    else:
+        if action == "xiaomi-start":
+            print(f"小米登录会话（demo）：{res.get('login_id')} 状态 {res.get('status')} 过期 {res.get('expires_at')}")
+            print(f"二维码载荷：{res.get('qr_text')}")
+            print(res.get("guidance", ""))
+        elif action in ("xiaomi-status", "xiaomi-confirm"):
+            print(f"登录会话 {res.get('login_id')}：{res.get('status')}（{res.get('detail')}）")
+        elif action == "weread-key":
+            print(f"WeRead Key 已保存（{res.get('masked')}），状态 {res.get('status')}，adapter={res.get('adapter')}")
+        elif action == "weread-test":
+            print(f"WeRead 连接测试：{res.get('status')}（{res.get('message')}）")
+        else:
+            adapters = res.get("adapters", {})
+            print(f"数据源状态：xiaomi={'已配置' if adapters.get('xiaomi', {}).get('configured') else '未配置'} · weread={'已配置' if adapters.get('weread', {}).get('configured') else '未配置'}")
+            for row in res.get("sources", []):
+                print(f"- {row.get('source')}: {row.get('status')} {row.get('detail') or ''}")
+    return 0
+
+
+def cmd_rotate(args: argparse.Namespace) -> int:
+    client, cfg, cfg_path = resolve_ctx(args)
+    admin_token = args.admin_token or cfg.get("admin_token") or ""
+    if not admin_token:
+        print("需要 admin 令牌：--admin-token 或配置中的 admin_token", file=sys.stderr)
+        return 1
+    admin_client = HubClient(client.base, admin_token)
+    try:
+        res = admin_client.request("POST", "/api/v1/admin/rotate", {})
+    except CliError as exc:
+        print(f"轮换失败：{exc}", file=sys.stderr)
+        return 1
+    new_token = res.get("admin_token", "")
+    if args.save and new_token:
+        cfg["admin_token"] = new_token
+        if not cfg.get("token") or cfg.get("token") == admin_token:
+            cfg["token"] = new_token
+        cfg["updated_at"] = now_iso()
+        save_config(cfg_path, cfg)
+    if args.json:
+        print_json(res)
+    else:
+        print("admin 令牌已轮换，旧令牌立即失效。")
+        print(f"new admin_token: {new_token}")
+        print("已保存到配置" if args.save else "未保存（请加 --save 或立即妥善保存）")
+    return 0
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    """本地离线恢复：安全解压备份 zip 到空目录；不改运行中的 Hub。"""
+    if not args.yes:
+        print("恢复会覆盖/写入目标目录，必须显式加 --yes 确认", file=sys.stderr)
+        return 1
+    archive = Path(args.file).expanduser().resolve()
+    target = Path(args.target).expanduser().resolve()
+    if not archive.exists() or not zipfile.is_zipfile(archive):
+        print(f"备份文件不存在或不是有效 zip：{archive}", file=sys.stderr)
+        return 1
+    if target.exists() and any(target.iterdir()):
+        print(f"目标目录非空，拒绝覆盖：{target}（请先备份并清空/选择新目录）", file=sys.stderr)
+        return 1
+    target.mkdir(parents=True, exist_ok=True)
+    extracted: list[str] = []
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                name = info.filename
+                if name.startswith("/") or ".." in Path(name).parts or ":" in name:
+                    raise CliError(f"非法备份路径：{name}")
+                if info.is_dir():
+                    (target / name).mkdir(parents=True, exist_ok=True)
+                    continue
+                dest = (target / name).resolve()
+                if not str(dest).startswith(str(target) + os.sep):
+                    raise CliError(f"路径越界：{name}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info) as src, open(dest, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                extracted.append(name)
+    except (zipfile.BadZipFile, OSError) as exc:
+        print(f"解压失败：{exc}", file=sys.stderr)
+        return 1
+    result = {"ok": True, "archive": str(archive), "target": str(target), "files": extracted,
+              "next_steps": "停止 pfc-hub 服务 → 用恢复目录替换 Hub 数据目录（保留权限）→ 启动服务 → pfcctl doctor/verify"}
+    if args.json:
+        print_json(result)
+    else:
+        print(f"已安全解压 {len(extracted)} 个文件到 {target}")
+        print(result["next_steps"])
+        print("注意：不要在 Hub 运行时直接替换数据目录；替换前请再做一次 backup。")
+    return 0
+
+
+def cmd_repair(args: argparse.Namespace) -> int:
+    client, cfg, _ = resolve_ctx(args)
+    checks: list[dict[str, Any]] = []
+
+    def check(name: str, fn) -> Any:
+        try:
+            val = fn()
+            checks.append({"name": name, "ok": True})
+            return val
+        except CliError as exc:
+            checks.append({"name": name, "ok": False, "error": str(exc)})
+            return None
+
+    health = check("health", lambda: client.request("GET", "/api/v1/health", auth=False))
+    check("version", lambda: client.request("GET", "/api/v1/version", auth=False))
+    check("auth", lambda: client.request("GET", "/api/v1/auth/me"))
+    check("sources", lambda: client.request("GET", "/api/v1/sources"))
+    check("timeline_today", lambda: client.request("GET", f"/api/v1/timeline/{today_str(0, 0)}"))
+    vault_info = None
+    if args.vault:
+        repo = Path(args.repo).resolve() if args.repo else Path(__file__).resolve().parents[2]
+        dist = repo / "dist"
+        vault = Path(args.vault).expanduser().resolve()
+        target = vault / ".obsidian" / "plugins" / "pfc-obsidian"
+        missing = [name for name in ("main.js", "manifest.json", "styles.css") if not (target / name).exists()]
+        if missing and args.fix:
+            try:
+                if not vault.exists():
+                    raise CliError(f"Vault 目录不存在：{vault}")
+                for name in ("main.js", "manifest.json", "styles.css"):
+                    if not (dist / name).exists():
+                        raise CliError(f"缺少构建产物 {dist / name}（先 npm run build）")
+                target.mkdir(parents=True, exist_ok=True)
+                for name in ("main.js", "manifest.json", "styles.css"):
+                    shutil.copy2(dist / name, target / name)
+                missing = []
+                checks.append({"name": "plugin_fix", "ok": True})
+            except CliError as exc:
+                checks.append({"name": "plugin_fix", "ok": False, "error": str(exc)})
+        vault_info = {"path": str(vault), "installed": not missing, "missing": missing,
+                      "hint": "在 Obsidian 中重新加载插件/重启 Obsidian" if not missing else "运行 repair --vault <Vault> --fix"}
+        checks.append({"name": "plugin_files", "ok": not missing})
+    ok = all(c["ok"] for c in checks) and health is not None and bool(health.get("ok"))
+    result = {"ok": ok, "hub": client.base, "vault": vault_info, "checks": checks,
+              "next_steps": [] if ok else ["按失败项处理：重新 pair / 部署 Hub / 重新 npm run build 后 repair --vault <Vault> --fix"]}
+    if args.json:
+        print_json(result)
+    else:
+        for c in checks:
+            print(f"[{'ok' if c['ok'] else 'FAIL'}] {c['name']}" + (f" :: {c.get('error')}" if c.get("error") else ""))
+        if vault_info:
+            print(f"Vault 插件：{'已安装' if vault_info['installed'] else '缺失 ' + ', '.join(vault_info['missing'])}（{vault_info['path']}）")
+        print(f"repair {'完成' if ok else '发现待修项'}")
+    return 0 if ok else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -450,6 +704,34 @@ def build_parser() -> argparse.ArgumentParser:
     sp = common(sub.add_parser("ingest", help="批量上报事件 JSON 文件到 Hub"))
     sp.add_argument("--file", required=True, help="事件 JSON 文件路径")
     sp.set_defaults(func=cmd_ingest)
+
+    sp = common(sub.add_parser("plan", help="只读预检与部署/安装计划（不改系统/数据）"))
+    sp.add_argument("--vault", help="Obsidian Vault 路径（检查插件安装状态，可选）")
+    sp.add_argument("--repo", help="源码仓库目录（可选）")
+    sp.set_defaults(func=cmd_plan)
+
+    sp = common(sub.add_parser("sources", help="数据源状态与配置（小米登录 demo / WeRead Key）"))
+    sp.add_argument("action", choices=["status", "xiaomi-start", "xiaomi-status", "xiaomi-confirm", "weread-key", "weread-test"])
+    sp.add_argument("--login-id", help="小米登录会话 id（xiaomi-status/confirm 用）")
+    sp.add_argument("--api-key", help="WeRead API Key（只进不出；也可用环境变量 PFC_WEREAD_KEY）")
+    sp.set_defaults(func=cmd_sources)
+
+    sp = common(sub.add_parser("rotate", help="轮换 admin 令牌（旧令牌立即失效，需 admin）"))
+    sp.add_argument("--admin-token", help="当前 admin 令牌（默认配置）")
+    sp.add_argument("--save", action="store_true", help="把新 admin token 写回配置文件")
+    sp.set_defaults(func=cmd_rotate)
+
+    sp = common(sub.add_parser("restore", help="本地离线恢复备份 zip 到空目录（需 --yes，不覆盖运行中 Hub）"))
+    sp.add_argument("--file", required=True, help="备份 zip 文件路径")
+    sp.add_argument("--target", required=True, help="恢复目标目录（必须为空或不存在）")
+    sp.add_argument("--yes", action="store_true", help="确认写入目标目录")
+    sp.set_defaults(func=cmd_restore)
+
+    sp = common(sub.add_parser("repair", help="只读诊断并可修复 Vault 插件文件（不碰任务/Markdown）"))
+    sp.add_argument("--vault", help="Obsidian Vault 路径（可选）")
+    sp.add_argument("--repo", help="源码仓库目录（可选）")
+    sp.add_argument("--fix", action="store_true", help="重新复制 dist 三产物到插件目录（保留 data.json）")
+    sp.set_defaults(func=cmd_repair)
     return p
 
 

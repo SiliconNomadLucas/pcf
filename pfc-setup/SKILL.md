@@ -70,8 +70,8 @@ python pfc-setup/scripts/pfcctl.py install-plugin \
   --token "<device_token>"
 ```
 
-- 只复制 `dist/main.js`、`manifest.json`、`styles.css` 到 `.obsidian/plugins/pfc-obsidian/`；保留既有 `data.json`，只有传 `--hub-url/--token` 时才更新插件设置中的 Hub 地址与 Token。
-- 插件内：侧栏「行程时间轴」或命令“打开行程时间轴”；从 Hub 拉取 15 分钟聚合并在成功后归档到 `PFC/trace/YYYYMMDD.md`（受管区块 + 用户备注）；`PFC/` 下的 Todo/items/projects/tags 仍由插件按 schema v2 管理。
+- 只复制 `dist/main.js`、`manifest.json`、`styles.css` 到 `.obsidian/plugins/pfc-obsidian/`；保留既有 `data.json`，只有传 `--hub-url/--token` 时才更新插件设置中的 Hub 地址与 Token（`--write-token` 是显式写入开关，需与 `--token` 同用；缺 `--token` 会明确报错）。注意 `--token` 同时也是全局 CLI 令牌参数。
+- 插件内：侧栏「行程时间轴」或命令“打开行程时间轴”；从 Hub 拉取 15 分钟聚合并在成功后归档到 `PFC/trace/YYYYMMDD.md`（受管区块 + 用户备注）；配置 Hub 后任务变化会防抖自动推送 `reminders`/`plan-context`（白名单，不含备注/附件/转写）；按需 AI 默认关闭，开启后仅在用户手动生成时发请求且零自动写入；`PFC/` 下的 Todo/items/projects/tags 仍由插件按 schema v2 管理。
 - 若插件未自动启用：Obsidian → 设置 → 第三方插件 → 启用 `pfc-obsidian`，并在插件设置→数据与隐私确认 Hub 地址/设备 Token。
 
 ## 5. 安装 Windows 桌面采集器（pfc-desktop demo）
@@ -113,17 +113,37 @@ python pfc-setup/scripts/pfc_agent_brief.py \
 ## 8. 验证 / 备份 / 升级 / 卸载
 
 ```bash
-# 全链路只读验证（health / auth / timeline / plan-context / reminders / agent brief）
+# 全链路只读验证（health / auth / timeline / snapshot / sources / plan-context / reminders / agent brief）
 python pfc-setup/scripts/pfcctl.py verify --hub http://127.0.0.1:8765 --json
+
+# 只读预检与下一步计划（不改系统/数据；可检查 Vault 插件安装状态与 adb）
+python pfc-setup/scripts/pfcctl.py plan --hub http://127.0.0.1:8765 --vault "/path/to/ObsidianVault"
+
+# 数据源配置（demo 流程：Key 只进不出，响应仅返回 ***last4）
+python pfc-setup/scripts/pfcctl.py sources status --hub http://127.0.0.1:8765
+python pfc-setup/scripts/pfcctl.py sources xiaomi-start --hub http://127.0.0.1:8765
+python pfc-setup/scripts/pfcctl.py sources xiaomi-confirm --hub http://127.0.0.1:8765 --login-id <login_id>
+python pfc-setup/scripts/pfcctl.py sources weread-key --hub http://127.0.0.1:8765 --api-key "<Key>"
+python pfc-setup/scripts/pfcctl.py sources weread-test --hub http://127.0.0.1:8765
+
+# 轮换 admin 令牌（需 admin token；旧 token 立即失效，--save 写回 ~/.pfc/config.json）
+python pfc-setup/scripts/pfcctl.py rotate --hub http://127.0.0.1:8765 --admin-token "<admin_token>" --save
 
 # 备份（SQLite 一致性快照 + 时间轴 JSON，zip 到 hub/data/backups）
 python pfc-setup/scripts/pfcctl.py backup --hub http://127.0.0.1:8765
 
+# 离线恢复：安全解压备份到空目录（必须 --yes；不覆盖非空目录，不直接改运行中的 Hub）
+python pfc-setup/scripts/pfcctl.py restore --file hub/data/backups/<backup>.zip --target /tmp/pfc-restore --yes
+
+# 只读诊断与插件文件修复（--fix 只重拷 dist 三产物，保留 data.json 与所有 Markdown）
+python pfc-setup/scripts/pfcctl.py repair --hub http://127.0.0.1:8765 --vault "/path/to/ObsidianVault"
+python pfc-setup/scripts/pfcctl.py repair --hub http://127.0.0.1:8765 --vault "/path/to/ObsidianVault" --fix
+
 # 查看状态
 python pfc-setup/scripts/pfcctl.py status --hub http://127.0.0.1:8765
 
-# 升级：git pull 后重跑 bootstrap 不会重置（返回 409），重启 pfc-hub，再跑 verify
-# 卸载 Hub：systemctl disable --now pfc-hub，删除 /etc/pfc 与 /opt/pfc（先 backup）；Vault 中 PFC/trace 与 Todo.md 由用户保留
+# 升级：git pull 后先 backup，再重启 pfc-hub，最后跑 verify/repair；bootstrap 不会重置（返回 409）
+# 卸载 Hub：先 backup，再 systemctl disable --now pfc-hub，删除 /etc/pfc 与 /opt/pfc（确认后）；Vault 中 PFC/trace 与 Todo.md 由用户保留
 ```
 
 ## 故障排查
@@ -140,6 +160,7 @@ python pfc-setup/scripts/pfcctl.py status --hub http://127.0.0.1:8765
 ## 安全边界
 
 - 不接收/不上传音频文件；`voice.segment` 只同步摘要/截断转写，Hub 二次脱敏。
+- 数据源 Key 只保存在 Hub `secrets/`（chmod 600）并仅返回掩码；不要写入 Markdown、日志或聊天记录。admin token 轮换后旧 token 立即失效，请同步更新本机 `~/.pfc/config.json`。
 - 不采集屏幕截图、键盘输入、剪贴板、通话、通讯录。
 - `/api/v1/demo/session` 仅 loopback 且 `--no-demo-mode` 时关闭；公网必须 HTTPS + 强 setup secret。
 - 所有会改 Vault 或删除数据的操作先向用户说明影响范围并确认；本 Skill 的默认动作只读/幂等。

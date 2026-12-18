@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pfc.ai.adjustment.v1",
+  "description": "调整提案：reschedule/prioritize/create_task/advice，最多 5 条；零自动写入，由用户逐条接受。",
+  "$ref": "proposal.schema.json"
+}

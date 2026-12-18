@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pfc.ai.day_brief.v1",
+  "description": "日简报：最多 5 条提案，建议以 advice 为主，证据必须引用时间轴 item id 或任务 id。",
+  "$ref": "proposal.schema.json"
+}

@@ -180,21 +180,141 @@ class HubApiTests(unittest.TestCase):
         self.assertTrue({"health", "location", "usage"} <= sources)
 
     def test_05_reminders_plan_backup(self):
+        st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+        self.assertEqual(st, 200)
+        st, dev = self.req("POST", "/api/v1/pair/redeem", {"code": code_body["code"], "device_name": "Obsidian", "source": "obsidian"})
+        self.assertEqual(st, 200)
+        device_token = dev["device_token"]
         rem = {"window_start": "2026-12-18T00:00:00+08:00", "window_end": "2026-12-31T00:00:00+08:00",
-               "items": [{"id": "t1:due", "task_id": "t1", "kind": "due", "at": "2026-12-18T18:00:00+08:00", "title": "写周报"}]}
-        st, saved = self.req("PUT", "/api/v1/reminders", rem, self.admin)
-        self.assertEqual(st, 200)
-        st, got = self.req("GET", "/api/v1/reminders", token=self.admin)
-        self.assertEqual(got["items"][0]["title"], "写周报")
-        st, bad = self.req("PUT", "/api/v1/plan-context", {"items": [{"transcript": "secret"}]}, self.admin)
+               "items": [{"id": "pfc_4928c786-0619-45d5-8680-dc1e8904c82b:due", "task_id": "pfc_4928c786-0619-45d5-8680-dc1e8904c82b",
+                          "kind": "due", "at": "2026-12-18T18:00:00+08:00", "title": "写周报 13800138000"}]}
+        # 插件使用设备令牌推送提醒与计划摘要
+        st, saved = self.req("PUT", "/api/v1/reminders", rem, device_token)
+        self.assertEqual(st, 200, saved)
+        st, got = self.req("GET", "/api/v1/reminders", token=device_token)
+        self.assertEqual(got["items"][0]["title"], "写周报 [已脱敏]")
+        # 结构化 ID 与 ISO 时间必须原样保留（不能被验证码脱敏规则误伤）
+        self.assertEqual(got["items"][0]["task_id"], "pfc_4928c786-0619-45d5-8680-dc1e8904c82b")
+        self.assertEqual(got["items"][0]["id"], "pfc_4928c786-0619-45d5-8680-dc1e8904c82b:due")
+        self.assertEqual(got["items"][0]["at"], "2026-12-18T18:00:00+08:00")
+        self.assertEqual(got["window_start"], "2026-12-18T00:00:00+08:00")
+        st, bad = self.req("PUT", "/api/v1/plan-context", {"items": [{"transcript": "secret"}]}, device_token)
         self.assertEqual(st, 400)
-        st, ok = self.req("PUT", "/api/v1/plan-context", {"date": "2026-12-18", "tasks": ["写周报"]}, self.admin)
+        plan = {
+            "generated_at": "2026-12-18T10:00:00+08:00", "source": "obsidian-plugin",
+            "summary": {"open": 1, "today": 1},
+            "tasks": [{"id": "t1", "title": "写周报", "due": "2026-12-18"}],
+            "projects": ["工作"], "tags": ["urgent"],
+        }
+        st, ok = self.req("PUT", "/api/v1/plan-context", plan, device_token)
+        self.assertEqual(st, 200, ok)
+        st, ctx = self.req("GET", "/api/v1/plan-context", token=device_token)
         self.assertEqual(st, 200)
+        self.assertEqual(ctx["plan_context"]["tasks"][0]["title"], "写周报")
         st, cleared = self.req("DELETE", "/api/v1/plan-context", token=self.admin)
         self.assertEqual(st, 200)
+        # 设备令牌不允许清除/管理设备
+        st, denied = self.req("DELETE", "/api/v1/plan-context", token=device_token)
+        self.assertEqual(st, 403)
         st, backup = self.req("POST", "/api/v1/backup", {}, self.admin)
         self.assertEqual(st, 200)
         self.assertTrue(Path(backup["backup"]).exists())
+        st, _ = self.req("DELETE", f"/api/v1/devices/{dev['device_id']}", token=self.admin)
+        self.assertEqual(st, 200)
+
+    def test_06_retention_and_rate_limit(self):
+        old_day = (datetime.now().astimezone() - timedelta(days=120)).date().isoformat()
+        old_ts = old_day + "T10:00:00+08:00"
+        events = [{"event_id": "old-1", "type": "task", "ts": old_ts, "source": "script",
+                   "payload": {"task_id": "old", "task_title": "旧事件", "task_done": True}}]
+        st, res = self.req("POST", "/api/v1/ingest/batch", {"events": events}, self.admin)
+        self.assertEqual(st, 200, res)
+        st, _ = self.req("GET", f"/api/v1/timeline/{old_day}", token=self.admin)
+        self.assertEqual(st, 200)
+        with self.hub._connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) c FROM events WHERE day=?", (old_day,)).fetchone()["c"], 1)
+        st, pruned = self.req("POST", "/api/v1/admin/prune", {"days": 90}, self.admin)
+        self.assertEqual(st, 200, pruned)
+        self.assertGreaterEqual(pruned["removed"]["events"], 1)
+        self.assertGreaterEqual(pruned["removed"]["timeline_days"], 1)
+        with self.hub._connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) c FROM events WHERE day=?", (old_day,)).fetchone()["c"], 0)
+        self.assertFalse((Path(self.tmp.name) / "files" / "timeline" / f"{old_day}.json").exists())
+        # 内存速率桶：同一 key 第 3 次在窗口内触发 429
+        self.hub.check_rate("unit-rate-key", 2)
+        self.hub.check_rate("unit-rate-key", 2)
+        with self.assertRaises(pfc_hub.HttpError) as ctx:
+            self.hub.check_rate("unit-rate-key", 2)
+        self.assertEqual(ctx.exception.status, 429)
+        self.assertEqual(ctx.exception.code, "rate_limited")
+        st, health = self.req("GET", "/api/v1/health")
+        self.assertEqual(health["retention_days"], 90)
+
+    def test_07_source_adapter_flows(self):
+        # 未授权不可发起
+        st, _ = self.req("POST", "/api/v1/sources/xiaomi/login/start", {})
+        self.assertEqual(st, 401)
+        # 小米登录 demo：start → pending → confirm → success → sources 可见
+        st, started = self.req("POST", "/api/v1/sources/xiaomi/login/start", {}, self.admin)
+        self.assertEqual(st, 200, started)
+        self.assertEqual(started["status"], "pending")
+        self.assertEqual(started["adapter"], "demo")
+        login_id = started["login_id"]
+        self.assertIn("pfc-demo://xiaomi-login/", started["qr_text"])
+        st, status = self.req("GET", f"/api/v1/sources/xiaomi/login/status?login_id={login_id}", token=self.admin)
+        self.assertEqual(st, 200)
+        self.assertEqual(status["status"], "pending")
+        st, confirmed = self.req("POST", "/api/v1/sources/xiaomi/login/confirm", {"login_id": login_id}, self.admin)
+        self.assertEqual(st, 200, confirmed)
+        self.assertEqual(confirmed["status"], "success")
+        st, status2 = self.req("GET", f"/api/v1/sources/xiaomi/login/status?login_id={login_id}", token=self.admin)
+        self.assertEqual(status2["status"], "success")
+        # 错误 login_id 404
+        st, _ = self.req("GET", "/api/v1/sources/xiaomi/login/status?login_id=nope", token=self.admin)
+        self.assertEqual(st, 404)
+        # WeRead Key：格式校验；Key 只进不出（响应与 GET sources 都不回显完整 Key）
+        st, bad = self.req("PUT", "/api/v1/sources/weread/key", {"api_key": "bad key with spaces"}, self.admin)
+        self.assertEqual(st, 400)
+        secret_key = "wr_secret_key_1234567890"
+        st, saved = self.req("PUT", "/api/v1/sources/weread/key", {"api_key": secret_key}, self.admin)
+        self.assertEqual(st, 200, saved)
+        self.assertTrue(saved["configured"])
+        self.assertEqual(saved["masked"], "***7890")
+        self.assertNotIn(secret_key, json.dumps(saved))
+        st, tested = self.req("POST", "/api/v1/sources/weread/test", {}, self.admin)
+        self.assertEqual(st, 200, tested)
+        self.assertEqual(tested["status"], "ok")
+        st, sources = self.req("GET", "/api/v1/sources", token=self.admin)
+        self.assertEqual(st, 200)
+        self.assertNotIn(secret_key, json.dumps(sources))
+        self.assertTrue(sources["adapters"]["xiaomi"]["configured"])
+        self.assertTrue(sources["adapters"]["weread"]["configured"])
+        # 设备可填写 Key（插件/手机配置入口），但错误 token 仍拒绝
+        st, _ = self.req("PUT", "/api/v1/sources/weread/key", {"api_key": secret_key})
+        self.assertEqual(st, 401)
+        # 密钥文件权限尽量为 600
+        key_file = Path(self.tmp.name) / "secrets" / "weread_key"
+        self.assertTrue(key_file.exists())
+        self.assertEqual(key_file.read_text(encoding="utf-8"), secret_key)
+
+    def test_08_rotate_admin_token(self):
+        old = self.admin
+        st, _ = self.req("POST", "/api/v1/admin/rotate", {})
+        self.assertEqual(st, 401)
+        st, rotated = self.req("POST", "/api/v1/admin/rotate", {}, old)
+        self.assertEqual(st, 200, rotated)
+        new_token = rotated["admin_token"]
+        self.assertTrue(new_token.startswith("pfc_admin_"))
+        self.assertNotEqual(new_token, old)
+        st, _ = self.req("GET", "/api/v1/devices", token=old)
+        self.assertEqual(st, 401, "旧 admin token 立即失效")
+        st, devices = self.req("GET", "/api/v1/devices", token=new_token)
+        self.assertEqual(st, 200)
+        self.assertTrue(devices["devices"] is not None)
+        type(self).admin = new_token
+        st, audit = self.req("GET", "/api/v1/audit", token=new_token)
+        self.assertEqual(st, 200)
+        self.assertTrue(any(a.get("action") == "admin.rotate" for a in audit["audit"]))
 
 
 if __name__ == "__main__":

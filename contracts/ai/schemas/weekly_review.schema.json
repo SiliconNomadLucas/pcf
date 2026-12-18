@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pfc.ai.weekly_review.v1",
+  "description": "周回顾：最近 7 天脱敏时间轴 + 未完成/已完成任务白名单；advice 为主，可附调整提案；最多 5 条。",
+  "$ref": "proposal.schema.json"
+}

@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pfc.ai.evidence_qa.v1",
+  "description": "证据问答（P1 预留）：只基于给定快照回答；所有结论必须关联证据 id，无证据时应返回空或拒答。暂不开放 UI。",
+  "$ref": "proposal.schema.json"
+}

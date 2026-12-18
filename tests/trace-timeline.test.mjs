@@ -233,6 +233,91 @@ test('行程时间轴视图：今天为空聚合时跳过 0 事件日期，自�
   }
 });
 
+test('行程时间轴刷新：同 generated_at 不重绘、后台不请求、失败保留旧数据+筛选、手动刷新 ?refresh=1', async () => {
+  const date = localDate();
+  const tlDue = { ...sampleTimeline(date), next_refresh_at: '2000-01-01T00:00:00+08:00' };
+  const tlNew = {
+    ...sampleTimeline(date),
+    generated_at: `${date}T12:00:00+08:00`,
+    next_refresh_at: '2099-01-01T00:00:00+08:00',
+    items: [
+      ...sampleTimeline(date).items,
+      {
+        id: 'i4', kind: 'voice', start: `${date}T10:00:00+08:00`, end: `${date}T10:05:00+08:00`,
+        title: '语音记录 2', summary: '下午去跑步', ref: 'hub:voice:2', confidence: 'medium',
+      },
+    ],
+  };
+  const env = await openPlugin({
+    files: { 'PFC/Todo.md': '' },
+    pluginData: { hubUrl: 'http://hub.test', hubToken: 'pfc_test_token', hubAutoSync: false, hubAutoArchive: true },
+  });
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  let mode = 'due';
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    calls.push(u);
+    if (mode === 'fail') {
+      return { ok: false, status: 500, json: async () => ({ error: { message: '内部错误' } }) };
+    }
+    return { ok: true, status: 200, json: async () => (mode === 'new' ? tlNew : tlDue) };
+  };
+  let view;
+  const doc = env.win.document;
+  let visibility = 'visible';
+  Object.defineProperty(doc, 'visibilityState', { configurable: true, get: () => visibility });
+  try {
+    const factory = env.plugin._views.get('pfc-timeline-view');
+    const leaf = env.app.workspace.getLeaf('tab');
+    view = factory(leaf);
+    await view.onOpen();
+    await flush(4);
+    const root = view.contentEl;
+    const timelineCalls = () => calls.filter((u) => u.includes('/api/v1/timeline/'));
+    assert.equal(timelineCalls().length, 1);
+
+    // 用户筛选到“录音”，抓取当前行元素用于判断是否重绘
+    click(root.querySelector('[data-action="tl-filter"][data-filter="voice"]'), env.win);
+    await flush(2);
+    assert.equal(root.querySelectorAll('.pfc-tl-row').length, 1);
+    const rowBefore = root.querySelector('.pfc-tl-row');
+
+    // 后台时不请求；回到前台且已过 next_refresh_at 时拉取；响应 generated_at 未变 -> 不重绘
+    visibility = 'hidden';
+    doc.dispatchEvent(new env.win.Event('visibilitychange'));
+    await flush(2);
+    assert.equal(timelineCalls().length, 1);
+    visibility = 'visible';
+    doc.dispatchEvent(new env.win.Event('visibilitychange'));
+    await flush(4);
+    assert.equal(timelineCalls().length, 2);
+    assert.equal(root.querySelector('.pfc-tl-row'), rowBefore, '同 generated_at 不重绘，避免闪烁');
+    assert.equal(root.querySelectorAll('.pfc-tl-row').length, 1, '刷新后保留用户筛选');
+
+    // 手动刷新失败：保留上次成功时间轴与筛选，并显示刷新失败提示
+    mode = 'fail';
+    click(root.querySelector('[data-action="tl-refresh"]'), env.win);
+    await flush(4);
+    assert.ok(timelineCalls()[2].endsWith(`/api/v1/timeline/${date}?refresh=1`), '手动刷新带 ?refresh=1');
+    assert.equal(root.querySelector('.pfc-tl-row'), rowBefore, '失败时不清空/替换旧数据');
+    assert.match(root.querySelector('[data-role="tl-status"]').textContent, /Hub 在线/);
+    assert.match(root.querySelector('[data-role="tl-banner"]').textContent, /刷新失败：内部错误.*保留上次数据/);
+
+    // 手动刷新成功：更新为新的 generated_at，仍保留“录音”筛选
+    mode = 'new';
+    click(root.querySelector('[data-action="tl-refresh"]'), env.win);
+    await flush(4);
+    assert.equal(root.querySelectorAll('.pfc-tl-row').length, 2);
+    assert.equal(root.querySelector('[data-action="tl-filter"][data-filter="voice"]').classList.contains('is-active'), true);
+    assert.equal(root.querySelector('[data-role="tl-banner"]').classList.contains('is-visible'), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (view) await view.onClose();
+    await env.cleanup();
+  }
+});
+
 test('行程时间轴视图：Hub 不可达时回退读取本地 PFC/trace 归档（只读离线）', async () => {
   const date = localDate();
   const path = `PFC/trace/${date.replace(/-/g, '')}.md`;

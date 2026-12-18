@@ -181,4 +181,6 @@ export interface PluginServices {
   readonly backup?: BackupPort;
   /** 打开行程时间轴视图（由 main.ts 注入）。 */
   readonly openTimeline?: () => void;
+  /** 任务被时间轴/AI 提案写入后刷新已打开的 Todo 视图（由 main.ts 注入）。 */
+  readonly refreshTaskViews?: () => void;
 }
