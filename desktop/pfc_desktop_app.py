@@ -6,6 +6,7 @@
 - 采集前台窗口/AFK、Chrome/Edge/Firefox 历史只读副本、AI 导出目录摘要；不截屏、不记键鼠内容。
 - 设备 token 与离线队列用当前 Windows 用户 DPAPI 加密；队列断网最多保留 7 天。
 - 托盘菜单与窗口共享采集状态；关闭窗口隐藏到托盘，退出走托盘或按钮。
+- 界面视觉与 Obsidian 插件统一：浅色底、白色圆角卡片、淡紫强调色与中性文字层级。
 """
 from __future__ import annotations
 
@@ -27,9 +28,14 @@ import pfc_desktop_agent as agent  # noqa: E402
 
 try:
     import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
-except Exception as exc:  # pragma: no cover
+    from tkinter import filedialog, messagebox
+except Exception:  # pragma: no cover
     tk = None  # type: ignore
+
+try:
+    import customtkinter as ctk
+except Exception:  # pragma: no cover
+    ctk = None  # type: ignore
 
 try:
     from PIL import Image, ImageDraw
@@ -41,16 +47,32 @@ except Exception:  # pragma: no cover
 
 APP_NAME = "PFC Desktop"
 APP_VERSION = "0.2.0"
-GREEN = "#2f9e44"
-BG = "#f4f6f8"
-CARD = "#ffffff"
-TEXT = "#1f2937"
-MUTED = "#6b7280"
-BORDER = "#e5e7eb"
+
+# 与 Obsidian 插件一致的设计 token（浅色主题）
+BG = "#F8F7FC"
+CARD = "#FFFFFF"
+TEXT = "#1D1B2C"
+MUTED = "#77738A"
+FAINT = "#A29EB3"
+BORDER = "#E8E5F0"
+DIVIDER = "#EFECF5"
+SUBTLE = "#F5F3FA"
+ACCENT = "#6D5BD0"
+ACCENT_HOVER = "#5C4AC0"
+ACCENT_SOFT = "#EFEAFF"
+ACCENT_HOVER_SOFT = "#E5DEFF"
+SUCCESS = "#17945B"
+SUCCESS_SOFT = "#E8F7EE"
+WARN = "#C27A1A"
+WARN_SOFT = "#FCF1E4"
+DANGER = "#C24156"
+DANGER_SOFT = "#FDECEE"
+DANGER_HOVER = "#FADDE2"
+FONT_FAMILY = "Microsoft YaHei UI"
 
 
 class DesktopApp:
-    def __init__(self, root: "tk.Tk", minimized: bool = False):
+    def __init__(self, root: "ctk.CTk", minimized: bool = False):
         self.root = root
         self.cfg = agent.load_config()
         self.status_queue: "queue.Queue[dict[str, Any]]" = queue.Queue()
@@ -61,10 +83,24 @@ class DesktopApp:
         self._last_health: str = "未检查"
         self._logs: list[str] = []
 
+        if ctk is not None:
+            ctk.set_appearance_mode("light")
+            self.f_title = ctk.CTkFont(family=FONT_FAMILY, size=21, weight="bold")
+            self.f_subtitle = ctk.CTkFont(family=FONT_FAMILY, size=12)
+            self.f_card_title = ctk.CTkFont(family=FONT_FAMILY, size=14, weight="bold")
+            self.f_body = ctk.CTkFont(family=FONT_FAMILY, size=13)
+            self.f_body_bold = ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold")
+            self.f_label = ctk.CTkFont(family=FONT_FAMILY, size=12)
+            self.f_small = ctk.CTkFont(family=FONT_FAMILY, size=11)
+            self.f_small_bold = ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold")
+            self.f_button = ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold")
+            self.f_button_small = ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold")
+            self.f_mono = ctk.CTkFont(family="Consolas", size=10)
+
         self.root.title("PFC Desktop · 外置前额叶")
-        self.root.configure(bg=BG)
-        self.root.geometry("760x596+70+36")
-        self.root.minsize(700, 560)
+        self.root.configure(fg_color=BG)
+        self.root.geometry("800x780+60+12")
+        self.root.minsize(720, 640)
         self._build_ui()
         self._refresh_from_config()
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
@@ -75,134 +111,191 @@ class DesktopApp:
             self.root.after(200, self.hide_window)
         self.root.after(1000, self._initial_health_check)
 
-    # ------------------------------------------------------------ UI
-    def _card(self, parent: "tk.Widget", title: str) -> "tk.Frame":
-        card = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
-        card.pack(fill="x", padx=14, pady=4)
-        tk.Label(card, text=title, bg=CARD, fg=TEXT, font=("Microsoft YaHei UI", 9, "bold"), anchor="w").pack(
-            fill="x", padx=12, pady=(6, 2)
-        )
-        body = tk.Frame(card, bg=CARD)
-        body.pack(fill="x", padx=12, pady=(0, 7))
+    # ------------------------------------------------------------ UI helpers
+    def _pulse_image(self, size: int = 44) -> Any:
+        """绘制与插件时间轴图标一致的脉冲线（透明底）。"""
+        if Image is None:
+            return None
+        scale = 4
+        w = size * scale
+        img = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        pts = [(0.18, 0.52), (0.34, 0.52), (0.43, 0.30), (0.55, 0.72), (0.65, 0.46), (0.82, 0.46)]
+        draw.line([(x * w, y * w) for x, y in pts], fill=ACCENT, width=scale * 2, joint="curve")
+        return img.resize((size * 2, size * 2), Image.Resampling.LANCZOS)
+
+    def _card(self, parent: "ctk.CTkFrame", title: str) -> "ctk.CTkFrame":
+        card = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
+        card.pack(fill="x", pady=(0, 6))
+        head = ctk.CTkFrame(card, fg_color="transparent")
+        head.pack(fill="x", padx=16, pady=(8, 4))
+        ctk.CTkLabel(head, text=title, font=self.f_card_title, text_color=TEXT, anchor="w").pack(side="left")
+        body = ctk.CTkFrame(card, fg_color="transparent")
+        body.pack(fill="x", padx=16, pady=(0, 8))
         return body
 
-    def _build_ui(self) -> None:
-        header = tk.Frame(self.root, bg="#1f2937")
-        header.pack(fill="x")
-        tk.Label(header, text="PFC Desktop", bg="#1f2937", fg="white", font=("Microsoft YaHei UI", 13, "bold")).pack(
-            anchor="w", padx=16, pady=(7, 0)
-        )
-        self.sub_label = tk.Label(header, text=f"外置前额叶 · Windows 桌面采集器 · v{APP_VERSION}", bg="#1f2937", fg="#cbd5e1",
-                                  font=("Microsoft YaHei UI", 8))
-        self.sub_label.pack(anchor="w", padx=16, pady=(0, 7))
+    def _label(self, parent: "ctk.CTkFrame", text: str, *, muted: bool = False,
+               bold: bool = False, small: bool = False, anchor: str = "w") -> "ctk.CTkLabel":
+        font = self.f_small_bold if (bold and small) else self.f_small if small else self.f_body_bold if bold else self.f_body
+        lbl = ctk.CTkLabel(parent, text=text, font=font, text_color=MUTED if muted else TEXT, anchor=anchor)
+        return lbl
 
-        main = tk.Frame(self.root, bg=BG)
-        main.pack(fill="both", expand=True)
+    def _entry(self, parent: "ctk.CTkFrame", var: "tk.StringVar", *, width: int = 140) -> "ctk.CTkEntry":
+        return ctk.CTkEntry(
+            parent, textvariable=var, width=width, height=32, corner_radius=8,
+            fg_color=CARD, border_color=BORDER, border_width=1,
+            text_color=TEXT, placeholder_text_color=FAINT, font=self.f_body,
+        )
+
+    def _button(self, parent: "ctk.CTkFrame", text: str, command: Any, kind: str = "secondary",
+                width: int = 0, height: int = 34, font: Any = None) -> "ctk.CTkButton":
+        palette = {
+            "primary": dict(fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#FFFFFF", border_width=0),
+            "outline": dict(fg_color=CARD, hover_color=ACCENT_SOFT, text_color=ACCENT, border_width=1,
+                            border_color=ACCENT),
+            "secondary": dict(fg_color=CARD, hover_color=SUBTLE, text_color=TEXT, border_width=1,
+                              border_color=BORDER),
+            "soft": dict(fg_color=SUBTLE, hover_color="#ECE8F6", text_color=TEXT, border_width=0),
+            "success": dict(fg_color=SUCCESS_SOFT, hover_color="#DDF2E4", text_color=SUCCESS, border_width=0),
+            "danger": dict(fg_color=DANGER_SOFT, hover_color=DANGER_HOVER, text_color=DANGER, border_width=0),
+        }[kind]
+        return ctk.CTkButton(
+            parent, text=text, command=command, width=width or 96, height=height,
+            corner_radius=9, font=font or self.f_button, **palette,
+        )
+
+    def _build_ui(self) -> None:
+        self.scroll = ctk.CTkScrollableFrame(
+            self.root, fg_color=BG, corner_radius=0,
+            scrollbar_button_color="#D9D4E8", scrollbar_button_hover_color="#BEB6D8",
+        )
+        self.scroll.pack(fill="both", expand=True)
+        page = ctk.CTkFrame(self.scroll, fg_color="transparent")
+        page.pack(fill="x", padx=24, pady=(14, 14))
+
+        # 顶部标题区（对齐插件时间轴 header：图标块 + 标题/副标题 + 右侧状态胶囊）
+        header = ctk.CTkFrame(page, fg_color="transparent")
+        header.pack(fill="x", pady=(0, 8))
+        icon = self._pulse_image(40)
+        if icon is not None and ctk is not None:
+            tile_img = ctk.CTkImage(light_image=icon, dark_image=icon, size=(22, 22))
+            ctk.CTkLabel(header, text="", image=tile_img, width=40, height=40,
+                         fg_color=ACCENT_SOFT, corner_radius=11).pack(side="left")
+        title_col = ctk.CTkFrame(header, fg_color="transparent")
+        title_col.pack(side="left", padx=(12, 0))
+        ctk.CTkLabel(title_col, text="PFC Desktop", font=self.f_title, text_color=TEXT, anchor="w").pack(anchor="w")
+        self.sub_label = ctk.CTkLabel(title_col, text=f"外置前额叶 · Windows 桌面采集器 · v{APP_VERSION}",
+                                      font=self.f_subtitle, text_color=MUTED, anchor="w")
+        self.sub_label.pack(anchor="w", pady=(1, 0))
+        self.pill = ctk.CTkLabel(header, text="● 正在连接…", width=148, height=28, corner_radius=14,
+                                 fg_color=ACCENT_SOFT, text_color=ACCENT, font=self.f_small_bold)
+        self.pill.pack(side="right", padx=(12, 0))
 
         # 状态卡
-        status_card = self._card(main, "运行状态")
-        row = tk.Frame(status_card, bg=CARD)
-        row.pack(fill="x")
-        self.pill = tk.Label(row, text="● 正在连接…", bg="#e9f7ed", fg=GREEN, font=("Microsoft YaHei UI", 9, "bold"),
-                             padx=8, pady=2)
-        self.pill.pack(side="left")
-        self.device_label = tk.Label(row, text="未配对", bg=CARD, fg=MUTED, font=("Microsoft YaHei UI", 8))
-        self.device_label.pack(side="left", padx=10)
-        self.current_label = tk.Label(status_card, text="当前窗口：—", bg=CARD, fg=TEXT,
-                                      font=("Microsoft YaHei UI", 8), anchor="w", justify="left")
+        status_card = self._card(page, "运行状态")
+        self.device_label = ctk.CTkLabel(status_card, text="未配对", font=self.f_body_bold,
+                                         text_color=TEXT, anchor="w")
+        self.device_label.pack(fill="x")
+        self.current_label = ctk.CTkLabel(status_card, text="当前窗口：—", font=self.f_body,
+                                          text_color=TEXT, anchor="w", justify="left")
         self.current_label.pack(fill="x", pady=(5, 0))
-        self.stats_label = tk.Label(status_card, text="最近上传：— · 队列：0 · 暂停：否", bg=CARD, fg=MUTED,
-                                    font=("Microsoft YaHei UI", 8), anchor="w")
+        self.stats_label = ctk.CTkLabel(status_card, text="最近采样：— · 已上传 0 · 队列 0 · 暂停：否",
+                                        font=self.f_small, text_color=MUTED, anchor="w", justify="left")
         self.stats_label.pack(fill="x", pady=(2, 0))
 
         # 连接卡
-        conn = self._card(main, "连接 PFC Hub")
-        grid = tk.Frame(conn, bg=CARD)
+        conn = self._card(page, "连接 PFC Hub")
+        grid = ctk.CTkFrame(conn, fg_color="transparent")
         grid.pack(fill="x")
-        tk.Label(grid, text="Hub 地址", bg=CARD, fg=TEXT, width=9, anchor="w", font=("Microsoft YaHei UI", 8)).grid(row=0, column=0, sticky="w")
+        grid.grid_columnconfigure(1, weight=1)
+        grid.grid_columnconfigure(2, weight=1)
+        grid.grid_columnconfigure(3, weight=0)
+        ctk.CTkLabel(grid, text="Hub 地址", width=88, anchor="w", font=self.f_label, text_color=TEXT).grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=(0, 4))
         self.hub_var = tk.StringVar()
-        self.hub_entry = tk.Entry(grid, textvariable=self.hub_var, font=("Microsoft YaHei UI", 9), relief="solid",
-                                  bd=1, highlightthickness=0)
-        self.hub_entry.grid(row=0, column=1, columnspan=3, sticky="ew", pady=2)
-        tk.Label(grid, text="配对码", bg=CARD, fg=TEXT, width=9, anchor="w", font=("Microsoft YaHei UI", 8)).grid(row=1, column=0, sticky="w", pady=2)
+        self.hub_entry = self._entry(grid, self.hub_var, width=240)
+        self.hub_entry.grid(row=0, column=1, columnspan=3, sticky="ew", pady=(0, 4))
+        ctk.CTkLabel(grid, text="配对码", width=88, anchor="w", font=self.f_label, text_color=TEXT).grid(
+            row=1, column=0, sticky="w", padx=(0, 8))
         self.code_var = tk.StringVar()
-        self.code_entry = tk.Entry(grid, textvariable=self.code_var, font=("Microsoft YaHei UI", 9), width=10,
-                                   relief="solid", bd=1, highlightthickness=0)
-        self.code_entry.grid(row=1, column=1, sticky="w", pady=2)
-        self.pair_btn = tk.Button(grid, text="用配对码配对", command=self.pair_with_code, bg=GREEN, fg="white",
-                                  activebackground="#268a39", activeforeground="white", relief="flat",
-                                  font=("Microsoft YaHei UI", 8, "bold"), padx=10, pady=2, cursor="hand2")
-        self.pair_btn.grid(row=1, column=2, sticky="w", padx=8)
-        self.open_btn = tk.Button(grid, text="打开移动端时间轴", command=lambda: webbrowser.open(self._timeline_url()),
-                                  bg="#eef2f7", fg=TEXT, relief="flat", font=("Microsoft YaHei UI", 8), padx=8, pady=2,
-                                  cursor="hand2")
-        self.open_btn.grid(row=1, column=3, sticky="e")
-        grid.columnconfigure(3, weight=1)
-        self.conn_hint = tk.Label(conn, text="设备令牌使用 Windows DPAPI 加密保存在本机；不写入日志。", bg=CARD,
-                                  fg=MUTED, font=("Microsoft YaHei UI", 7), anchor="w")
-        self.conn_hint.pack(fill="x", pady=(1, 0))
+        self.code_entry = self._entry(grid, self.code_var, width=124)
+        self.code_entry.grid(row=1, column=1, sticky="w")
+        pair_row = ctk.CTkFrame(grid, fg_color="transparent")
+        pair_row.grid(row=1, column=2, columnspan=2, sticky="e")
+        self.pair_btn = self._button(pair_row, "用配对码配对", self.pair_with_code, "primary", width=126, height=34)
+        self.pair_btn.pack(side="left")
+        self.open_btn = self._button(pair_row, "打开移动端时间轴", lambda: webbrowser.open(self._timeline_url()),
+                                     "secondary", width=132, height=34, font=self.f_button_small)
+        self.open_btn.pack(side="left", padx=(8, 0))
+        self.conn_hint = ctk.CTkLabel(conn, text="设备令牌使用 Windows DPAPI 加密保存在本机；不写入日志。",
+                                      font=self.f_small, text_color=MUTED, anchor="w")
+        self.conn_hint.pack(fill="x", pady=(6, 0))
 
-        # 采集设置卡
-        pref = self._card(main, "采集与隐私")
-        pgrid = tk.Frame(pref, bg=CARD)
+        # 采集与隐私卡
+        pref = self._card(page, "采集与隐私")
+        pgrid = ctk.CTkFrame(pref, fg_color="transparent")
         pgrid.pack(fill="x")
-        tk.Label(pgrid, text="采样间隔(秒)", bg=CARD, fg=TEXT, width=12, anchor="w", font=("Microsoft YaHei UI", 8)).grid(row=0, column=0, sticky="w")
+        pgrid.grid_columnconfigure(1, weight=1)
+        pgrid.grid_columnconfigure(2, weight=1)
+        pgrid.grid_columnconfigure(3, weight=0)
+        ctk.CTkLabel(pgrid, text="采样间隔（秒）", width=96, anchor="w", font=self.f_label, text_color=TEXT).grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=(0, 4))
         self.interval_var = tk.StringVar(value="10")
-        tk.Spinbox(pgrid, from_=2, to=120, textvariable=self.interval_var, width=7, relief="solid", bd=1, font=("Microsoft YaHei UI", 8)).grid(
-            row=0, column=1, sticky="w", pady=1
-        )
+        interval_entry = self._entry(pgrid, self.interval_var, width=74)
+        interval_entry.grid(row=0, column=1, sticky="w", pady=(0, 4))
         self.auto_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(pgrid, text="登录时自动启动（无管理员权限）", variable=self.auto_var, bg=CARD, fg=TEXT,
-                       activebackground=CARD, selectcolor=CARD, font=("Microsoft YaHei UI", 8)).grid(row=0, column=2, columnspan=2, sticky="w", padx=10)
-        tk.Label(pgrid, text="AI 导出目录", bg=CARD, fg=TEXT, width=12, anchor="w", font=("Microsoft YaHei UI", 8)).grid(row=1, column=0, sticky="w")
+        self.auto_switch = ctk.CTkSwitch(
+            pgrid, text="登录时自动启动（无管理员权限）", variable=self.auto_var,
+            font=self.f_label, text_color=TEXT, fg_color="#DDD8EA", progress_color=ACCENT,
+            button_color="#FFFFFF", button_hover_color="#FFFFFF", switch_width=36, switch_height=19,
+        )
+        self.auto_switch.grid(row=0, column=2, columnspan=2, sticky="w", padx=(10, 0), pady=(0, 4))
+        ctk.CTkLabel(pgrid, text="AI 导出目录", width=96, anchor="w", font=self.f_label, text_color=TEXT).grid(
+            row=1, column=0, sticky="w", padx=(0, 8), pady=(0, 4))
         self.ai_var = tk.StringVar()
-        tk.Entry(pgrid, textvariable=self.ai_var, font=("Microsoft YaHei UI", 8), relief="solid", bd=1, highlightthickness=0).grid(
-            row=1, column=1, columnspan=2, sticky="ew", pady=1
-        )
-        tk.Button(pgrid, text="选择…", command=self.choose_ai_dir, bg="#eef2f7", fg=TEXT, relief="flat", padx=6,
-                  font=("Microsoft YaHei UI", 8)).grid(row=1, column=3, sticky="e", padx=(6, 0))
-        tk.Label(pgrid, text="排除应用", bg=CARD, fg=TEXT, width=12, anchor="w", font=("Microsoft YaHei UI", 8)).grid(row=2, column=0, sticky="w")
+        ai_entry = self._entry(pgrid, self.ai_var, width=200)
+        ai_entry.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 4))
+        self._button(pgrid, "选择…", self.choose_ai_dir, "secondary", width=64, height=32,
+                     font=self.f_button_small).grid(row=1, column=3, sticky="e", padx=(8, 0), pady=(0, 4))
+        ctk.CTkLabel(pgrid, text="排除应用", width=96, anchor="w", font=self.f_label, text_color=TEXT).grid(
+            row=2, column=0, sticky="w", padx=(0, 8), pady=(0, 4))
         self.exclude_apps_var = tk.StringVar()
-        tk.Entry(pgrid, textvariable=self.exclude_apps_var, font=("Microsoft YaHei UI", 8), relief="solid", bd=1, highlightthickness=0).grid(
-            row=2, column=1, columnspan=3, sticky="ew", pady=1
-        )
-        tk.Label(pgrid, text="排除域名", bg=CARD, fg=TEXT, width=12, anchor="w", font=("Microsoft YaHei UI", 8)).grid(row=3, column=0, sticky="w")
+        self._entry(pgrid, self.exclude_apps_var, width=200).grid(row=2, column=1, columnspan=3, sticky="ew", pady=(0, 4))
+        ctk.CTkLabel(pgrid, text="排除域名", width=96, anchor="w", font=self.f_label, text_color=TEXT).grid(
+            row=3, column=0, sticky="w", padx=(0, 8))
         self.exclude_domains_var = tk.StringVar()
-        tk.Entry(pgrid, textvariable=self.exclude_domains_var, font=("Microsoft YaHei UI", 8), relief="solid", bd=1, highlightthickness=0).grid(
-            row=3, column=1, columnspan=3, sticky="ew", pady=1
-        )
-        pgrid.columnconfigure(1, weight=1)
-        pgrid.columnconfigure(2, weight=1)
-        save_row = tk.Frame(pref, bg=CARD)
-        save_row.pack(fill="x", pady=(2, 0))
-        tk.Label(save_row, text="不截屏、不记键鼠；URL 去参数；敏感/排除项不采集。", bg=CARD, fg=MUTED,
-                 font=("Microsoft YaHei UI", 7), anchor="w").pack(side="left", fill="x", expand=True)
-        tk.Button(save_row, text="保存设置", command=self.save_settings, bg=GREEN, fg="white", relief="flat",
-                  font=("Microsoft YaHei UI", 8, "bold"), padx=10, pady=2, cursor="hand2").pack(side="right")
+        self._entry(pgrid, self.exclude_domains_var, width=200).grid(row=3, column=1, columnspan=3, sticky="ew")
+        save_row = ctk.CTkFrame(pref, fg_color="transparent")
+        save_row.pack(fill="x", pady=(8, 0))
+        ctk.CTkLabel(save_row, text="不截屏、不记键鼠；URL 去参数；敏感/排除项不采集。",
+                     font=self.f_small, text_color=MUTED, anchor="w").pack(side="left", fill="x", expand=True)
+        self._button(save_row, "保存设置", self.save_settings, "primary", width=92, height=34).pack(side="right")
 
         # 操作按钮
-        controls = tk.Frame(main, bg=BG)
-        controls.pack(fill="x", padx=14, pady=(1, 3))
-        for text, cmd, bg in [
-            ("暂停 1 小时", lambda: self.pause_for(3600), "#eef2f7"),
-            ("暂停今天", self.pause_today, "#eef2f7"),
-            ("恢复采集", self.resume, "#e9f7ed"),
-            ("立即检查连接", self._initial_health_check, "#eef2f7"),
-            ("打开数据目录", self.open_data_dir, "#eef2f7"),
-            ("退出", self.quit_app, "#fdecec"),
+        controls = ctk.CTkFrame(page, fg_color="transparent")
+        controls.pack(fill="x", pady=(1, 3))
+        for text, cmd, kind in [
+            ("暂停 1 小时", lambda: self.pause_for(3600), "soft"),
+            ("暂停今天", self.pause_today, "soft"),
+            ("恢复采集", self.resume, "success"),
+            ("立即检查连接", self._initial_health_check, "secondary"),
+            ("打开数据目录", self.open_data_dir, "secondary"),
+            ("退出", self.quit_app, "danger"),
         ]:
-            tk.Button(controls, text=text, command=cmd, bg=bg, fg=TEXT, relief="flat",
-                      font=("Microsoft YaHei UI", 8), padx=8, pady=3, cursor="hand2").pack(side="left", padx=(0, 5))
+            self._button(controls, text, cmd, kind, width=0, height=30,
+                         font=self.f_button_small).pack(side="left", padx=(0, 8))
 
         # 日志卡
-        log_card = self._card(main, "最近动态")
-        self.log_label = tk.Label(log_card, text="启动中…", bg=CARD, fg=MUTED, font=("Consolas", 8), anchor="w",
-                                  justify="left")
-        self.log_label.pack(fill="x")
+        log_card = self._card(page, "最近动态")
+        log_box = ctk.CTkFrame(log_card, fg_color=SUBTLE, corner_radius=10)
+        log_box.pack(fill="x")
+        self.log_label = ctk.CTkLabel(log_box, text="启动中…", font=self.f_mono, text_color=MUTED,
+                                      anchor="w", justify="left")
+        self.log_label.pack(fill="x", padx=12, pady=6)
 
-        footer = tk.Label(self.root, text="关闭窗口会隐藏到系统托盘，采集继续在后台运行 · 右键托盘图标可退出",
-                          bg=BG, fg=MUTED, font=("Microsoft YaHei UI", 7))
-        footer.pack(pady=(0, 4))
+        footer = ctk.CTkLabel(page, text="关闭窗口会隐藏到系统托盘，采集继续在后台运行 · 右键托盘图标可退出",
+                              font=self.f_small, text_color=MUTED)
+        footer.pack(pady=(2, 0))
 
     # ------------------------------------------------------------ Config / actions
     def _timeline_url(self) -> str:
@@ -219,7 +312,7 @@ class DesktopApp:
         self.exclude_domains_var.set(", ".join(self.cfg.get("exclude_domains") or []))
         token = agent.get_config_token(self.cfg)
         dev = self.cfg.get("device_id") or ""
-        self.device_label.config(text=f"设备 {dev}" if token and dev else ("已配置令牌" if token else "未配对"))
+        self.device_label.configure(text=f"设备 {dev}" if token and dev else ("已配置令牌" if token else "未配对"))
         self._update_pause_label()
 
     def _collect_settings(self) -> dict[str, Any]:
@@ -304,10 +397,10 @@ class DesktopApp:
     def _update_pause_label(self) -> None:
         if self._is_paused():
             until = datetime.fromtimestamp(float(agent.load_config().get("paused_until") or 0))
-            self.stats_label.config(text=f"最近上传：— · 队列：— · 暂停至 {until.strftime('%H:%M')}")
+            self.stats_label.configure(text=f"最近上传：— · 队列：— · 暂停至 {until.strftime('%H:%M')}")
         else:
             if self.status_queue.empty():
-                self.stats_label.config(text="最近上传：— · 队列：0 · 暂停：否")
+                self.stats_label.configure(text="最近上传：— · 队列：0 · 暂停：否")
 
     def _make_args(self) -> argparse.Namespace:
         cfg = agent.load_config()
@@ -329,6 +422,7 @@ class DesktopApp:
         cfg = agent.load_config()
         hub = str(cfg.get("hub_url") or "").rstrip("/")
         token = agent.get_config_token(cfg)
+
         def work() -> None:
             try:
                 health = agent.hub_health(hub)
@@ -337,19 +431,28 @@ class DesktopApp:
                 device_name = (me.get("auth") or {}).get("device_name") or str(cfg.get("device_name") or "")
                 device_id = (me.get("auth") or {}).get("device_id") or str(cfg.get("device_id") or "")
                 label = f"{device_name}（{device_id}）" if device_name and device_id else (device_name or device_id)
+
                 def on_ok() -> None:
                     self._set_pill(True, f"● 已连接 · {health.get('api_version', '')}")
                     if label:
-                        self.device_label.config(text=label)
+                        self.device_label.configure(text=label)
+
                 self.root.after(0, on_ok)
             except Exception as exc:
-                self._last_health = f"连接失败"
+                self._last_health = "连接失败"
                 self.root.after(0, lambda: self._set_pill(False, "● 连接失败"))
                 self.root.after(0, lambda: self._log(f"连接检查失败：{str(exc)[:80]}"))
+
         threading.Thread(target=work, daemon=True).start()
 
-    def _set_pill(self, ok: bool, text: str) -> None:
-        self.pill.config(text=text, bg="#e9f7ed" if ok else "#fdf1e3", fg=GREEN if ok else "#c76a15")
+    def _set_pill(self, ok: bool, text: str, neutral: bool = False) -> None:
+        if neutral:
+            fg, tc = ACCENT_SOFT, ACCENT
+        elif ok:
+            fg, tc = SUCCESS_SOFT, SUCCESS
+        else:
+            fg, tc = WARN_SOFT, WARN
+        self.pill.configure(text=text, fg_color=fg, text_color=tc)
 
     def _start_worker(self) -> None:
         if self.worker and self.worker.is_alive():
@@ -358,7 +461,7 @@ class DesktopApp:
         args = self._make_args()
         if not args.token:
             self._log("尚未配对：请输入 Hub 地址与 6 位配对码，或使用本机已配置的设备令牌")
-            self._set_pill(False, "● 未配对")
+            self._set_pill(False, "● 未配对", neutral=True)
             return
 
         def on_status(st: dict[str, Any]) -> None:
@@ -384,9 +487,9 @@ class DesktopApp:
                 break
         if latest:
             paused = latest.get("paused")
-            self.current_label.config(text=f"当前窗口：{latest.get('win', '—')}  {latest.get('title', '')[:80]}")
+            self.current_label.configure(text=f"当前窗口：{latest.get('win', '—')}  {latest.get('title', '')[:80]}")
             q = latest.get("queue_size", 0)
-            self.stats_label.config(
+            self.stats_label.configure(
                 text=f"最近采样：{latest.get('time', '—')} · 已上传 {latest.get('accepted', 0)} · 队列 {q} · 暂停：{'是' if paused else '否'}"
             )
             flushed = latest.get("flushed", 0)
@@ -402,9 +505,9 @@ class DesktopApp:
     def _log(self, text: str) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
         self._logs.insert(0, f"[{stamp}] {text}")
-        self._logs = self._logs[:6]
+        self._logs = self._logs[:3]
         if hasattr(self, "log_label"):
-            self.log_label.config(text="\n".join(self._logs))
+            self.log_label.configure(text="\n".join(self._logs))
 
     def open_data_dir(self) -> None:
         target = agent.STATE_DIR if agent.STATE_DIR.exists() else Path.home()
@@ -416,8 +519,9 @@ class DesktopApp:
             return
         image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         draw = ImageDraw.Draw(image)
-        draw.ellipse((4, 4, 60, 60), fill=GREEN)
-        draw.text((21, 15), "P", fill="white")
+        draw.rounded_rectangle((4, 4, 60, 60), radius=16, fill=ACCENT)
+        pts = [(0.20, 0.52), (0.36, 0.52), (0.44, 0.32), (0.55, 0.70), (0.64, 0.48), (0.80, 0.48)]
+        draw.line([(x * 64, y * 64) for x, y in pts], fill="#FFFFFF", width=5, joint="curve")
         menu = pystray.Menu(
             pystray.MenuItem("显示主窗口", lambda icon, item: self.root.after(0, self.show_window), default=True),
             pystray.MenuItem("暂停 1 小时", lambda icon, item: self.root.after(0, lambda: self.pause_for(3600))),
@@ -502,10 +606,10 @@ def main() -> int:
             messagebox.showinfo(APP_NAME, "PFC Desktop 已在运行（查看系统托盘图标）。")
             tmp.destroy()
         return 0
-    if tk is None:
-        print("缺少 tkinter，无法启动桌面窗口", file=sys.stderr)
+    if ctk is None or tk is None:
+        print("缺少 customtkinter / tkinter，无法启动桌面窗口", file=sys.stderr)
         return 2
-    root = tk.Tk()
+    root = ctk.CTk()
     DesktopApp(root, minimized=args.minimized)
     root.mainloop()
     return 0

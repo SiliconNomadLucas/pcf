@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="pfc_green">#2F9E44</color>
-    <color name="pfc_green_dark">#143D28</color>
-    <color name="pfc_bg">#F4F6F8</color>
-    <color name="pfc_text">#1F2937</color>
-    <color name="pfc_muted">#6B7280</color>
-    <color name="pfc_border">#E5E7EB</color>
-    <color name="ic_launcher_background">#2F9E44</color>
+    <color name="pfc_purple">#6D5BD0</color>
+    <color name="pfc_purple_soft">#EFEAFF</color>
+    <color name="pfc_green">#17945B</color>
+    <color name="pfc_bg">#F8F7FC</color>
+    <color name="pfc_text">#1D1B2C</color>
+    <color name="pfc_muted">#77738A</color>
+    <color name="pfc_border">#E8E5F0</color>
+    <color name="ic_launcher_background">#6D5BD0</color>
 </resources>

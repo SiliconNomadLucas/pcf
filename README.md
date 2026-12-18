@@ -492,7 +492,7 @@ python desktop\pfc_desktop_agent.py --once --hub-url http://127.0.0.1:8765 --tok
 | --- | --- | --- |
 | Obsidian 插件 | `0.2.0`；已部署真实 Vault（`main.js` `d6ca6481…`、`styles.css` `30fe5c8c…`、`manifest.json` `bd560051…`） | `npm run verify` **218/218**；真实 Obsidian 1.15.1 隔离 E2E **62/62**，0 运行/控制台错误；任务/项目/标签/备注/时间轴归档 Markdown-first |
 | PFC Hub（ECS） | `0.2.0`；`https://siliconnomad.cn/pfc/`；`/opt/pfc/hub/pfc_hub.py` `9e92776c…` | 单测 **12/12**；`pfcctl verify` 8/8；修复 `/pfc/` 子路径脚本 404；每日 03:30 cron 备份 + 保留 30 份；备份恢复验证通过；服务重启恢复通过 |
-| Windows 桌面程序 | `0.2.0`；`C:\Users\Lucas\AppData\Local\PFC\PFC Desktop.exe`（19,619,078 B，`01351bb2…`） | 单测 **5/5**；修复设置变更不重启采集、设备标签被覆盖、空闲不补传离线队列、状态非原子写、日志无限增长；真实 exe UI 与远程上报 `accepted=1` |
-| Android APK | `0.2.0`；`release/PFC-Android-0.2.0.apk`（53,901 B，`a45e1761…`；versionCode 3） | 单测兼容构建、签名校验通过；模拟器 API 34 实测连接、权限 6/6、手动采集、提醒安排/取消（清除旧闹钟）、到点真实通知；无 FATAL |
+| Windows 桌面程序 | `0.2.0`；`C:\Users\Lucas\AppData\Local\PFC\PFC Desktop.exe`（20,252,823 B，`14cb95e3…`） | 单测 **8/8**；UI 统一为 CustomTkinter 浅色紫色主题（脉冲图标、卡片、胶囊、主题日志）；修复设置变更不重启采集、设备标签被覆盖、空闲不补传离线队列、状态非原子写、日志无限增长；真实 exe UI 与远程上报 `accepted=1` |
+| Android APK | `0.2.0`；`release/PFC-Android-0.2.0.apk`（62,093 B，`ac691b73…`；versionCode 3） | 签名校验通过；UI 统一为浅色紫色主题（紫色主按钮/页签/Switch、四色统计、浅色状态栏、紫色脉冲启动图标）；模拟器 API 34 实测连接、权限 6/6、手动采集、提醒安排（到点通知）→清空 0 项无残留、无 FATAL |
 
-稳定版重点修复：远程看板子路径资源、Hub 每日备份与恢复、设备 ID 绑定、桌面配置/队列/状态/日志健壮性、Android 过期闹钟取消与版本统一。所有界面不显示“即将推出”占位；AI 仍默认关闭、零自动写入；Markdown 数据格式保持兼容。实体手机/国产 ROM 保活、Android 真实第三方通知正文采集、健康睡眠与自动录音仍为后续计划，详见验收记录第 4 节。
+稳定版重点修复：远程看板子路径资源、Hub 每日备份与恢复、设备 ID 绑定、桌面配置/队列/状态/日志健壮性、Android 过期闹钟取消与版本统一。随后完成桌面与 Android UI 风格统一，对齐插件的浅色紫色卡片体系（详见验收记录第 4 节）。所有界面不显示“即将推出”占位；AI 仍默认关闭、零自动写入；Markdown 数据格式保持兼容。实体手机/国产 ROM 保活、Android 真实第三方通知正文采集、健康睡眠与自动录音仍为后续计划，详见验收记录第 4 节。

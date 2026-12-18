@@ -6,9 +6,14 @@ import android.app.AppOpsManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -49,20 +54,24 @@ import java.util.concurrent.Executors;
 
 /** Single-activity native Android client for PFC Hub. */
 public final class MainActivity extends android.app.Activity {
-    private static final int C_BG = Color.parseColor("#F4F6F8");
+    // 与 Obsidian 插件统一的设计 token（浅色主题）
+    private static final int C_BG = Color.parseColor("#F8F7FC");
     private static final int C_CARD = Color.WHITE;
-    private static final int C_TEXT = Color.parseColor("#1F2937");
-    private static final int C_MUTED = Color.parseColor("#6B7280");
-    private static final int C_GREEN = Color.parseColor("#2F9E44");
-    private static final int C_GREEN_DARK = Color.parseColor("#143D28");
-    private static final int C_GREEN_SOFT = Color.parseColor("#E9F7ED");
-    private static final int C_ORANGE = Color.parseColor("#C76A15");
-    private static final int C_ORANGE_SOFT = Color.parseColor("#FDF1E3");
-    private static final int C_BORDER = Color.parseColor("#E5E7EB");
-    private static final int C_SUBTLE = Color.parseColor("#F8F9FB");
+    private static final int C_TEXT = Color.parseColor("#1D1B2C");
+    private static final int C_MUTED = Color.parseColor("#77738A");
+    private static final int C_GREEN = Color.parseColor("#17945B");
+    private static final int C_GREEN_SOFT = Color.parseColor("#E8F7EE");
+    private static final int C_ORANGE = Color.parseColor("#C27A1A");
+    private static final int C_ORANGE_SOFT = Color.parseColor("#FCF1E4");
+    private static final int C_BORDER = Color.parseColor("#E8E5F0");
+    private static final int C_DIVIDER = Color.parseColor("#EFECF5");
+    private static final int C_SUBTLE = Color.parseColor("#F5F3FA");
     private static final int C_PURPLE = Color.parseColor("#6D5BD0");
-    private static final int C_BLUE = Color.parseColor("#2D6CDF");
-    private static final int C_TEAL = Color.parseColor("#0F766E");
+    private static final int C_PURPLE_SOFT = Color.parseColor("#EFEAFF");
+    private static final int C_DANGER = Color.parseColor("#C24156");
+    private static final int C_DANGER_SOFT = Color.parseColor("#FDECEE");
+    private static final int C_BLUE = Color.parseColor("#4A78E6");
+    private static final int C_TEAL = Color.parseColor("#158F84");
     private static final int REQ_LOCATION = 1001;
     private static final int REQ_NOTIFICATION = 1002;
     private static final DateTimeFormatter HHMM = DateTimeFormatter.ofPattern("HH:mm");
@@ -118,12 +127,12 @@ public final class MainActivity extends android.app.Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Window window = getWindow();
-        window.setStatusBarColor(C_GREEN_DARK);
+        window.setStatusBarColor(C_BG);
         window.setNavigationBarColor(Color.WHITE);
         if (Build.VERSION.SDK_INT >= 26) {
             View decor = window.getDecorView();
             int flags = decor.getSystemUiVisibility();
-            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
             decor.setSystemUiVisibility(flags);
         }
         setContentView(buildRoot());
@@ -240,37 +249,105 @@ public final class MainActivity extends android.app.Activity {
     }
 
     private TextView button(String label, boolean primary) {
-        TextView tv = text(label, 13f, primary ? Color.WHITE : C_TEXT, true);
+        return button(label, primary ? "primary" : "secondary");
+    }
+
+    private TextView button(String label, String kind) {
+        int bg;
+        int fg;
+        int stroke;
+        if ("primary".equals(kind)) {
+            bg = C_PURPLE;
+            fg = Color.WHITE;
+            stroke = 0;
+        } else if ("outline".equals(kind)) {
+            bg = Color.WHITE;
+            fg = C_PURPLE;
+            stroke = C_PURPLE;
+        } else if ("danger".equals(kind)) {
+            bg = C_DANGER_SOFT;
+            fg = C_DANGER;
+            stroke = 0;
+        } else {
+            bg = Color.WHITE;
+            fg = C_TEXT;
+            stroke = C_BORDER;
+        }
+        TextView tv = text(label, 13f, fg, true);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(13), dp(10), dp(13), dp(10));
+        tv.setPadding(dp(13), dp(9), dp(13), dp(9));
         tv.setMinHeight(dp(40));
-        tv.setBackground(primary
-                ? rounded(C_GREEN, 10f, 0, 0)
-                : rounded(Color.WHITE, 10f, C_BORDER, 1f));
+        tv.setBackground(stroke != 0 ? rounded(bg, 10f, stroke, 1f) : rounded(bg, 10f, 0, 0));
         tv.setClickable(true);
         tv.setFocusable(true);
         return tv;
     }
 
+    private StateListDrawable inputBackground() {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused}, rounded(Color.WHITE, 10f, C_PURPLE, 1.5f));
+        states.addState(new int[]{}, rounded(Color.WHITE, 10f, C_BORDER, 1f));
+        return states;
+    }
+
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(dp(14), dp(14), dp(14), dp(14));
+        c.setPadding(dp(16), dp(15), dp(16), dp(15));
         c.setBackground(rounded(C_CARD, 14f, C_BORDER, 1f));
-        c.setElevation(dp(1));
+        c.setElevation(dp(0.5f));
         LinearLayout.LayoutParams lp = matchWrap();
-        lp.setMargins(dp(12), dp(8), dp(12), dp(2));
+        lp.setMargins(dp(12), dp(7), dp(12), dp(2));
         c.setLayoutParams(lp);
         return c;
     }
 
     private View divider() {
         View v = new View(this);
-        v.setBackgroundColor(Color.parseColor("#EEF0F2"));
+        v.setBackgroundColor(C_DIVIDER);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
-        lp.setMargins(0, dp(10), 0, dp(10));
+        lp.setMargins(0, dp(8), 0, dp(8));
         v.setLayoutParams(lp);
         return v;
+    }
+
+    /** 与插件时间轴顶部图标一致的淡紫脉冲图标块。 */
+    private final class PulseIconView extends View {
+        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        PulseIconView() {
+            super(MainActivity.this);
+            bgPaint.setColor(C_PURPLE_SOFT);
+            bgPaint.setStyle(Paint.Style.FILL);
+            linePaint.setColor(C_PURPLE);
+            linePaint.setStyle(Paint.Style.STROKE);
+            linePaint.setStrokeWidth(dp(2.1f));
+            linePaint.setStrokeCap(Paint.Cap.ROUND);
+            linePaint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int size = dp(42);
+            setMeasuredDimension(size, size);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            canvas.drawRoundRect(0, 0, w, h, dp(12), dp(12), bgPaint);
+            float[][] pts = {{0.20f, 0.52f}, {0.36f, 0.52f}, {0.44f, 0.32f},
+                    {0.55f, 0.70f}, {0.64f, 0.46f}, {0.80f, 0.46f}};
+            Path p = new Path();
+            for (int i = 0; i < pts.length; i++) {
+                float x = pts[i][0] * w;
+                float y = pts[i][1] * h;
+                if (i == 0) p.moveTo(x, y); else p.lineTo(x, y);
+            }
+            canvas.drawPath(p, linePaint);
+        }
     }
 
     private LinearLayout buildRoot() {
@@ -278,15 +355,25 @@ public final class MainActivity extends android.app.Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(C_BG);
 
-        // Header
+        // Header：浅色背景 + 淡紫图标块 + 标题/副标题 + 版本胶囊（对齐插件顶部）
         LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
-        header.setBackgroundColor(C_GREEN_DARK);
-        header.setPadding(dp(18), dp(14), dp(18), dp(14));
-        TextView title = text("PFC", 22f, Color.WHITE, true);
-        TextView subtitle = text("外置前额叶 · Android 客户端", 11.5f, Color.parseColor("#B7E4C7"), false);
-        header.addView(title);
-        header.addView(subtitle);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setBackgroundColor(C_BG);
+        header.setPadding(dp(18), dp(12), dp(18), dp(10));
+        header.addView(new PulseIconView());
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams titleLp = weightParams(1f);
+        titleLp.setMargins(dp(12), 0, dp(8), 0);
+        titleCol.setLayoutParams(titleLp);
+        titleCol.addView(text("PFC", 21f, C_TEXT, true));
+        titleCol.addView(text("外置前额叶 · Android 客户端", 11.5f, C_MUTED, false));
+        header.addView(titleCol);
+        TextView ver = text("v0.2.0", 10.5f, C_PURPLE, true);
+        ver.setPadding(dp(9), dp(4), dp(9), dp(4));
+        ver.setBackground(rounded(C_PURPLE_SOFT, 999f, 0, 0));
+        header.addView(ver);
         root.addView(header);
 
         contentHost = new FrameLayout(this);
@@ -303,12 +390,15 @@ public final class MainActivity extends android.app.Activity {
             contentHost.addView(sv);
         }
 
-        // Bottom tabs
+        // Bottom tabs（白色底 + 顶部细分隔线 + 淡紫激活胶囊）
+        View tabLine = new View(this);
+        tabLine.setBackgroundColor(C_DIVIDER);
+        root.addView(tabLine, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         tabs.setBackgroundColor(Color.WHITE);
-        tabs.setElevation(dp(10));
-        tabs.setPadding(dp(8), dp(6), dp(8), dp(8));
+        tabs.setElevation(dp(6));
+        tabs.setPadding(dp(10), dp(7), dp(10), dp(8));
         String[] labels = {"今日", "采集", "设置"};
         for (int i = 0; i < 3; i++) {
             final int index = i;
@@ -408,14 +498,16 @@ public final class MainActivity extends android.app.Activity {
         tlMeta = text("加载中…", 11f, C_MUTED, false);
         tlTitleCol.addView(tlMeta);
         tlHead.addView(tlTitleCol);
-        TextView refresh = button("刷新", false);
+        TextView refresh = button("刷新", "outline");
         refresh.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        refresh.setPadding(dp(12), dp(8), dp(12), dp(8));
+        refresh.setPadding(dp(12), dp(7), dp(12), dp(7));
         refresh.setOnClickListener(v -> loadTimeline(true));
         tlHead.addView(refresh);
         tlCard.addView(tlHead);
 
-        tlGaps = text("", 11f, C_ORANGE, false);
+        tlGaps = text("", 11.5f, C_ORANGE, false);
+        tlGaps.setPadding(dp(10), dp(6), dp(10), dp(6));
+        tlGaps.setBackground(rounded(C_ORANGE_SOFT, 9f, 0, 0));
         LinearLayout.LayoutParams gapsLp = matchWrap();
         gapsLp.setMargins(0, dp(8), 0, 0);
         tlGaps.setLayoutParams(gapsLp);
@@ -455,6 +547,12 @@ public final class MainActivity extends android.app.Activity {
         titleCol.addView(collectStatusText);
         row.addView(titleCol);
         autoSwitch = new Switch(this);
+        autoSwitch.setThumbTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{C_PURPLE, Color.parseColor("#C9C3DA")}));
+        autoSwitch.setTrackTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{C_PURPLE_SOFT, Color.parseColor("#E5E1EE")}));
         autoSwitch.setChecked(AppConfig.autoCollect(this));
         autoSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (bindingAuto) return;
@@ -626,7 +724,7 @@ public final class MainActivity extends android.app.Activity {
         pairBtn.setLayoutParams(weightParams(1f));
         pairBtn.setOnClickListener(v -> doPair());
         pairActions.addView(pairBtn);
-        TextView clearBtn = button("清除令牌", false);
+        TextView clearBtn = button("清除令牌", "danger");
         LinearLayout.LayoutParams clearLp = weightParams(1f);
         clearLp.setMargins(dp(8), 0, 0, 0);
         clearBtn.setLayoutParams(clearLp);
@@ -656,8 +754,9 @@ public final class MainActivity extends android.app.Activity {
         e.setHintTextColor(Color.parseColor("#9CA3AF"));
         e.setInputType(inputType);
         e.setSingleLine(true);
-        e.setPadding(dp(11), dp(9), dp(11), dp(9));
-        e.setBackground(rounded(Color.WHITE, 9f, C_BORDER, 1f));
+        e.setMinHeight(dp(44));
+        e.setPadding(dp(12), dp(9), dp(12), dp(9));
+        e.setBackground(inputBackground());
         return e;
     }
 
@@ -682,9 +781,9 @@ public final class MainActivity extends android.app.Activity {
         for (int i = 0; i < 3; i++) {
             scrollViews[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
             tabViews[i].setBackground(i == index
-                    ? rounded(C_GREEN_SOFT, 11f, 0, 0)
-                    : rounded(Color.TRANSPARENT, 11f, 0, 0));
-            tabViews[i].setTextColor(i == index ? C_GREEN : C_MUTED);
+                    ? rounded(C_PURPLE_SOFT, 12f, 0, 0)
+                    : rounded(Color.TRANSPARENT, 12f, 0, 0));
+            tabViews[i].setTextColor(i == index ? C_PURPLE : C_MUTED);
         }
         if (index == 0) {
             if (!timelineLoading) loadTimeline(false);
@@ -1166,7 +1265,10 @@ public final class MainActivity extends android.app.Activity {
         } else {
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.optJSONObject(i);
-                if (item != null) timelineList.addView(timelineRow(item));
+                if (item != null) {
+                    timelineList.addView(timelineRow(item));
+                    if (i < items.length() - 1) timelineList.addView(divider());
+                }
             }
         }
 
@@ -1195,8 +1297,8 @@ public final class MainActivity extends android.app.Activity {
 
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.addView(statBox("睡眠", sleep < 0 ? "无数据" : duration(sleep), halfStat(true)));
-        row1.addView(statBox("手机使用", phone <= 0 ? "无数据" : duration(phone), halfStat(false)));
+        row1.addView(statBox("睡眠", sleep < 0 ? "无数据" : duration(sleep), C_BLUE, halfStat(true)));
+        row1.addView(statBox("手机使用", phone <= 0 ? "无数据" : duration(phone), C_PURPLE, halfStat(false)));
         statsContainer.addView(row1);
 
         LinearLayout row2 = new LinearLayout(this);
@@ -1204,8 +1306,8 @@ public final class MainActivity extends android.app.Activity {
         LinearLayout.LayoutParams lp2 = matchWrap();
         lp2.setMargins(0, dp(8), 0, 0);
         row2.setLayoutParams(lp2);
-        row2.addView(statBox("待办完成", tasksTotal < 0 ? "无数据" : tasksDone + "/" + tasksTotal, halfStat(true)));
-        row2.addView(statBox("录音", voice + " 条", halfStat(false)));
+        row2.addView(statBox("待办完成", tasksTotal < 0 ? "无数据" : tasksDone + "/" + tasksTotal, C_ORANGE, halfStat(true)));
+        row2.addView(statBox("录音", voice + " 条", C_GREEN, halfStat(false)));
         statsContainer.addView(row2);
     }
 
@@ -1215,14 +1317,14 @@ public final class MainActivity extends android.app.Activity {
         return lp;
     }
 
-    private LinearLayout statBox(String label, String value, LinearLayout.LayoutParams lp) {
+    private LinearLayout statBox(String label, String value, int valueColor, LinearLayout.LayoutParams lp) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(11), dp(10), dp(11), dp(10));
-        box.setBackground(rounded(C_SUBTLE, 10f, 0, 0));
+        box.setPadding(dp(12), dp(11), dp(12), dp(11));
+        box.setBackground(rounded(C_SUBTLE, 12f, 0, 0));
         box.setLayoutParams(lp);
         box.addView(text(label, 11f, C_MUTED, false));
-        TextView v = text(value, 16f, C_TEXT, true);
+        TextView v = text(value, 16f, valueColor, true);
         LinearLayout.LayoutParams vLp = matchWrap();
         vLp.setMargins(0, dp(3), 0, 0);
         v.setLayoutParams(vLp);
@@ -1233,7 +1335,7 @@ public final class MainActivity extends android.app.Activity {
     private View timelineRow(JSONObject item) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(9), 0, dp(9));
+        row.setPadding(0, dp(8), 0, dp(8));
 
         String start = item.optString("start", "");
         String end = item.optString("end", "");

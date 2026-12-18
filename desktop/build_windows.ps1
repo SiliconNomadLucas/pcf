@@ -9,6 +9,7 @@ if (-not $Python) {
 & $Python -m PyInstaller --noconfirm --clean --onefile --windowed `
     --name "PFC Desktop" `
     --icon "pfc.ico" `
+    --collect-all customtkinter `
     --hidden-import pystray._win32 `
     --hidden-import PIL._tkinter_finder `
     pfc_desktop_app.py

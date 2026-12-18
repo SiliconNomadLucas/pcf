@@ -2,6 +2,8 @@
 
 Windows 桌面托盘程序，事件契约与 `contracts/v0/CONTRACTS.md` 一致。已实现：桌面 GUI + 系统托盘、DPAPI 加密保存设备令牌、离线队列加密与 7 天保留、窗口隐私过滤、Chrome / Edge / Firefox 历史只读采集、开机自启。
 
+界面与 Obsidian 插件统一风格：浅色底 `#F8F7FC`、白色圆角卡片、淡紫强调色 `#6D5BD0`、脉冲图标块、状态胶囊与浅色输入框/按钮；使用 CustomTkinter 实现，支持系统 DPI 缩放与滚动。桌面与 Android 的共享色板由 `desktop/tests/test_ui_style.py` 守卫。
+
 ## 特点
 
 - **前台窗口**：应用名、窗口标题、空闲秒数（`GetForegroundWindow` / `GetLastInputInfo`）；不截屏、不记录键盘输入、不读剪贴板。
@@ -35,7 +37,7 @@ python desktop\pfc_desktop_agent.py --once --hub-url https://siliconnomad.cn/pfc
 
 ## 打包 Windows 单文件 exe
 
-要求：Windows + Python 3.12（需包含 Tk）+ `pip install -r desktop\requirements-desktop.txt`。
+要求：Windows + Python 3.12（需包含 Tk）+ `pip install -r desktop\requirements-desktop.txt`（已包含 `customtkinter>=5.2`，PyInstaller 需 `--collect-all customtkinter`，构建脚本已配置）。
 
 ```powershell
 python -m pip install -r desktop\requirements-desktop.txt
