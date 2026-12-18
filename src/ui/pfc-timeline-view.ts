@@ -501,6 +501,7 @@ export class PfcTimelinePanel {
     agentPanel.appendChild(agentHead);
     agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-ai-meta', attrs: { 'data-role': 'tl-agent-meta' } }));
     agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-agent-schedule', attrs: { 'data-role': 'tl-agent-schedule' } }));
+    agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-agent-budget', attrs: { 'data-role': 'tl-agent-budget' } }));
     agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-body', attrs: { 'data-role': 'tl-agent-body' } }));
     side.appendChild(agentPanel);
 
@@ -1469,6 +1470,7 @@ export class PfcTimelinePanel {
     const doc = panel.ownerDocument;
     const meta = this.q('tl-agent-meta');
     const scheduleEl = this.q('tl-agent-schedule');
+    const budgetEl = this.q('tl-agent-budget');
     const countEl = this.q('tl-agent-count');
     const body = this.q('tl-agent-body');
     if (!body) return;
@@ -1492,6 +1494,27 @@ export class PfcTimelinePanel {
         }
         const profileText = info.profile.documents > 0 ? `画像 ${info.profile.documents} 篇` : '画像未同步';
         scheduleEl.textContent = `${statusText} · ${profileText}`;
+      }
+    }
+    if (budgetEl) {
+      const budget = hubReady && agent.statusInfo ? agent.statusInfo.day_budget : null;
+      if (!budget) {
+        budgetEl.textContent = '';
+        budgetEl.removeAttribute('data-remaining-minutes');
+      } else {
+        const parts = [
+          `今日剩余可安排约 ${fmtDur(budget.remaining_minutes)}`,
+          `日程约 ${fmtDur(budget.calendar_minutes)}`,
+          `已排任务约 ${fmtDur(budget.scheduled_task_minutes)}`,
+        ];
+        let budgetText = `${parts[0]}（${parts[1]} / ${parts[2]}`;
+        if (budget.untimed_scheduled_tasks > 0) {
+          budgetText += `；${budget.untimed_scheduled_tasks} 项今日任务无估时，按 ${budget.default_task_minutes} 分钟估算`;
+        } else if (budget.untimed_open_tasks > 0) {
+          budgetText += `；${budget.untimed_open_tasks} 项未完成任务无估时，按 ${budget.default_task_minutes} 分钟估算`;
+        }
+        budgetEl.textContent = `${budgetText}）`;
+        budgetEl.setAttribute('data-remaining-minutes', String(budget.remaining_minutes));
       }
     }
     clearNode(body);

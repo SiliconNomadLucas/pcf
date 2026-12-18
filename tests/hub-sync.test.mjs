@@ -56,12 +56,12 @@ test('buildRemindersPayload：未来 14 天 alarm/start/due，跳过完成/归�
 test('buildPlanContextPayload：白名单字段、汇总统计、不含备注/附件/敏感字段且限制体积', () => {
   const now = new Date(2026, 11, 18, 10, 0, 0);
   const tasks = [
-    task({ pfcId: 'a', title: '重要任务', priority: 'high', due: '2026-12-17', project: '工作', tags: ['urgent'] }),
+    task({ pfcId: 'a', title: '重要任务', priority: 'high', due: '2026-12-17', project: '工作', tags: ['urgent'], timeEstimate: 45 }),
     task({ pfcId: 'b', title: '今日任务', scheduled: '2026-12-18', project: '工作' }),
     task({ pfcId: 'c', title: '未来任务', scheduled: '2026-12-22' }),
     task({ pfcId: 'd', title: '已完成任务', done: true }),
     task({ pfcId: 'e', title: '虚拟重复', done: false, repeatVirtual: true, scheduled: '2026-12-18' }),
-    task({ pfcId: 'f', title: '无日期' }),
+    task({ pfcId: 'f', title: '无日期', timeEstimate: 0 }),
   ];
   const payload = sync.buildPlanContextPayload(tasks, {
     projects: ['工作', '生活'],
@@ -74,6 +74,10 @@ test('buildPlanContextPayload：白名单字段、汇总统计、不含备注/�
   });
   assert.equal(payload.tasks.length, 4);
   assert.ok(payload.tasks.some((t) => t.id === 'a' && t.overdue && t.priority === 'high'));
+  assert.equal(payload.tasks.find((t) => t.id === 'a').time_estimate, 45, '任务估时应随计划上下文同步');
+  assert.equal(payload.tasks.find((t) => t.id === 'b').time_estimate, null, '未设置估时输出 null');
+  assert.equal(payload.tasks.find((t) => t.id === 'f').time_estimate, null, '0 分钟归一为 null');
+  assert.ok(payload.tasks.every((t) => 'time_estimate' in t));
   assert.equal(payload.projects.includes('工作'), true);
   assert.equal(payload.tags.includes('urgent'), true);
   const blob = JSON.stringify(payload);

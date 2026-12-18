@@ -37,6 +37,7 @@ export interface HubPlanTask {
   due: string | null;
   scheduled_time: string | null;
   due_time: string | null;
+  time_estimate: number | null;
   tags: string[];
   done: boolean;
   overdue: boolean;
@@ -163,6 +164,9 @@ export function buildPlanContextPayload(
     due: t.due ?? null,
     scheduled_time: t.scheduledTime ?? null,
     due_time: t.dueTime ?? null,
+    time_estimate: typeof t.timeEstimate === 'number' && Number.isFinite(t.timeEstimate) && t.timeEstimate > 0
+      ? Math.min(1440, Math.round(t.timeEstimate))
+      : null,
     tags: (t.tags ?? []).slice(0, 8).map((tag) => truncate(tag, 40)),
     done: false,
     overdue: Boolean(t.due && t.due < today),

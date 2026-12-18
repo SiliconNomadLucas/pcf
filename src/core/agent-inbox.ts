@@ -78,6 +78,20 @@ export interface AgentProfileStatus {
   updated_at: string | null;
 }
 
+export interface AgentDayBudget {
+  date: string;
+  capacity_minutes: number;
+  calendar_minutes: number;
+  scheduled_task_minutes: number;
+  scheduled_task_count: number;
+  untimed_scheduled_tasks: number;
+  remaining_minutes: number;
+  overdue_open_minutes: number;
+  unscheduled_open_minutes: number;
+  untimed_open_tasks: number;
+  default_task_minutes: number;
+}
+
 export interface AgentStatusResponse {
   date: string;
   enabled: boolean;
@@ -86,6 +100,7 @@ export interface AgentStatusResponse {
   today_run: AgentRunInfo | null;
   pending_proposals: number;
   profile: AgentProfileStatus;
+  day_budget: AgentDayBudget | null;
   server_time: string;
 }
 
@@ -503,6 +518,35 @@ function parseAgentRunInfo(raw: unknown): AgentRunInfo | null {
   };
 }
 
+export function parseAgentDayBudget(data: unknown): AgentDayBudget | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const src = data as Record<string, unknown>;
+  const date = asString(src.date, 20);
+  const capacityRaw = src.capacity_minutes;
+  if (!date || typeof capacityRaw !== 'number' || !Number.isFinite(capacityRaw) || capacityRaw <= 0) return null;
+  const capacity = Math.min(1440, Math.max(1, Math.round(capacityRaw)));
+  const nonNeg = (value: unknown, fallback = 0): number => (
+    typeof value === 'number' && Number.isFinite(value) && value >= 0
+      ? Math.round(value)
+      : fallback
+  );
+  const calendar = nonNeg(src.calendar_minutes);
+  const scheduled = nonNeg(src.scheduled_task_minutes);
+  return {
+    date,
+    capacity_minutes: capacity,
+    calendar_minutes: calendar,
+    scheduled_task_minutes: scheduled,
+    scheduled_task_count: nonNeg(src.scheduled_task_count),
+    untimed_scheduled_tasks: nonNeg(src.untimed_scheduled_tasks),
+    remaining_minutes: nonNeg(src.remaining_minutes, Math.max(0, capacity - calendar - scheduled)),
+    overdue_open_minutes: nonNeg(src.overdue_open_minutes),
+    unscheduled_open_minutes: nonNeg(src.unscheduled_open_minutes),
+    untimed_open_tasks: nonNeg(src.untimed_open_tasks),
+    default_task_minutes: nonNeg(src.default_task_minutes, 30) || 30,
+  };
+}
+
 export function parseAgentStatus(data: unknown): AgentStatusResponse | null {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
   const src = data as Record<string, unknown>;
@@ -543,6 +587,7 @@ export function parseAgentStatus(data: unknown): AgentStatusResponse | null {
         ? asString(rawProfile.updated_at, 40)
         : null,
     },
+    day_budget: parseAgentDayBudget(src.day_budget),
     server_time: asString(src.server_time, 40),
   };
 }

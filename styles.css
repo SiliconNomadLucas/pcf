@@ -9944,6 +9944,8 @@
 .pfc-tl-agent .pfc-tl-ai-actions { margin-bottom: 6px; }
 .pfc-tl-agent-schedule { margin: -2px 0 6px; font-size: 10.5px; line-height: 1.45; color: var(--pfc-tl-muted); }
 .pfc-tl-agent-schedule:empty { display: none; }
+.pfc-tl-agent-budget { margin: -4px 0 6px; font-size: 10.5px; line-height: 1.45; color: var(--pfc-tl-accent); }
+.pfc-tl-agent-budget:empty { display: none; }
 
 @media (max-width: 980px) {
   .pfc-tl-body { grid-template-columns: 1fr; }
