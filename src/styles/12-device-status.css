@@ -61,3 +61,25 @@
 .pfc-device-status__row.is-recent .pfc-device-status__state { color: var(--pfc-warning); }
 .pfc-device-status__row.is-offline .pfc-device-status__dot { background: var(--pfc-danger); opacity: 0.85; }
 .pfc-device-status__row.is-offline .pfc-device-status__state { color: var(--pfc-text-faint, var(--text-faint)); }
+.pfc-device-status__cta {
+  width: 100%;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--pfc-accent, var(--interactive-accent)) 45%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--pfc-accent, var(--interactive-accent)) 10%, transparent);
+  color: var(--pfc-accent, var(--interactive-accent));
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.pfc-device-status__cta:hover {
+  background: color-mix(in srgb, var(--pfc-accent, var(--interactive-accent)) 18%, transparent);
+}
+.pfc-device-status__hint {
+  margin-top: 4px;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--pfc-text-faint, var(--text-faint));
+}

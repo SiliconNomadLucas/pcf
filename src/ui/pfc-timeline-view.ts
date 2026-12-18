@@ -287,6 +287,7 @@ export class PfcTimelinePanel {
   private services: PluginServices;
   private embedded: boolean;
   private onAgentPendingChange?: (count: number) => void;
+  private onOpenTodo?: () => void;
   private hostEl: HTMLElement | null = null;
   private root: HTMLElement | null = null;
   private state: TimelineState;
@@ -298,10 +299,14 @@ export class PfcTimelinePanel {
   private winEl: Window | null = null;
   private aiCache = new Map<string, { proposals: AiProposal[]; generatedAt: number }>();
 
-  constructor(services: PluginServices, options: { embedded?: boolean; onAgentPendingChange?: (count: number) => void } = {}) {
+  constructor(
+    services: PluginServices,
+    options: { embedded?: boolean; onAgentPendingChange?: (count: number) => void; onOpenTodo?: () => void } = {},
+  ) {
     this.services = services;
     this.embedded = options.embedded === true;
     this.onAgentPendingChange = options.onAgentPendingChange;
+    this.onOpenTodo = options.onOpenTodo;
     this.state = {
       date: localDateStr(),
       timeline: null,
@@ -480,6 +485,8 @@ export class PfcTimelinePanel {
 
     root.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-banner', attrs: { 'data-role': 'tl-banner' } }));
 
+    root.appendChild(createEl(doc, 'section', { cls: 'pfc-tl-onboarding', attrs: { 'data-role': 'tl-onboarding' } }));
+
     root.appendChild(createEl(doc, 'section', { cls: 'pfc-tl-health', attrs: { 'data-role': 'tl-health' } }));
 
     const summary = createEl(doc, 'section', { cls: 'pfc-tl-summary', attrs: { 'data-role': 'tl-summary' } });
@@ -605,7 +612,10 @@ export class PfcTimelinePanel {
       if (latest) {
         await this.loadArchive(latest);
       } else {
-        this.state.error = `${this.state.offlineReason}，且 ${settings.traceFolder || 'PFC/trace'} 中还没有归档。请到设置页填写 Hub 地址与设备 Token。`;
+        this.state.error = '';
+        this.state.loading = false;
+        this.state.timeline = null;
+        this.state.source = null;
         this.render();
       }
       return;
@@ -844,6 +854,14 @@ export class PfcTimelinePanel {
     }
     if (action === 'tl-archive') {
       void this.archiveCurrent(true);
+      return;
+    }
+    if (action === 'tl-open-hub-settings') {
+      this.services.openPluginSettings?.();
+      return;
+    }
+    if (action === 'tl-open-todo') {
+      this.onOpenTodo?.();
       return;
     }
     if (action === 'tl-filter') {
@@ -2217,6 +2235,9 @@ export class PfcTimelinePanel {
     const settings = this.settings();
     const tl = this.state.timeline;
     const isToday = this.state.date === localDateStr();
+    const onboarding = (!settings.hubUrl || !settings.hubToken) && !tl;
+    this.root.classList.toggle('is-onboarding', onboarding);
+    this.renderOnboarding(onboarding);
 
     // status pill
     const status = this.q('tl-status');
@@ -2271,6 +2292,73 @@ export class PfcTimelinePanel {
     this.renderArchiveInfo();
   }
 
+  private renderOnboarding(show: boolean): void {
+    const box = this.q('tl-onboarding');
+    if (!box) return;
+    if (!show) {
+      clearNode(box);
+      return;
+    }
+    if (box.childElementCount > 0) return;
+    const doc = box.ownerDocument;
+    const card = createEl(doc, 'section', {
+      cls: 'pfc-tl-onboard',
+      attrs: { 'data-role': 'tl-onboard-card' },
+    });
+    const icon = createEl(doc, 'div', { cls: 'pfc-tl-onboard__icon' });
+    icon.appendChild(createIcon(doc, 'activity'));
+    card.appendChild(icon);
+    card.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-onboard__eyebrow', text: '可选 · 3 步开启' }));
+    card.appendChild(createEl(doc, 'h3', { cls: 'pfc-tl-onboard__title', text: '先连接 PFC Hub，解锁多端同步与 Agent' }));
+    card.appendChild(
+      createEl(doc, 'p', {
+        cls: 'pfc-tl-onboard__desc',
+        text: '当前是本地模式：左侧的待办、月历和「关于我」已经可以直接使用，不需要任何配置。连接 Hub 后，这里会显示睡眠、位置、设备和待办时间轴，也能让电脑、手机和外部 Agent 一起协作（Agent 的建议仍需你在时间轴里确认后才会写入）。',
+      }),
+    );
+    const steps = createEl(doc, 'ol', { cls: 'pfc-tl-onboard__steps' });
+    const stepDefs = [
+      ['填写 Hub 地址与设备 Token', '打开「设置 → 行程时间轴（PFC Hub）」粘贴部署者或 Agent 提供的地址与 Token；也可运行 pfcctl install-plugin --vault <Vault路径> --hub-url <地址> --token <Token> 一步写入。'],
+      ['测试连接并生成配对码', '点「测试连接」看到设备名即成功；再点「生成配对码」，在 Windows 桌面程序的「配对码」或 Android App「设置 → 6 位配对码」输入 6 位码，把电脑和手机加进来。'],
+      ['确认设备在线并查看时间轴', '回到左侧「设备在线」确认服务器、电脑、手机上线；之后这里会每 15 分钟自动刷新，归档只写入本地 PFC/trace。'],
+    ];
+    stepDefs.forEach(([title, detail], idx) => {
+      const li = createEl(doc, 'li', { cls: 'pfc-tl-onboard__step' });
+      li.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-onboard__step-no', text: String(idx + 1) }));
+      const text = createEl(doc, 'div', { cls: 'pfc-tl-onboard__step-text' });
+      text.appendChild(createEl(doc, 'strong', { text: title }));
+      text.appendChild(createEl(doc, 'span', { text: detail }));
+      li.appendChild(text);
+      steps.appendChild(li);
+    });
+    card.appendChild(steps);
+    const actions = createEl(doc, 'div', { cls: 'pfc-tl-onboard__actions' });
+    actions.appendChild(
+      createEl(doc, 'button', {
+        cls: 'pfc-tl-btn pfc-tl-btn--primary',
+        text: '打开 Hub 设置',
+        attrs: { type: 'button', 'data-action': 'tl-open-hub-settings' },
+      }),
+    );
+    if (this.onOpenTodo) {
+      actions.appendChild(
+        createEl(doc, 'button', {
+          cls: 'pfc-tl-btn',
+          text: '返回本地待办',
+          attrs: { type: 'button', 'data-action': 'tl-open-todo' },
+        }),
+      );
+    }
+    card.appendChild(actions);
+    card.appendChild(
+      createEl(doc, 'p', {
+        cls: 'pfc-tl-onboard__foot',
+        text: '只使用本地待办不需要 Hub，也不会向任何服务器上传数据。连接与配对都在设置页完成，不需要终端命令。',
+      }),
+    );
+    box.appendChild(card);
+  }
+
   private renderMap(): void {
     const box = this.root?.querySelector<HTMLElement>('[data-role="tl-map"]');
     if (!box) return;
@@ -2303,6 +2391,12 @@ export class PfcTimelinePanel {
   private renderHealthBar(): void {
     const box = this.q('tl-health');
     if (!box) return;
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      clearNode(box);
+      box.classList.remove('is-connected');
+      return;
+    }
     const doc = box.ownerDocument;
     const h = this.state.health;
     clearNode(box);

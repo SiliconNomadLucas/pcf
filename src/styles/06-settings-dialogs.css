@@ -186,6 +186,96 @@
   background: var(--interactive-accent-hover);
 }
 
+.pfc-settings .pfc-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* ---- Hub 首次连接引导：测试连接 / 生成 6 位配对码 ---- */
+.pfc-settings__section-body .pfc-setting-row--actions {
+  align-items: flex-start;
+}
+
+.pfc-settings__button-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pfc-hub-feedback-wrap:empty {
+  display: none;
+}
+
+.pfc-hub-feedback-wrap {
+  padding: 0 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pfc-hub-feedback {
+  padding: 8px 11px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s, 7px);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 12px);
+  line-height: 1.5;
+}
+
+.pfc-hub-feedback.is-ok {
+  border-color: color-mix(in srgb, var(--color-green, var(--interactive-accent)) 45%, transparent);
+  background: color-mix(in srgb, var(--color-green, var(--interactive-accent)) 10%, transparent);
+  color: var(--text-normal);
+}
+
+.pfc-hub-feedback.is-error {
+  border-color: color-mix(in srgb, var(--text-error) 45%, transparent);
+  background: color-mix(in srgb, var(--text-error) 9%, transparent);
+  color: var(--text-error);
+}
+
+.pfc-hub-pair {
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--interactive-accent) 45%, var(--background-modifier-border));
+  border-radius: var(--radius-m, 10px);
+  background: color-mix(in srgb, var(--interactive-accent) 7%, var(--background-secondary));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+
+.pfc-hub-pair__title {
+  font-size: var(--font-ui-small, 12.5px);
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.pfc-hub-pair__code {
+  font-family: var(--font-monospace, ui-monospace, monospace);
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  line-height: 1.25;
+  color: var(--text-normal);
+  user-select: all;
+}
+
+.pfc-hub-pair__meta {
+  font-size: var(--font-ui-smaller, 11.5px);
+  color: var(--text-muted);
+}
+
+.pfc-hub-pair__hint {
+  margin-top: 3px;
+  font-size: var(--font-ui-smaller, 11.5px);
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
 /* ---- 实体管理：项目状态徽标 ---- */
 .pfc-app .pfc-entity-status,
 .pfc-entity-dialog .pfc-entity-status {

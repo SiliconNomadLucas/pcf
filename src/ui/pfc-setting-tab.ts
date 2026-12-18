@@ -15,6 +15,11 @@ import { RECENTLY_DELETED_RETENTION_DAYS } from '../core/trash';
 import { importSourceLabel, parseImportText, planImportMerge, type ParsedImport } from '../core/data-import';
 import { getTodayDate } from '../domain/sp-views';
 import type { PfcSettingsHost } from '../core/settings-host';
+import {
+  describeHubConnection,
+  formatPairCodeExpiry,
+  type PairCodeResult,
+} from '../core/hub-onboarding';
 
 /**
  * 设置页（V010-06；V010-22 视觉精修 + 新设置项）：对齐 SP 分组卡片风格，
@@ -78,6 +83,10 @@ export class PfcSettingTab extends PluginSettingTab {
   private importFileName = '';
   private importBusy = false;
   private importError: string | null = null;
+  private hubBusy: 'test' | 'pair' | null = null;
+  private hubTest: { ok: boolean; text: string } | null = null;
+  private hubPairCode: PairCodeResult | null = null;
+  private hubPairError: string | null = null;
 
   constructor(
     app: App,
@@ -241,6 +250,41 @@ export class PfcSettingTab extends PluginSettingTab {
         checked: settings.hubAutoSync,
       }),
     );
+    hubSection.appendChild(
+      this.createNoteRow(
+        doc,
+        '第一次连接 Hub？',
+        '只使用本地待办时不需要 Hub，可直接留空。想同步电脑/手机与时间轴：① 请部署者或 Agent 完成 Hub 初始化，把 Hub 地址和设备 Token 填到上面（也可运行 pfcctl install-plugin --vault <Vault路径> --hub-url <地址> --token <Token> 一步写入）；② 点「测试连接」确认显示设备名；③ 连接成功后点「生成配对码」，在 Windows 桌面程序或 Android App 输入 6 位码即可。',
+        'hub-onboarding-steps',
+      ),
+    );
+    const hubCheckRow = make(doc, 'div', 'pfc-setting-row pfc-setting-row--actions');
+    hubCheckRow.setAttribute('data-role', 'hub-actions');
+    const hubCheckInfo = make(doc, 'div', 'pfc-setting-row__info');
+    hubCheckInfo.appendChild(make(doc, 'div', 'pfc-setting-label', '连接与配对'));
+    hubCheckInfo.appendChild(
+      make(
+        doc,
+        'div',
+        'pfc-setting-desc',
+        '先测试当前 Hub 地址与设备 Token 是否可用；连接成功后生成 6 位一次性配对码，供 Windows 电脑或 Android 手机配对（10 分钟内有效，只能使用一次）。',
+      ),
+    );
+    const hubCheckButtons = make(doc, 'div', 'pfc-settings__button-row');
+    const hubTestBtn = make(doc, 'button', 'pfc-btn', '测试连接');
+    hubTestBtn.setAttribute('type', 'button');
+    hubTestBtn.setAttribute('data-action', 'hub-test-connection');
+    const hubPairBtn = make(doc, 'button', 'pfc-btn pfc-btn--accent', '生成配对码');
+    hubPairBtn.setAttribute('type', 'button');
+    hubPairBtn.setAttribute('data-action', 'hub-create-pair-code');
+    hubCheckButtons.appendChild(hubTestBtn);
+    hubCheckButtons.appendChild(hubPairBtn);
+    hubCheckRow.appendChild(hubCheckInfo);
+    hubCheckRow.appendChild(hubCheckButtons);
+    hubSection.appendChild(hubCheckRow);
+    const hubFeedback = make(doc, 'div', 'pfc-hub-feedback-wrap');
+    hubFeedback.setAttribute('data-role', 'hub-feedback');
+    hubSection.appendChild(hubFeedback);
     cards.appendChild(hubSection);
 
     // ---- 按需 AI（可选，默认关闭） ----
@@ -657,6 +701,7 @@ export class PfcSettingTab extends PluginSettingTab {
       void this.handleClick(ev);
     });
     container.appendChild(root);
+    this.updateHubFeedback();
   }
 
   override hide(): void {
@@ -1251,6 +1296,12 @@ export class PfcSettingTab extends PluginSettingTab {
       if (key === 'taskFilePath') {
         target.value = saved.taskFilePath;
       }
+      if (key === 'hubUrl' || key === 'hubToken') {
+        this.hubTest = null;
+        this.hubPairCode = null;
+        this.hubPairError = null;
+        this.updateHubFeedback();
+      }
       this.setStatus('已保存并生效');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1297,6 +1348,14 @@ export class PfcSettingTab extends PluginSettingTab {
         this.settingsSearchQuery = '';
         this.refreshSettingsLayout();
       }
+      return;
+    }
+    if (action === 'hub-test-connection') {
+      await this.handleHubTest();
+      return;
+    }
+    if (action === 'hub-create-pair-code') {
+      await this.handleHubCreatePairCode();
       return;
     }
     if (action === 'toggle-settings-section') {
@@ -1423,6 +1482,123 @@ export class PfcSettingTab extends PluginSettingTab {
         const message = err instanceof Error ? err.message : String(err);
         this.setStatus(`保存失败：${message}`, true);
       }
+    }
+  }
+
+  /** 把 Hub 输入框里尚未失焦保存的地址/令牌同步到设置，确保点按钮时用的是当前输入。 */
+  private async syncHubInputs(): Promise<void> {
+    const urlInput = this.containerEl.querySelector('[data-setting="hubUrl"]') as HTMLInputElement | null;
+    const tokenInput = this.containerEl.querySelector('[data-setting="hubToken"]') as HTMLInputElement | null;
+    const current = this.host.getSettings();
+    const patch: Partial<PfcSettings> = {};
+    if (urlInput) {
+      const value = urlInput.value.trim().replace(/\/+$/, '');
+      if (value !== '' && !/^https?:\/\//i.test(value)) {
+        throw new Error('Hub 地址需以 http:// 或 https:// 开头');
+      }
+      if (value !== current.hubUrl) patch.hubUrl = value;
+    }
+    if (tokenInput) {
+      const value = tokenInput.value.trim();
+      if (value !== current.hubToken) patch.hubToken = value;
+    }
+    if (Object.keys(patch).length > 0) await this.host.updateSettings(patch);
+  }
+
+  private async handleHubTest(): Promise<void> {
+    if (this.hubBusy) return;
+    this.hubPairError = null;
+    this.hubBusy = 'test';
+    this.hubTest = null;
+    this.updateHubFeedback();
+    try {
+      await this.syncHubInputs();
+      if (!this.host.testHubConnection) throw new Error('当前环境不支持测试连接');
+      const info = await this.host.testHubConnection();
+      this.hubTest = { ok: true, text: describeHubConnection(info) };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.hubTest = { ok: false, text: `连接失败：${message}` };
+    } finally {
+      this.hubBusy = null;
+      this.updateHubFeedback();
+    }
+  }
+
+  private async handleHubCreatePairCode(): Promise<void> {
+    if (this.hubBusy) return;
+    this.hubBusy = 'pair';
+    this.hubPairCode = null;
+    this.hubPairError = null;
+    this.updateHubFeedback();
+    try {
+      await this.syncHubInputs();
+      if (!this.host.createPairingCode) throw new Error('当前环境不支持生成配对码');
+      this.hubPairCode = await this.host.createPairingCode();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.hubPairError = `生成配对码失败：${message}`;
+    } finally {
+      this.hubBusy = null;
+      this.updateHubFeedback();
+    }
+  }
+
+  /** 更新 Hub 连接测试结果与一次性配对码区域（局部刷新，避免整页重绘丢失滚动位置）。 */
+  private updateHubFeedback(): void {
+    const box = this.containerEl.querySelector('[data-role="hub-feedback"]') as HTMLElement | null;
+    if (!box) return;
+    const doc = box.ownerDocument ?? document;
+    box.replaceChildren();
+    const testBtn = this.containerEl.querySelector<HTMLButtonElement>('[data-action="hub-test-connection"]');
+    const pairBtn = this.containerEl.querySelector<HTMLButtonElement>('[data-action="hub-create-pair-code"]');
+    if (testBtn) {
+      testBtn.disabled = this.hubBusy !== null;
+      testBtn.textContent = this.hubBusy === 'test' ? '测试中…' : '测试连接';
+    }
+    if (pairBtn) {
+      pairBtn.disabled = this.hubBusy !== null;
+      pairBtn.textContent = this.hubBusy === 'pair' ? '生成中…' : '生成配对码';
+    }
+    if (this.hubBusy === 'test') {
+      box.appendChild(make(doc, 'div', 'pfc-hub-feedback', '正在测试连接…'));
+    } else if (this.hubTest) {
+      const res = make(doc, 'div', `pfc-hub-feedback ${this.hubTest.ok ? 'is-ok' : 'is-error'}`, this.hubTest.text);
+      res.setAttribute('data-role', 'hub-test-result');
+      res.setAttribute('role', 'status');
+      box.appendChild(res);
+    }
+    if (this.hubBusy === 'pair') {
+      box.appendChild(make(doc, 'div', 'pfc-hub-feedback', '正在生成 6 位配对码…'));
+    } else if (this.hubPairError) {
+      const err = make(doc, 'div', 'pfc-hub-feedback is-error', this.hubPairError);
+      err.setAttribute('data-role', 'hub-pair-error');
+      err.setAttribute('role', 'status');
+      box.appendChild(err);
+    } else if (this.hubPairCode) {
+      const card = make(doc, 'div', 'pfc-hub-pair');
+      card.setAttribute('data-role', 'hub-pair-result');
+      card.appendChild(make(doc, 'div', 'pfc-hub-pair__title', '一次性配对码（10 分钟内有效）'));
+      const code = make(doc, 'div', 'pfc-hub-pair__code', this.hubPairCode.code);
+      code.setAttribute('data-role', 'hub-pair-code');
+      card.appendChild(code);
+      card.appendChild(
+        make(
+          doc,
+          'div',
+          'pfc-hub-pair__meta',
+          `有效期至 ${formatPairCodeExpiry(this.hubPairCode.expiresAt)} · 只能使用一次，生成新码后本码立即失效`,
+        ),
+      );
+      card.appendChild(
+        make(
+          doc,
+          'div',
+          'pfc-hub-pair__hint',
+          '在 Windows 桌面程序「配对码」输入，或 Android App「设置 → 6 位配对码」输入，设备会立即出现在左下角「设备在线」列表中。',
+        ),
+      );
+      box.appendChild(card);
     }
   }
 

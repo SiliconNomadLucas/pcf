@@ -509,6 +509,7 @@ export class PfcTodoView extends ItemView {
       const panel = new PfcTimelinePanel(this.services, {
         embedded: true,
         onAgentPendingChange: (count) => this.setAgentPendingCount(count),
+        onOpenTodo: () => this.showModule('tasks'),
       });
       this.timelinePanel = panel;
       void panel.mount(host);
@@ -1616,6 +1617,25 @@ export class PfcTodoView extends ItemView {
       row.appendChild(createEl(doc, 'span', { cls: 'pfc-device-status__label', text: slot.label }));
       row.appendChild(createEl(doc, 'span', { cls: 'pfc-device-status__state', text: slot.stateText }));
       box.appendChild(row);
+    }
+    const settings = this.settings();
+    const unconfigured = !settings.hubUrl || !settings.hubToken;
+    if (unconfigured) {
+      const cta = createEl(doc, 'button', {
+        cls: 'pfc-device-status__cta',
+        text: '连接 Hub',
+        attrs: {
+          type: 'button',
+          'data-action': 'open-plugin-settings',
+          title: '打开设置，填写 Hub 地址与 Token，并生成配对码',
+        },
+      });
+      box.appendChild(cta);
+      const hint = createEl(doc, 'div', {
+        cls: 'pfc-device-status__hint',
+        text: '只用本地待办可忽略；连接后可同步电脑、手机与时间轴',
+      });
+      box.appendChild(hint);
     }
   }
 

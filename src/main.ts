@@ -5,6 +5,12 @@ import { buildPlanContextPayload, buildRemindersPayload, pushHubPlanSync } from 
 import { buildProfileContextPayload, type HubProfileContextPayload } from './core/profile-context';
 import { loadUserProfileDocuments } from './core/user-profile';
 import { resetCloudData as resetHubCloudData } from './core/data-source';
+import {
+  createPairingCode as createHubPairingCode,
+  testHubConnection as testHubConnectionCore,
+  type HubConnectionInfo,
+  type PairCodeResult,
+} from './core/hub-onboarding';
 import type { AttachmentPort, BackupPort, PluginServices, TaskStorePort } from './core/ports';
 import {
   FILE_REFRESH_DEBOUNCE_MS,
@@ -639,6 +645,18 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       if (view && typeof view.applySnapshot === 'function') view.applySnapshot(res.snapshot);
       else if (view && typeof view.renderNow === 'function') view.renderNow();
     }
+  }
+
+  /** 设置页「测试连接」：验证 Hub 地址与设备 Token，不修改任何数据。 */
+  async testHubConnection(): Promise<HubConnectionInfo> {
+    const settings = this.services.preferences.getSettings();
+    return testHubConnectionCore(settings.hubUrl, settings.hubToken);
+  }
+
+  /** 设置页「生成配对码」：由当前 admin / Obsidian 主人设备生成 6 位一次性码，供电脑与手机配对。 */
+  async createPairingCode(): Promise<PairCodeResult> {
+    const settings = this.services.preferences.getSettings();
+    return createHubPairingCode(settings.hubUrl, settings.hubToken);
   }
 
   /** 设置页「重置云端数据」：调用 Hub /api/v1/admin/reset（不可撤销），成功后刷新打开的时间轴模块。 */

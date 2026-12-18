@@ -1,5 +1,6 @@
 import type { PfcSettings } from './settings';
 import type { ImportTaskDraft } from './data-import';
+import type { HubConnectionInfo, PairCodeResult } from './hub-onboarding';
 
 /**
  * 设置页宿主接口（V010-06）：设置页 UI 只通过此接口读写设置/打开/重载文件，
@@ -30,4 +31,8 @@ export interface PfcSettingsHost {
    * scope='full' 同时断开其它设备、网页登录与小米健康。不可撤销。
    */
   resetCloudData?(scope: 'data' | 'full'): Promise<{ scope: string; removed: Record<string, number> }>;
+  /** 测试当前 Hub 地址与设备 Token 是否可用（设置页「测试连接」）。 */
+  testHubConnection?(): Promise<HubConnectionInfo>;
+  /** 生成 6 位一次性配对码，供 Windows 桌面端 / Android 配对（仅 admin 或 Obsidian 主人设备）。 */
+  createPairingCode?(): Promise<PairCodeResult>;
 }
