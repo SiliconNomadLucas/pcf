@@ -21,6 +21,10 @@ import {
   type DeviceStatusSlot,
   type HubStatusResponse,
 } from '../core/device-status';
+import {
+  fetchAgentProposals,
+  isAgentProposalExpired,
+} from '../core/agent-inbox';
 import { lunarTextForDateKey, isLunarSpecialForDateKey } from '../domain/lunar';
 import { TaskConflictError, TaskNotFoundError, TaskValidationError, TaskWriteError } from '../domain/errors';
 import {
@@ -234,6 +238,9 @@ export class PfcTodoView extends ItemView {
   private deviceStatusBusy = false;
   private deviceStatusLastFetch = 0;
   private deviceStatusSlots: DeviceStatusSlot[] = summarizeDeviceStatus(null, 'plugin');
+  private agentBadgeTimer: ReturnType<typeof setInterval> | null = null;
+  private agentBadgeBusy = false;
+  private agentPendingCount = 0;
 
   private tasks: Task[] = [];
   private filter: ViewState = { scope: 'today', project: null, tag: null };
@@ -462,6 +469,7 @@ export class PfcTodoView extends ItemView {
     this.addPanel = null;
     this.finishDayOpen = false;
     this.render();
+    void this.refreshAgentPendingBadge();
   }
 
   /** 云端数据被重置后刷新内嵌时间轴（仅当时间轴模块打开时）。 */
@@ -617,6 +625,7 @@ export class PfcTodoView extends ItemView {
     doc.addEventListener('keydown', this.onUserActivity, true);
     this.startReminderLoop();
     this.startDeviceStatusLoop();
+    this.startAgentBadgeLoop();
     if (!this.filterInitialized) {
       this.filterInitialized = true;
       const defaultScope = this.settings().defaultScope ?? 'today';
@@ -661,6 +670,10 @@ export class PfcTodoView extends ItemView {
     if (this.deviceStatusTimer) {
       clearInterval(this.deviceStatusTimer);
       this.deviceStatusTimer = null;
+    }
+    if (this.agentBadgeTimer) {
+      clearInterval(this.agentBadgeTimer);
+      this.agentBadgeTimer = null;
     }
     if (this.timerTickHandle) {
       clearInterval(this.timerTickHandle);
@@ -1075,6 +1088,17 @@ export class PfcTodoView extends ItemView {
     });
     timelineBtn.appendChild(createIcon(doc, 'activity'));
     timelineBtn.appendChild(createEl(doc, 'span', { cls: 'pfc-nav-item__label', text: '行程时间轴' }));
+    if (this.agentPendingCount > 0) {
+      timelineBtn.appendChild(createEl(doc, 'span', {
+        cls: 'pfc-nav-item__count pfc-timeline-entry__agent-count',
+        text: String(this.agentPendingCount),
+        attrs: {
+          'data-role': 'timeline-agent-badge',
+          'aria-label': `${this.agentPendingCount} 条待确认 Agent 建议`,
+          title: `${this.agentPendingCount} 条待确认 Agent 建议`,
+        },
+      }));
+    }
     nav.appendChild(timelineBtn);
     scroll.appendChild(nav);
 
@@ -1482,6 +1506,58 @@ export class PfcTodoView extends ItemView {
     this.deviceStatusTimer = setInterval(() => {
       void this.refreshDeviceStatus();
     }, 20000);
+  }
+
+  private startAgentBadgeLoop(): void {
+    if (this.agentBadgeTimer) clearInterval(this.agentBadgeTimer);
+    void this.refreshAgentPendingBadge();
+    this.agentBadgeTimer = setInterval(() => {
+      void this.refreshAgentPendingBadge();
+    }, 60000);
+  }
+
+  /** 侧栏「行程时间轴」入口的待确认 Agent 提案徽标（无配置/失败时保留旧值或清零，不打扰用户）。 */
+  private async refreshAgentPendingBadge(): Promise<void> {
+    if (this.agentBadgeBusy) return;
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      this.setAgentPendingCount(0);
+      return;
+    }
+    this.agentBadgeBusy = true;
+    try {
+      const inbox = await fetchAgentProposals(settings.hubUrl, settings.hubToken);
+      if (!this.rootEl) return;
+      this.setAgentPendingCount(inbox.proposals.filter((p) => !isAgentProposalExpired(p)).length);
+    } catch {
+      // 网络/令牌问题不打断任务界面；保留上一次成功的徽标数字，下个周期再试
+    } finally {
+      this.agentBadgeBusy = false;
+    }
+  }
+
+  private setAgentPendingCount(count: number): void {
+    const next = Math.max(0, Math.round(Number.isFinite(count) ? count : 0));
+    this.agentPendingCount = next;
+    const btn = this.rootEl?.querySelector<HTMLElement>('[data-action="open-timeline"]') ?? null;
+    if (!btn) return;
+    const existing = btn.querySelector<HTMLElement>('[data-role="timeline-agent-badge"]');
+    if (next <= 0) {
+      existing?.remove();
+      return;
+    }
+    const title = `${next} 条待确认 Agent 建议`;
+    if (existing) {
+      existing.textContent = String(next);
+      existing.setAttribute('aria-label', title);
+      existing.setAttribute('title', title);
+      return;
+    }
+    btn.appendChild(createEl(btn.ownerDocument, 'span', {
+      cls: 'pfc-nav-item__count pfc-timeline-entry__agent-count',
+      text: String(next),
+      attrs: { 'data-role': 'timeline-agent-badge', 'aria-label': title, title },
+    }));
   }
 
   private async refreshDeviceStatus(force = false): Promise<void> {

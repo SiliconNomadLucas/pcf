@@ -9939,6 +9939,8 @@
 .pfc-tl-agent-source { font-size: 10px; color: var(--pfc-tl-faint); border: 1px dashed var(--pfc-tl-border); border-radius: 5px; padding: 1px 5px; }
 .pfc-tl-agent .pfc-tl-ai-body { margin-top: 2px; }
 .pfc-tl-agent .pfc-tl-ai-actions { margin-bottom: 6px; }
+.pfc-tl-agent-schedule { margin: -2px 0 6px; font-size: 10.5px; line-height: 1.45; color: var(--pfc-tl-muted); }
+.pfc-tl-agent-schedule:empty { display: none; }
 
 @media (max-width: 980px) {
   .pfc-tl-body { grid-template-columns: 1fr; }

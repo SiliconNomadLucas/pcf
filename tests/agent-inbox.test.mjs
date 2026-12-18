@@ -60,6 +60,53 @@ test('Agent 提案核心：解析容错、diff 展示与过期判断', () => {
   assert.equal(inbox.agentSourceLabel('rule'), '规则');
 });
 
+test('Agent 状态核心：解析调度配置与运行记录，请求失败返回 null', async () => {
+  assert.equal(inbox.parseAgentStatus(null), null);
+  assert.equal(inbox.parseAgentStatus({ date: '2026-12-19' }), null, '缺少 schedule 的对象不是状态响应');
+  const parsed = inbox.parseAgentStatus({
+    date: '2026-12-19', enabled: true,
+    schedule: { enabled: true, hour: 6, minute: 30, label: '06:30', timezone: 'UTC+08:00' },
+    next_run_at: FUTURE,
+    today_run: { day: '2026-12-19', kind: 'auto_day_plan', trigger: 'schedule', ran_at: '2026-12-19T06:30:00+08:00',
+      created: 2, deduped: 1, limited: false, proposal_ids: ['p1', 1, 'p2'] },
+    pending_proposals: 3, server_time: '2026-12-19T07:00:00+08:00',
+  });
+  assert.equal(parsed.enabled, true);
+  assert.equal(parsed.schedule.label, '06:30');
+  assert.equal(parsed.schedule.timezone, 'UTC+08:00');
+  assert.equal(parsed.next_run_at, FUTURE);
+  assert.equal(parsed.today_run.created, 2);
+  assert.equal(parsed.today_run.deduped, 1);
+  assert.deepEqual(parsed.today_run.proposal_ids, ['p1', 'p2']);
+  assert.equal(parsed.pending_proposals, 3);
+  const fallback = inbox.parseAgentStatus({
+    date: '2026-12-19', enabled: false,
+    schedule: { enabled: false, hour: 'bad', minute: 99, label: '' },
+    next_run_at: null, today_run: null, pending_proposals: -5,
+  });
+  assert.equal(fallback.enabled, false);
+  assert.equal(fallback.schedule.enabled, false);
+  assert.equal(fallback.schedule.hour, 6);
+  assert.equal(fallback.schedule.minute, 30);
+  assert.equal(fallback.schedule.label, '06:30');
+  assert.equal(fallback.pending_proposals, 0);
+  assert.equal(fallback.today_run, null);
+  assert.equal(fallback.next_run_at, null);
+  const seen = [];
+  const okStatus = await inbox.fetchAgentStatus('http://hub.test/', 'tok', async (url) => {
+    seen.push(String(url));
+    return { ok: true, status: 200, json: async () => ({
+      date: '2026-12-19', enabled: true,
+      schedule: { enabled: true, hour: 6, minute: 30, label: '06:30', timezone: 'UTC+08:00' },
+      next_run_at: FUTURE, today_run: null, pending_proposals: 1, server_time: 'now',
+    }) };
+  }, '2026-12-19');
+  assert.equal(seen[0], 'http://hub.test/api/v1/agent/status?date=2026-12-19');
+  assert.equal(okStatus.pending_proposals, 1);
+  const failed = await inbox.fetchAgentStatus('http://hub.test', 'tok', async () => ({ ok: false, status: 500, json: async () => ({}) }));
+  assert.equal(failed, null, '状态接口失败不影响提案面板');
+});
+
 test('时间轴「Agent 建议」：加载、接受写入、拒绝、同步失败重试、新建任务与规则生成', async () => {
   const date = localDate();
   const env = await openPlugin({
@@ -132,6 +179,17 @@ test('时间轴「Agent 建议」：加载、接受写入、拒绝、同步失�
       target.status = body.decision;
       return ok({ proposal: { ...target } });
     }
+    if (u.includes('/api/v1/agent/status')) {
+      return ok({
+        date, enabled: true,
+        schedule: { enabled: true, hour: 6, minute: 30, label: '06:30', timezone: 'UTC+08:00' },
+        next_run_at: FUTURE,
+        today_run: { day: date, kind: 'auto_day_plan', trigger: 'schedule', ran_at: `${date}T06:30:00+08:00`,
+          created: 2, deduped: 0, limited: false, proposal_ids: ['prop_aaa111', 'prop_bbb222'] },
+        pending_proposals: server.filter((p) => p.status === 'pending').length,
+        server_time: `${date}T10:00:00+08:00`,
+      });
+    }
     if (u.includes('/api/v1/agent/proposals')) {
       const pending = server.filter((p) => p.status === 'pending');
       const count = (s) => server.filter((p) => p.status === s).length;
@@ -164,6 +222,8 @@ test('时间轴「Agent 建议」：加载、接受写入、拒绝、同步失�
     assert.ok(panel, '时间轴侧栏出现 Agent 建议面板');
     assert.match(root.querySelector('[data-role="tl-agent-meta"]').textContent, /待确认 4 条/);
     assert.equal(root.querySelector('[data-role="tl-agent-count"]').textContent, '4');
+    assert.match(root.querySelector('[data-role="tl-agent-schedule"]').textContent, /每天 06:30 自动生成今日安排/);
+    assert.match(root.querySelector('[data-role="tl-agent-schedule"]').textContent, /今日已自动生成 2 条/);
     assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 4);
     assert.match(panel.textContent, /计划日期：未设置 → /);
     assert.match(panel.textContent, /新建任务：整理周报模板/);
@@ -229,5 +289,55 @@ test('时间轴「Agent 建议」：加载、接受写入、拒绝、同步失�
     globalThis.fetch = originalFetch;
     if (view) await view.onClose();
     await env.cleanup();
+  }
+});
+
+test('侧栏行程时间轴入口：待确认 Agent 提案徽标显示与移除', async () => {
+  const date = localDate();
+  const originalFetch = globalThis.fetch;
+  const ok = (body) => ({ ok: true, status: 200, json: async () => body });
+  let pendingCount = 2;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/api/v1/agent/proposals')) {
+      const proposals = Array.from({ length: pendingCount }, (_, i) => ({
+        id: `prop_badge_${i}`, kind: 'advice', task_id: null, title: `建议 ${i}`, rationale: '理由',
+        evidence: ['timeline:sleep'], patch: null, source: 'agent',
+        created_at: `${date}T09:00:00+08:00`, expires_at: FUTURE, status: 'pending',
+      }));
+      return ok({ proposals, counts: { pending: pendingCount, applied: 0, rejected: 0, expired: 0 }, server_time: `${date}T10:00:00+08:00` });
+    }
+    if (u.includes('/api/v1/agent/status')) {
+      return ok({
+        date, enabled: true, schedule: { enabled: true, hour: 6, minute: 30, label: '06:30', timezone: 'UTC+08:00' },
+        next_run_at: FUTURE, today_run: null, pending_proposals: pendingCount, server_time: `${date}T10:00:00+08:00`,
+      });
+    }
+    if (u.includes('/api/v1/status')) return ok({ server: { status: 'online' }, devices: [] });
+    return ok({});
+  };
+  let env = null;
+  try {
+    env = await openPlugin({
+      files: { 'PFC/Todo.md': '' },
+      pluginData: { hubUrl: 'http://hub.test', hubToken: 'pfc_test_token', hubAutoSync: false, hubAutoArchive: false },
+    });
+    await flush(10);
+    const doc = env.dom.window.document;
+    let btn = doc.querySelector('[data-action="open-timeline"]');
+    let badge = btn?.querySelector('[data-role="timeline-agent-badge"]');
+    assert.ok(badge, '有待确认提案时侧栏时间轴入口显示徽标');
+    assert.equal(badge.textContent, '2');
+
+    pendingCount = 0;
+    click(btn, env.win);
+    await flush(12);
+    btn = doc.querySelector('[data-action="open-timeline"]');
+    assert.ok(btn, '切到时间轴模块后侧栏入口仍在');
+    assert.equal(btn.querySelector('[data-role="timeline-agent-badge"]'), null, '待确认清零后徽标移除');
+    assert.ok(doc.querySelector('[data-role="embedded-timeline"]'), '时间轴仍内嵌在当前标签页主界面');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (env) await env.cleanup();
   }
 });

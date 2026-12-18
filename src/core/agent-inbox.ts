@@ -47,6 +47,35 @@ export interface AgentDayPlanResponse {
   proposals: AgentProposal[];
 }
 
+export interface AgentRunInfo {
+  day: string;
+  kind: string;
+  trigger: string;
+  ran_at: string;
+  created: number;
+  deduped: number;
+  limited: boolean;
+  proposal_ids: string[];
+}
+
+export interface AgentSchedule {
+  enabled: boolean;
+  hour: number;
+  minute: number;
+  label: string;
+  timezone: string;
+}
+
+export interface AgentStatusResponse {
+  date: string;
+  enabled: boolean;
+  schedule: AgentSchedule;
+  next_run_at: string | null;
+  today_run: AgentRunInfo | null;
+  pending_proposals: number;
+  server_time: string;
+}
+
 export type AgentDecision = 'applied' | 'rejected';
 export type FetchLike = (input: string, init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{
   ok: boolean;
@@ -261,6 +290,72 @@ async function hubJson<T>(
 export async function fetchAgentProposals(base: string, token: string, fetchFn?: FetchLike): Promise<AgentInboxResponse> {
   const data = await hubJson<unknown>(base, token, '/api/v1/agent/proposals?status=pending&limit=50', {}, fetchFn);
   return parseAgentInbox(data);
+}
+
+function parseAgentRunInfo(raw: unknown): AgentRunInfo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0);
+  const day = asString(src.day, 20);
+  if (!day) return null;
+  return {
+    day,
+    kind: asString(src.kind, 40) || 'auto_day_plan',
+    trigger: asString(src.trigger, 30) || 'schedule',
+    ran_at: asString(src.ran_at, 40),
+    created: num(src.created),
+    deduped: num(src.deduped),
+    limited: src.limited === true,
+    proposal_ids: Array.isArray(src.proposal_ids)
+      ? src.proposal_ids.filter((id): id is string => typeof id === 'string').map((id) => asString(id, 60)).filter(Boolean)
+      : [],
+  };
+}
+
+export function parseAgentStatus(data: unknown): AgentStatusResponse | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const src = data as Record<string, unknown>;
+  if (!src.schedule || typeof src.schedule !== 'object' || Array.isArray(src.schedule)) return null;
+  const rawSched = src.schedule as Record<string, unknown>;
+  const intInRange = (v: unknown, min: number, max: number, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max ? Math.round(v) : fallback;
+  const hour = intInRange(rawSched.hour, 0, 23, 6);
+  const minute = intInRange(rawSched.minute, 0, 59, 30);
+  const label = asString(rawSched.label, 10) || `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+  const enabled = src.enabled === true;
+  const pending = typeof src.pending_proposals === 'number' && Number.isFinite(src.pending_proposals)
+    ? Math.max(0, Math.round(src.pending_proposals))
+    : 0;
+  return {
+    date: asString(src.date, 20),
+    enabled,
+    schedule: {
+      enabled: typeof rawSched.enabled === 'boolean' ? rawSched.enabled : enabled,
+      hour,
+      minute,
+      label,
+      timezone: asString(rawSched.timezone, 20),
+    },
+    next_run_at: typeof src.next_run_at === 'string' && src.next_run_at.trim() ? asString(src.next_run_at, 40) : null,
+    today_run: parseAgentRunInfo(src.today_run),
+    pending_proposals: pending,
+    server_time: asString(src.server_time, 40),
+  };
+}
+
+export async function fetchAgentStatus(
+  base: string,
+  token: string,
+  fetchFn?: FetchLike,
+  date?: string,
+): Promise<AgentStatusResponse | null> {
+  try {
+    const path = `/api/v1/agent/status${date ? `?date=${encodeURIComponent(date)}` : ''}`;
+    const data = await hubJson<unknown>(base, token, path, {}, fetchFn);
+    return parseAgentStatus(data);
+  } catch {
+    return null;
+  }
 }
 
 export async function generateAgentDayPlan(base: string, token: string, date: string, fetchFn?: FetchLike): Promise<AgentDayPlanResponse> {

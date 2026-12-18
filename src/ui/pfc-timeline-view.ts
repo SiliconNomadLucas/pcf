@@ -27,11 +27,13 @@ import {
   agentSourceLabel,
   buildAgentProposalDiff,
   fetchAgentProposals,
+  fetchAgentStatus,
   generateAgentDayPlan,
   isAgentProposalExpired,
   submitAgentDecision,
   type AgentInboxCounts,
   type AgentProposal,
+  type AgentStatusResponse,
 } from '../core/agent-inbox';
 import type { NewTaskInput, Task, TaskPatch } from '../domain/task';
 import {
@@ -130,6 +132,7 @@ interface AgentUiState {
   loadedOnce: boolean;
   proposals: AgentProposal[];
   counts: AgentInboxCounts;
+  statusInfo: AgentStatusResponse | null;
   decisions: Record<string, AgentDecisionState>;
   busyId: string;
   generating: boolean;
@@ -143,6 +146,7 @@ function initialAgentState(): AgentUiState {
     loadedOnce: false,
     proposals: [],
     counts: { pending: 0, applied: 0, rejected: 0, expired: 0 },
+    statusInfo: null,
     decisions: {},
     busyId: '',
     generating: false,
@@ -488,6 +492,7 @@ export class PfcTimelinePanel {
     agentHead.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-agent-count', attrs: { 'data-role': 'tl-agent-count', text: '0' } }));
     agentPanel.appendChild(agentHead);
     agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-ai-meta', attrs: { 'data-role': 'tl-agent-meta' } }));
+    agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-agent-schedule', attrs: { 'data-role': 'tl-agent-schedule' } }));
     agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-body', attrs: { 'data-role': 'tl-agent-body' } }));
     side.appendChild(agentPanel);
 
@@ -1140,7 +1145,10 @@ export class PfcTimelinePanel {
       this.renderAgentPanel();
     }
     try {
-      const inbox = await fetchAgentProposals(settings.hubUrl, settings.hubToken);
+      const [inbox, statusInfo] = await Promise.all([
+        fetchAgentProposals(settings.hubUrl, settings.hubToken),
+        fetchAgentStatus(settings.hubUrl, settings.hubToken),
+      ]);
       if (this.state.disposed) return;
       const decisions = this.state.agent.decisions;
       const visible = inbox.proposals.filter((p) => !decisions[p.id] && !isAgentProposalExpired(p));
@@ -1150,6 +1158,7 @@ export class PfcTimelinePanel {
         loadedOnce: true,
         proposals: visible,
         counts: inbox.counts,
+        statusInfo: statusInfo ?? this.state.agent.statusInfo,
         error: '',
         notice: manual ? '已刷新 Agent 建议' : this.state.agent.notice,
       };
@@ -1338,6 +1347,7 @@ export class PfcTimelinePanel {
     if (!panel) return;
     const doc = panel.ownerDocument;
     const meta = this.q('tl-agent-meta');
+    const scheduleEl = this.q('tl-agent-schedule');
     const countEl = this.q('tl-agent-count');
     const body = this.q('tl-agent-body');
     if (!body) return;
@@ -1346,6 +1356,18 @@ export class PfcTimelinePanel {
     const configured = Boolean(settings.hubUrl && settings.hubToken);
     const offline = this.state.source === 'archive';
     const hubReady = configured && !offline;
+    if (scheduleEl) {
+      const info = agent.statusInfo;
+      if (!hubReady || !info) {
+        scheduleEl.textContent = '';
+      } else if (!info.enabled || !info.schedule.enabled) {
+        scheduleEl.textContent = '自动生成今日安排已关闭（仍可手动生成）';
+      } else if (info.today_run) {
+        scheduleEl.textContent = `每天 ${info.schedule.label} 自动生成今日安排 · 今日已自动生成 ${info.today_run.created} 条`;
+      } else {
+        scheduleEl.textContent = `每天 ${info.schedule.label} 自动生成今日安排 · 今日尚未生成`;
+      }
+    }
     clearNode(body);
     const visiblePending = agent.proposals.length;
     if (countEl) {
