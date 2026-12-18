@@ -49,7 +49,7 @@ test('持续足迹服务：停留心跳 + 出行分段（步行/骑行/驾车）
 });
 
 test('采集页提供持续记录开关与 8 项权限体检（新增后台定位/麦克风）', () => {
-  const src = read('android/src/cn/siliconnomad/pfc/MainActivity.java');
+  const src = read('android/src/cn/siliconnomad/pfc/MainActivity.java').replace(/\r\n/g, '\n');
   assert.ok(src.includes('持续记录足迹') && src.includes('人声唤醒自动转写'));
   assert.ok(src.includes('后台定位') && src.includes('麦克风权限'));
   assert.ok(src.includes('0/8'));

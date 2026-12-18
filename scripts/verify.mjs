@@ -35,20 +35,28 @@ const distStyles = read('dist/styles.css');
 check('dist 三产物存在且非空', distMain.length > 0 && distManifest.length > 0 && distStyles.length > 0, `main=${distMain.length}B styles=${distStyles.length}B manifest=${distManifest.length}B`);
 check('dist/manifest.json 与源 manifest.json 逐字节一致', Buffer.compare(distManifest, read('manifest.json')) === 0);
 check('dist/styles.css 与源 styles.css 逐字节一致', Buffer.compare(distStyles, read('styles.css')) === 0);
+const rootMain = read('main.js');
+check('根目录 main.js 存在且与 dist/main.js 逐字节一致（克隆仓库即可安装）', Buffer.compare(rootMain, distMain) === 0, `root=${rootMain.length}B`);
 
 const mainText = distMain.toString('utf8');
 check('dist/main.js 为 CommonJS 且 external obsidian', /require\(["']obsidian["']\)/.test(mainText) && /module\.exports|exports\./.test(mainText));
 const forbidden = [/require\(["'](?:node:)?(?:fs|http|https|net|child_process|dgram|tls)["']\)/, /\bXMLHttpRequest\b/, /\bWebSocket\b/];
 const hit = forbidden.filter((re) => re.test(mainText)).map(String);
 check('dist/main.js 无文件系统/网络模块与浏览器网络 API', hit.length === 0, hit.join(','));
-check('不发起外部 HTTP(S) 请求（无硬编码 Hub 地址/密钥占位）', !/https?:\/\/(?!docs\.obsidian\.md)/i.test(mainText), '');
+const urlHits = [...new Set(mainText.match(/https?:\/\/[^\s"'<>)\\]*/gi) ?? [])];
+const allowedUrl = /^https?:\/\/(?:(?:127\.0\.0\.1|localhost)(?::\d+)?(?:[/?#]|$)|api\.openai\.com\/v1|your-hub\/pfc|docs\.obsidian\.md|www\.w3\.org\/2000\/svg\/?)/i;
+const unexpectedUrls = urlHits.filter((u) => !allowedUrl.test(u) && u !== 'http://' && u !== 'https://');
+check('无硬编码生产 Hub/密钥地址（仅保留本地默认值与用户配置示例）', unexpectedUrls.length === 0 && !/siliconnomad\.cn/i.test(mainText), unexpectedUrls.slice(0, 5).join(', '));
+
+const runtimeText = mainText.replace(/\/\*[\s\S]*?\*\//g, '');
+check('构建产物保留可用的 URL 默认值与校验提示（未被 hxxp 改写）', /hubUrl:\s*"http:\/\/127\.0\.0\.1:8765"/.test(runtimeText) && !/hxxp:\/\//i.test(runtimeText));
 
 const stylesText = distStyles.toString('utf8');
 check('styles.css 使用 Obsidian 主题变量、无硬编码十六进制颜色', /var\(--interactive-accent\)|var\(--background-primary\)|var\(--text-normal\)|var\(--pfc-accent/.test(stylesText) && !/#[0-9a-fA-F]{3,8}\b/.test(stylesText));
 check('styles.css 包含移动端适配媒体查询', /@media\s*\(max-width:\s*640px\)/.test(stylesText));
 
 console.log('\n产物哈希：');
-for (const rel of ['dist/main.js', 'dist/manifest.json', 'dist/styles.css']) {
+for (const rel of ['dist/main.js', 'main.js', 'dist/manifest.json', 'dist/styles.css']) {
   console.log(`  ${rel}  ${sha(read(rel))}  (${read(rel).length} bytes)`);
 }
 if (failures.length > 0) {

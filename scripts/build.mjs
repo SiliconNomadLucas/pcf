@@ -68,6 +68,8 @@ async function printSummary() {
     const info = await stat(path.join(distDir, name));
     console.log(`  dist/${name}  ${info.size} bytes`);
   }
+  const rootMain = await stat(path.join(root, 'main.js'));
+  console.log(`  main.js（根目录，供 GitHub 克隆后直接安装）  ${rootMain.size} bytes`);
 }
 
 async function main() {
@@ -84,6 +86,8 @@ async function main() {
     external: OBSIDIAN_EXTERNALS,
     sourcemap: watch ? 'inline' : false,
     treeShaking: true,
+    // 去掉第三方依赖的版权/贡献者注释链接（lunar-typescript 等），但不改写任何运行时代码里的 URL 字面量。
+    legalComments: 'none',
     logLevel: 'info',
     banner: {
       js: `/* pfc-obsidian v${pkg.version} | bundled by esbuild | 详见 README.md */`,
@@ -110,14 +114,20 @@ async function main() {
   await rm(distDir, { recursive: true, force: true });
   await mkdir(distDir, { recursive: true });
   await esbuild.build(options);
-  // 第三方农历库（lunar-typescript）源文件注释里带有贡献者链接；构建产物不允许出现任何 http(s) 字面量，
-  // 这里仅中和注释中的链接协议，不影响任何运行逻辑。
   const mainPath = path.join(distDir, 'main.js');
+  // 不要对运行时代码做全局 http(s) → hxxp 替换：那会把默认 Hub 地址、校验提示与设置占位符
+  // 一起改坏，导致新用户配置 Hub 时立即报“需以 hxxp:// 开头”。仅在块注释里中和第三方贡献者
+  // 链接（不参与运行），其余 URL 字面量原样保留。
   const bundled = await readFile(mainPath, 'utf8');
-  if (/https?:\/\//.test(bundled)) {
-    await writeFile(mainPath, bundled.replace(/https?:\/\//g, 'hxxp://'), 'utf8');
+  const withoutCommentUrls = bundled.replace(/\/\*[\s\S]*?\*\//g, (comment) =>
+    comment.replace(/https?:\/\//gi, 'hxxp://'),
+  );
+  if (withoutCommentUrls !== bundled) {
+    await writeFile(mainPath, withoutCommentUrls, 'utf8');
   }
   await copyStatic();
+  // 根目录三件套（main.js / manifest.json / styles.css）让 GitHub 克隆后无需 Node 构建即可安装到 Obsidian。
+  await cp(mainPath, path.join(root, 'main.js'));
   console.log(`[build] pfc-obsidian v${pkg.version} 构建完成：`);
   await printSummary();
 }

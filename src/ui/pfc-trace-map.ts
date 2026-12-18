@@ -17,9 +17,7 @@ export function initialMapState(): MapViewState {
   return { date: '', loading: false, error: '', data: null };
 }
 
-// 构建脚本会把 bundle 里的 http(s):// 改写成 hxxp://（用于“无外部请求”校验），
-// 因此命名空间必须运行时拼接，不能写成字面量，否则 SVG 会退化成未知标签。
-const SVG_NS = ['http', '://www.w3.org/2000/svg'].join('');
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function svgEl<K extends keyof SVGElementTagNameMap>(
   doc: Document,
