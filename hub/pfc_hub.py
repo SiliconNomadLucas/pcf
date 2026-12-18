@@ -155,6 +155,15 @@ def fmt_minutes(total: float | int) -> str:
     return f"{hours} 小时 {rest} 分" if rest else f"{hours} 小时"
 
 
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    from math import asin, cos, radians, sin, sqrt
+
+    dlat = radians(lat2 - lat1)
+    dlon = radians(lon2 - lon1)
+    a = sin(dlat / 2) ** 2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon / 2) ** 2
+    return 2 * 6371008.8 * asin(sqrt(a))
+
+
 def _interval_union_minutes(intervals: list[tuple[datetime, datetime]]) -> int:
     valid = sorted((s, e) for s, e in intervals if e >= s)
     total = 0.0
@@ -397,7 +406,9 @@ class PfcHub:
         self.setup_secret = setup_secret or os.environ.get("PFC_SETUP_SECRET") or "pfc-demo-setup"
         self.demo_mode = demo_mode
         self._mifit_threads: dict[str, threading.Thread] = {}
-        self._mifit_failed_day: str | None = None
+        self._mifit_lock = threading.RLock()
+        self._mifit_last_attempt = 0.0
+        self._mifit_auth_failed = False
         try:
             self.retention_days = max(7, int(os.environ.get("PFC_RETENTION_DAYS") or 90))
         except ValueError:
@@ -519,6 +530,13 @@ class PfcHub:
                   updated_at TEXT,
                   detail TEXT
                 );
+                CREATE TABLE IF NOT EXISTS web_sessions (
+                  token_hash TEXT PRIMARY KEY,
+                  username TEXT NOT NULL,
+                  created_at TEXT NOT NULL,
+                  expires_at TEXT NOT NULL,
+                  revoked_at TEXT
+                );
                 """
             )
 
@@ -552,6 +570,7 @@ class PfcHub:
                 counts[table] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
             cur = conn.execute("DELETE FROM audit WHERE ts < ?", (cutoff_day + "T00:00:00",))
             counts["audit"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+            conn.execute("DELETE FROM web_sessions WHERE expires_at < ? OR revoked_at IS NOT NULL", (now_iso(),))
         removed_files = 0
         for f in self.files_dir.glob("*.json"):
             stem = f.stem.replace("-", "")
@@ -635,12 +654,126 @@ class PfcHub:
         admin_hash = self._admin_token_hash()
         if admin_hash and token and hmac.compare_digest(sha256_hex(token), admin_hash):
             return {"role": "admin", "device_id": "admin"}
+        if token.startswith("pfc_web_"):
+            web = self._web_session_by_token(token)
+            if web:
+                return {"role": "web", "device_id": "web:" + web["username"], "username": web["username"], "source": "web"}
+            raise HttpError(401, "unauthorized", "网页登录已过期，请重新登录")
         dev = self._device_by_token(token)
         if dev:
             with self._connect() as conn:
                 conn.execute("UPDATE devices SET last_seen_at=? WHERE id=?", (now_iso(), dev["id"]))
             return {"role": "device", "device_id": dev["id"], "device_name": dev["name"], "source": dev["source"]}
         raise HttpError(401, "unauthorized", "缺少或无效的设备令牌")
+
+    # ---------------- 网页端账号密码登录 ----------------
+    def _web_auth_file(self) -> Path:
+        return self.secrets_dir / "web_auth.json"
+
+    def _load_web_auth(self) -> dict[str, Any] | None:
+        f = self._web_auth_file()
+        if not f.exists():
+            return None
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict) or not data.get("username") or not data.get("hash") or not data.get("salt"):
+            return None
+        return data
+
+    def _web_session_by_token(self, token: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM web_sessions WHERE token_hash=?", (sha256_hex(token),)
+            ).fetchone()
+        if not row or row["revoked_at"]:
+            return None
+        try:
+            if parse_dt(row["expires_at"]) <= datetime.now(local_tz()):
+                return None
+        except Exception:
+            return None
+        return dict(row)
+
+    @staticmethod
+    def _hash_web_password(password: str, salt_hex: str, iterations: int) -> str:
+        return hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), iterations
+        ).hex()
+
+    def web_auth_status(self) -> dict[str, Any]:
+        stored = self._load_web_auth()
+        return {
+            "configured": bool(stored),
+            "username": (stored or {}).get("username"),
+            "updated_at": (stored or {}).get("updated_at"),
+            "login_url": "/m",
+        }
+
+    def set_web_password(self, username: str, password: str, actor: str = "admin") -> dict[str, Any]:
+        username = str(username or "").strip()
+        password = str(password or "")
+        if not re.fullmatch(r"[A-Za-z0-9_.@\-]{1,32}", username):
+            raise HttpError(400, "invalid_request", "用户名需为 1-32 位字母、数字或 . _ - @")
+        if not (8 <= len(password) <= 128):
+            raise HttpError(400, "invalid_request", "密码长度需为 8-128 位")
+        salt = secrets.token_bytes(16).hex()
+        iterations = 240_000
+        record = {
+            "username": username,
+            "salt": salt,
+            "iterations": iterations,
+            "hash": self._hash_web_password(password, salt, iterations),
+            "updated_at": now_iso(),
+        }
+        f = self._web_auth_file()
+        tmp = f.with_name(f.name + ".tmp")
+        tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, f)
+        # 改密后吊销其它账号/旧会话，只保留本次之后新签发的会话
+        with self._connect() as conn:
+            conn.execute("UPDATE web_sessions SET revoked_at=? WHERE revoked_at IS NULL", (now_iso(),))
+        self.audit(actor, "web.password.set", f"username={username}")
+        return {"ok": True, "configured": True, "username": username, "updated_at": record["updated_at"]}
+
+    def web_login(self, username: str, password: str, client_ip: str = "") -> dict[str, Any]:
+        self.check_rate("web-login:" + (client_ip or "unknown"), 20)
+        stored = self._load_web_auth()
+        if not stored:
+            raise HttpError(409, "web_login_not_configured", "服务器尚未设置网页登录账号密码，请先执行 pfc_hub.py --set-web-password 或调用 PUT /api/v1/web/password")
+        username = str(username or "").strip()
+        password = str(password or "")
+        iterations = int(stored.get("iterations") or 240_000)
+        candidate = self._hash_web_password(password, str(stored["salt"]), iterations)
+        user_ok = hmac.compare_digest(username.encode("utf-8"), str(stored["username"]).encode("utf-8")) if username else False
+        pass_ok = hmac.compare_digest(candidate, str(stored["hash"]))
+        if not (user_ok and pass_ok):
+            self.audit("web", "web.login.fail", f"user={username[:32]}")
+            raise HttpError(401, "invalid_credentials", "账号或密码不正确")
+        token = "pfc_web_" + secrets.token_hex(24)
+        created = datetime.now(local_tz())
+        expires = created + timedelta(days=30)
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO web_sessions(token_hash, username, created_at, expires_at, revoked_at) VALUES (?,?,?,?,NULL)",
+                (sha256_hex(token), username, created.isoformat(timespec="seconds"), expires.isoformat(timespec="seconds")),
+            )
+        self.audit("web:" + username, "web.login.ok")
+        return {"ok": True, "token": token, "username": username, "role": "web",
+                "expires_at": expires.isoformat(timespec="seconds")}
+
+    def web_logout(self, token: str) -> dict[str, Any]:
+        if token.startswith("Bearer "):
+            token = token[7:].strip()
+        with self._connect() as conn:
+            conn.execute("UPDATE web_sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL",
+                         (now_iso(), sha256_hex(token)))
+        return {"ok": True}
 
     def demo_session(self, client_ip: str) -> dict[str, Any]:
         if not self.demo_mode:
@@ -1140,6 +1273,54 @@ class PfcHub:
             "sources": tl["summary"]["sources"],
         }
 
+    def get_map_trace(self, day: str) -> dict[str, Any]:
+        """当天带坐标的位置点（仅内存返回，不落盘到 Vault，保护精确位置）。"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT ts, end_ts, payload_json FROM events WHERE day=? AND type='location' ORDER BY ts",
+                (day,),
+            ).fetchall()
+        points: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                payload = json.loads(row["payload_json"] or "{}")
+            except json.JSONDecodeError:
+                continue
+            try:
+                lat = float(payload.get("lat"))
+                lon = float(payload.get("lon"))
+            except (TypeError, ValueError):
+                continue
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                continue
+            if points and abs(points[-1]["lat"] - lat) < 1e-5 and abs(points[-1]["lon"] - lon) < 1e-5:
+                points[-1]["end_ts"] = row["end_ts"] or row["ts"]
+                continue
+            points.append({
+                "lat": round(lat, 5),
+                "lon": round(lon, 5),
+                "ts": row["ts"],
+                "end_ts": row["end_ts"] or row["ts"],
+                "place": str(payload.get("place") or "")[:80],
+                "source": str(payload.get("source_type") or "android"),
+            })
+        distance = 0.0
+        for prev, cur in zip(points, points[1:]):
+            distance += _haversine_m(prev["lat"], prev["lon"], cur["lat"], cur["lon"])
+        return {
+            "date": day,
+            "points": points,
+            "stats": {
+                "points": len(points),
+                "distance_m": round(distance),
+                "start": points[0]["ts"] if points else None,
+                "end": points[-1]["end_ts"] if points else None,
+                "first_place": points[0]["place"] if points else "",
+                "last_place": points[-1]["place"] if points else "",
+            },
+            "privacy": "坐标只经 Hub 返回，不写入 Obsidian 归档",
+        }
+
     def list_days(self, limit: int = 30) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -1345,6 +1526,10 @@ class PfcHub:
         return events
 
     def mifit_sync(self, actor: str, days: int = 3) -> dict[str, Any]:
+        with self._mifit_lock:
+            return self._mifit_sync_locked(actor, days)
+
+    def _mifit_sync_locked(self, actor: str, days: int = 3) -> dict[str, Any]:
         """拉取最近 N 天睡眠/运动并写入事件库；失败只标 stale，不影响其他数据源。"""
         days = max(1, min(14, int(days)))
         data = self._mifit_run(["export", "--state", str(self.mifit_dir), "--days", str(days)], timeout=240)
@@ -1352,6 +1537,7 @@ class PfcHub:
             status = str(data.get("status") or "failed")
             message = str(data.get("message") or "导出失败")[:200]
             if status == "auth_required":
+                self._mifit_auth_failed = True
                 self._upsert_source_status("health", "stale", "mifit 会话失效，请在插件重新扫码")
                 raise HttpError(409, "auth_required", "小米健康会话已失效，请重新扫码登录")
             self._upsert_source_status("health", "partial", message)
@@ -1369,6 +1555,8 @@ class PfcHub:
                 self.audit("mifit", "aggregate.error", f"{day}:{exc}")
         detail = f"mifit {days} 天 · 睡眠 {len([e for e in events if e['type'] == 'health'])} 天 · 运动 {len([e for e in events if e['type'] == 'workout'])} 次"
         self._upsert_source_status("health", "ok" if events else "partial", detail)
+        self._mifit_auth_failed = False
+        self._mifit_last_attempt = time.monotonic()
         self.audit(actor, "sources.mifit.sync", detail)
         return {
             "ok": True,
@@ -1413,6 +1601,7 @@ class PfcHub:
             except OSError:
                 pass
             self._upsert_source_status("health", "ok", "mifit 已登录，等待首次同步")
+            self._mifit_auth_failed = False
             try:
                 self.mifit_sync("mifit-login", 3)
             except HttpError as exc:
@@ -1684,26 +1873,29 @@ class PfcHub:
         self._maybe_mifit_sync()
 
     def _maybe_mifit_sync(self) -> None:
-        """每天 05:30 后补拉一次 mifit（最多每天一次；失败当天不反复重试）。"""
+        """每 15 分钟同步一次小米健康（与时间轴刷新同节拍）；失效后等重新扫码。"""
         if self.demo_mode or not self.mifit_available():
-            return
-        now = datetime.now(local_tz())
-        if now.hour < 5:
-            return
-        today = now.date().isoformat()
-        if self._mifit_failed_day == today:
             return
         if not (self.mifit_dir / "session.json").exists():
             return
-        with self._connect() as conn:
-            row = conn.execute("SELECT updated_at, detail FROM source_status WHERE source='health'").fetchone()
-        if row and str(row["detail"] or "").startswith("mifit") and str(row["updated_at"] or "") >= f"{today}T05:30":
+        if self._mifit_auth_failed:
+            return
+        now = time.monotonic()
+        if now - self._mifit_last_attempt < 10 * 60:
+            return
+        if not self._mifit_lock.acquire(blocking=False):
             return
         try:
-            self.mifit_sync("scheduler", 3)
+            self._mifit_last_attempt = now
+            self.mifit_sync("scheduler", 2)
+        except HttpError as exc:
+            if exc.code == "auth_required":
+                self._mifit_auth_failed = True
+            self.audit("scheduler", "mifit.error", str(exc.message or exc.code)[:200])
         except Exception as exc:
-            self._mifit_failed_day = today
             self.audit("scheduler", "mifit.error", str(exc)[:200])
+        finally:
+            self._mifit_lock.release()
 
     def start_scheduler(self) -> threading.Thread:
         def loop() -> None:
@@ -1739,7 +1931,16 @@ class HubHandler(BaseHTTPRequestHandler):
 
     @property
     def client_ip(self) -> str:
-        return self.client_address[0]
+        """真实客户端 IP：本机反代（nginx）会带 X-Real-IP / X-Forwarded-For，用于按 IP 限流与 demo 判定。"""
+        peer = str(self.client_address[0])
+        if peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            real = (self.headers.get("X-Real-IP") or "").strip()
+            if real:
+                return real[:64]
+            fwd = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+            if fwd:
+                return fwd[:64]
+        return peer
 
     def _send(self, status: int, body: bytes, content_type: str = "application/json; charset=utf-8") -> None:
         self.send_response(status)
@@ -1778,13 +1979,15 @@ class HubHandler(BaseHTTPRequestHandler):
     def _bearer(self) -> str:
         return self.headers.get("Authorization", "")
 
-    def _auth(self, admin: bool = False) -> dict[str, str]:
+    def _auth(self, admin: bool = False, write: bool = False) -> dict[str, str]:
         try:
             a = self.hub.authenticate(self._bearer())
         except HttpError:
             raise
         if admin and a.get("role") != "admin":
             raise HttpError(403, "forbidden", "需要 admin 令牌")
+        if write and a.get("role") == "web":
+            raise HttpError(403, "forbidden", "网页端登录仅可查看，不能修改数据")
         key = "api:" + str(a.get("device_id") or a.get("role") or "unknown")
         self.hub.check_rate(key, 300)
         return a
@@ -1839,6 +2042,8 @@ class HubHandler(BaseHTTPRequestHandler):
                 return self._json(200, self.hub.demo_session(self.client_ip))
             if path == "/api/v1/version":
                 return self._json(200, {"api_version": API_VERSION, "contract": "v0"})
+            if path == "/api/v1/web/auth":
+                return self._json(200, {"configured": self.hub.web_auth_status()["configured"]})
             if path == "/api/v1/auth/me":
                 return self._json(200, {"auth": self._auth()})
             if path == "/api/v1/status":
@@ -1864,6 +2069,10 @@ class HubHandler(BaseHTTPRequestHandler):
                 self._auth()
                 force = (qs.get("refresh") or ["0"])[0] in ("1", "true")
                 return self._json(200, self.hub.get_timeline(m.group(1), force))
+            m = re.fullmatch(r"/api/v1/map/(\d{4}-\d{2}-\d{2})", path)
+            if m:
+                self._auth()
+                return self._json(200, self.hub.get_map_trace(m.group(1)))
             m = re.fullmatch(r"/api/v1/snapshots/(\d{4}-\d{2}-\d{2})", path)
             if m:
                 self._auth()
@@ -1902,11 +2111,17 @@ class HubHandler(BaseHTTPRequestHandler):
                 self.hub.check_rate("pair-ip:" + self.client_ip, 60)
                 return self._json(200, self.hub.redeem_pair_code(
                     body.get("code", ""), body.get("device_name", ""), body.get("source", "client")))
+            if path == "/api/v1/web/login":
+                return self._json(200, self.hub.web_login(
+                    str(body.get("username") or ""), str(body.get("password") or ""), self.client_ip))
+            if path == "/api/v1/web/logout":
+                self._auth()
+                return self._json(200, self.hub.web_logout(self._bearer()))
             if path == "/api/v1/pair/codes":
                 auth = self._auth(admin=True)
                 return self._json(200, self.hub.create_pair_code(auth["device_id"]))
             if path == "/api/v1/ingest/batch":
-                auth = self._auth()
+                auth = self._auth(write=True)
                 self.hub.check_rate("ingest:" + str(auth.get("device_id") or auth.get("role") or "unknown"), 120)
                 return self._json(200, self.hub.ingest_batch(auth, body))
             if path == "/api/v1/admin/prune":
@@ -1930,22 +2145,22 @@ class HubHandler(BaseHTTPRequestHandler):
                 self._auth(admin=True)
                 return self._json(200, self.hub.backup())
             if path == "/api/v1/sources/xiaomi/login/start":
-                auth = self._auth()
+                auth = self._auth(write=True)
                 actor = str(auth.get("device_id") or auth.get("actor") or "")
                 self.hub.check_rate("sources:" + actor, 60)
                 return self._json(200, self.hub.start_xiaomi_login(actor))
             if path == "/api/v1/sources/xiaomi/login/confirm":
-                auth = self._auth()
+                auth = self._auth(write=True)
                 actor = str(auth.get("device_id") or auth.get("actor") or "")
                 return self._json(200, self.hub.confirm_xiaomi_login(str(body.get("login_id") or ""), actor))
             if path == "/api/v1/sources/xiaomi/sync":
-                auth = self._auth()
+                auth = self._auth(write=True)
                 actor = str(auth.get("device_id") or auth.get("actor") or "")
                 self.hub.check_rate("mifit-sync:" + actor, 30)
                 days = body.get("days")
                 return self._json(200, self.hub.mifit_sync(actor, int(days) if isinstance(days, int) else 3))
             if path == "/api/v1/sources/weread/test":
-                auth = self._auth()
+                auth = self._auth(write=True)
                 actor = str(auth.get("device_id") or auth.get("actor") or "")
                 return self._json(200, self.hub.test_weread(actor))
             raise HttpError(404, "not_found", "路径不存在")
@@ -1959,16 +2174,21 @@ class HubHandler(BaseHTTPRequestHandler):
             path = urllib.parse.urlsplit(self.path).path
             body = self._read_json()
             if path == "/api/v1/reminders":
-                self._auth()
+                self._auth(write=True)
                 return self._json(200, self.hub.put_reminders(body))
+            if path == "/api/v1/web/password":
+                auth = self._auth(admin=True)
+                actor = str(auth.get("device_id") or auth.get("actor") or "admin")
+                return self._json(200, self.hub.set_web_password(
+                    str(body.get("username") or ""), str(body.get("password") or ""), actor))
             if path == "/api/v1/plan-context":
-                auth = self._auth()
+                auth = self._auth(write=True)
                 stored = self.hub.put_plan_context(body)
                 self.hub.audit(str(auth.get("device_id") or auth.get("actor") or ""), "plan_context.update",
                                f"tasks={len(body.get('tasks') or [])}")
                 return self._json(200, stored)
             if path == "/api/v1/sources/weread/key":
-                auth = self._auth()
+                auth = self._auth(write=True)
                 actor = str(auth.get("device_id") or auth.get("actor") or "")
                 return self._json(200, self.hub.put_weread_key(body.get("api_key"), actor))
             raise HttpError(404, "not_found", "路径不存在")
@@ -2014,8 +2234,19 @@ def main() -> None:
     parser.add_argument("--setup-secret", default=os.environ.get("PFC_SETUP_SECRET", "pfc-demo-setup"))
     parser.add_argument("--no-demo-mode", action="store_true")
     parser.add_argument("--no-scheduler", action="store_true")
+    parser.add_argument("--set-web-password", nargs=2, metavar=("USERNAME", "PASSWORD"),
+                        help="设置网页端登录账号密码后退出（写入 DATA/secrets/web_auth.json）")
     args = parser.parse_args()
+    if args.set_web_password:
+        hub = PfcHub(args.data, setup_secret=args.setup_secret, demo_mode=True)
+        result = hub.set_web_password(args.set_web_password[0], args.set_web_password[1], actor="cli")
+        print(json.dumps(result, ensure_ascii=False))
+        return
     httpd, hub = create_server(args.host, args.port, args.data, args.setup_secret, not args.no_demo_mode)
+    web_user = os.environ.get("PFC_WEB_USER", "").strip()
+    web_pass = os.environ.get("PFC_WEB_PASSWORD", "")
+    if web_user and web_pass and not hub.web_auth_status()["configured"]:
+        hub.set_web_password(web_user, web_pass, actor="env")
     if not args.no_scheduler:
         hub.start_scheduler()
     print(f"[pfc-hub] listening on http://{args.host}:{args.port} data={hub.data_dir}", flush=True)

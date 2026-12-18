@@ -144,6 +144,11 @@
 
 `GET /api/v1/snapshots/{date}` 返回与时间轴同源的日快照字段（sleep/usage/location/voice/tasks/reading/notifications）。
 
+`GET /api/v1/map/{date}` 返回当天带经纬度的位置点（`lat/lon/ts/end_ts/place/source`）与 `stats{points,distance_m,start,end,first_place,last_place}`：
+- 只做 5 位小数、相邻同点合并；无坐标或越界坐标直接跳过，不报错。
+- 坐标只在 Hub 内存/响应中出现，**不写入** `PFC/trace` 归档；插件隐私模式会隐藏整块轨迹。
+- v1 不代理在线底图（ECS 到 OSM 瓦片不可达，且计划层 v1 不内置底图），插件用 Web Mercator 等比投影画无底图示意图。
+
 ## 6. 提醒与计划摘要
 
 ### 6.1 小米健康（服务端 mifit）
@@ -152,7 +157,7 @@
 - `POST /api/v1/sources/xiaomi/login/start` 非 demo 时由服务器 `hub/mifit_bridge.py`（独立 venv 解释器）真实请求小米账号，返回 `qr_png_base64`（二维码 PNG，内容是 `login_url`）与 5 分钟 `expires_at`；`lp_url`/passToken/serviceToken/ssecurity 只落在 `secrets/mifit/login.json|session.json`（600），不出服务器。
 - Hub 后台线程长轮询扫码结果；成功后写 `secrets/xiaomi_session.json` 占位标记（不含凭据）、`health` 数据源置 `ok`，并立即同步一次。会话失效时导出返回 `auth_required`，数据源置 `stale` 并提示重新扫码，不自动重试登录。
 - `POST /api/v1/sources/xiaomi/sync {"days":3}` 拉取最近 N 天（1–14）睡眠/步数/运动：睡眠每天一条 `health` 事件（`payload.hours/minutes/deep_min/light_min/rem_min/awake_min/avg_hr_bpm/steps`），运动每次一条 `workout`（`payload.minutes_workout`），事件 `source=mifit`、`event_id` 幂等；随后重建涉及日期的时间轴。
-- 定时：每天 05:30 后由调度器补拉一次（当天已同步则跳过；失败当天不反复重试）。mifit 为第三方非官方项目（MIT），Hub 仅以库/子进程方式内嵌。
+- 定时：Hub 调度器每 15 分钟同步一次（与时间轴节拍一致，最小间隔 10 分钟，串行执行）；会话失效后停止自动重试，等用户在插件重新扫码。mifit 为第三方非官方项目（MIT），Hub 仅以库/子进程方式内嵌。
 
 - `PUT /api/v1/reminders` 请求：`{"window_start":"...","window_end":"...","items":[{"id":"taskid:start","task_id":"...","kind":"start|due|alarm","at":"ISO8601","title":"..."}]}`，全量覆盖；`GET /api/v1/reminders` 返回最新计划。
 - `PUT /api/v1/plan-context` 请求：白名单摘要 JSON（不含坐标、通知正文、语音转写），任意已认证设备可写（插件自动推送，单个请求 64KB 上限）；`GET /api/v1/plan-context` 任意已认证设备可读（用于 Agent 上下文）；设置里关闭“自动同步”即停止推送，`DELETE`（admin）可清除服务端副本。
@@ -162,8 +167,11 @@
 
 - 首次 `POST /api/v1/bootstrap` 使用一次 `setup_secret`（env `PFC_SETUP_SECRET`）创建 owner 并返回 admin token，随后返回 `409 already_bootstrapped`。setup 接口关闭。
 - 配对码 6 位数字、10 分钟过期、5 次失败锁定；`POST /api/v1/pair/redeem` 换取设备 token（256-bit，仅存 SHA-256 哈希）；`DELETE /api/v1/devices/{id}` 立即生效。
-- 除 `/health`、`/bootstrap`、`/pair/redeem`、静态前端与 `/openapi.json` 外，所有 `/api/v1/*` 需要 `Authorization: Bearer <token>`；支持设备令牌与 admin 令牌。
-- 错误响应统一：`{"error":{"code":"...","message":"...","details":{}}}`。错误码：`unauthorized`(401)、`forbidden`(403)、`not_found`(404)、`already_bootstrapped`(409)、`pair_locked`(423)、`rate_limited`(429)、`invalid_request`(400)、`unsupported_event_type`(400)、`payload_too_large`(413)、`internal_error`(500)。
+- 除 `/health`、`/version`、`/web/auth`、`/web/login`、`/bootstrap`、`/pair/redeem`、静态前端与 `/openapi.json` 外，所有 `/api/v1/*` 需要 `Authorization: Bearer <token>`；支持设备令牌、admin 令牌与网页登录令牌。
+- 网页端账号密码登录（`/m` 与 `/`）：凭据存 `secrets/web_auth.json`（PBKDF2-HMAC-SHA256，16 字节随机盐，240000 次迭代，仅存哈希，600 权限），由 admin 通过 `PUT /api/v1/web/password {"username","password"}` 或服务器命令 `python pfc_hub.py --set-web-password <账号> <密码>` 设置；`GET /api/v1/web/auth` 只返回 `{configured}`。
+- `POST /api/v1/web/login {"username","password"}` 成功返回 `role=web` 的 `pfc_web_*` 会话令牌（30 天有效，库中只存 SHA-256），按 IP 20 次/分钟限流；错误返回 `401 invalid_credentials`，未设置凭据返回 `409 web_login_not_configured`。`POST /api/v1/web/logout` 吊销当前会话；改密会吊销全部旧会话。
+- `web` 角色只读：可访问时间轴/快照/地图/日期索引/`status`/`sources` 等读取接口；`POST /ingest/batch`、`PUT /reminders`、`PUT /plan-context`、数据源同步/写 Key、`admin/*`、`/devices`、`/audit` 一律 `403 forbidden`。`demo/session` 仅 loopback 且 `demo_mode` 开启时可用（线上 ECS 以 `--no-demo-mode` 运行）。反向代理经 `X-Real-IP`/`X-Forwarded-For` 还原真实客户端 IP 用于限流。
+- 错误响应统一：`{"error":{"code":"...","message":"...","details":{}}}`。错误码：`unauthorized`(401)、`invalid_credentials`(401)、`forbidden`(403)、`not_found`(404)、`already_bootstrapped`(409)、`web_login_not_configured`(409)、`pair_locked`(423)、`rate_limited`(429)、`invalid_request`(400)、`unsupported_event_type`(400)、`payload_too_large`(413)、`internal_error`(500)。
 - 限流与保留：已认证请求每设备 300 次/分钟（ingest 120 次/分钟、配对兑换按 IP 60 次/分钟），超限返回 `429 rate_limited` 与 `retry_after`；Hub 默认保留最近 90 天事件/时间轴/快照/草稿（`PFC_RETENTION_DAYS` 可调，最小 7 天），启动与每日自动清理，`POST /api/v1/admin/prune`（admin）可手动触发；备份默认保留最近 30 份（`PFC_BACKUP_KEEP` 可调）；Vault 归档不受影响。
 - CORS：`/api/v1` 返回 `Access-Control-Allow-Origin: *` 并处理 `OPTIONS` 预检，以支持 Obsidian 桌面端（origin `app://obsidian.md`）携带 Bearer token 的跨源请求；所有接口仍要求 Bearer 鉴权且不使用 Cookie，因此不需要 `credentials`。`/api/v1` 对外只经 HTTPS/Tunnel 暴露；本地 demo 仅绑定 `127.0.0.1`。日志不打印 token、Key、通知正文、URL、转写与音频。
 

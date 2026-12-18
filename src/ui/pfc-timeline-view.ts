@@ -31,6 +31,8 @@ import {
   type XiaomiSourceInfo,
 } from '../core/data-source';
 import { createEl, createIcon } from './view-helpers';
+import { initialMapState, renderTraceMap, type MapViewState } from './pfc-trace-map';
+import { emptyMapTrace, type MapTrace } from '../core/map-trace';
 
 const FILTER_DEFS: { id: string; label: string }[] = [
   { id: 'all', label: '全部' },
@@ -150,6 +152,7 @@ interface TimelineState {
   archiveText: string;
   ai: AiUiState;
   health: HealthUiState;
+  map: MapViewState;
   autoTimer: ReturnType<typeof setTimeout> | null;
   disposed: boolean;
 }
@@ -236,6 +239,7 @@ export class PfcTimelinePanel {
       archiveText: '',
       ai: initialAiState(),
       health: initialHealthState(),
+      map: initialMapState(),
       autoTimer: null,
       disposed: false,
     };
@@ -393,6 +397,8 @@ export class PfcTimelinePanel {
 
     const summary = createEl(doc, 'section', { cls: 'pfc-tl-summary', attrs: { 'data-role': 'tl-summary' } });
     root.appendChild(summary);
+
+    root.appendChild(createEl(doc, 'section', { cls: 'pfc-tl-map', attrs: { 'data-role': 'tl-map' } }));
 
     const body = createEl(doc, 'section', { cls: 'pfc-tl-body' });
     const main = createEl(doc, 'div', { cls: 'pfc-tl-main' });
@@ -583,6 +589,7 @@ export class PfcTimelinePanel {
       }
       this.state.loading = false;
       this.render();
+      void this.loadMap(date, base);
       if (settings.hubAutoArchive) await this.archiveCurrent(false);
       else this.render();
       this.scheduleAutoRefresh();
@@ -623,6 +630,7 @@ export class PfcTimelinePanel {
       const timezone = new Date().getTimezoneOffset();
       void timezone;
       if (this.state.date !== parsed.date) this.state.ai = initialAiState();
+      this.state.map = initialMapState();
       this.state.date = parsed.date || date;
       this.state.timeline = {
         date: parsed.date || date,
@@ -1323,6 +1331,7 @@ export class PfcTimelinePanel {
 
     this.updateBanner();
     this.renderHealthBar();
+    this.renderMap();
 
     this.renderSummary(tl);
     this.renderTimeline(tl, doc);
@@ -1331,6 +1340,35 @@ export class PfcTimelinePanel {
     this.renderGaps(tl, doc);
     this.renderAiPanel();
     this.renderArchiveInfo();
+  }
+
+  private renderMap(): void {
+    const box = this.root?.querySelector<HTMLElement>('[data-role="tl-map"]');
+    if (!box) return;
+    renderTraceMap(box.ownerDocument, box, this.state.map, {
+      privacy: this.state.privacy,
+      available: this.state.source === 'hub',
+      hhmm: (iso) => (iso ? hhmm(iso) : '--:--'),
+    });
+  }
+
+  private async loadMap(date: string, base: string): Promise<void> {
+    this.state.map = { date, loading: true, error: '', data: null };
+    this.renderMap();
+    try {
+      const raw = await this.fetchJson<MapTrace>(base, `/api/v1/map/${date}`);
+      if (this.state.disposed || this.state.date !== date) return;
+      const points = Array.isArray(raw?.points) ? raw.points : [];
+      const baseStats = emptyMapTrace(date).stats;
+      const stats = { ...baseStats, ...(raw?.stats ?? {}), points: points.length };
+      if (!points.length) stats.distance_m = 0;
+      this.state.map = { date, loading: false, error: '', data: { date, points, stats } };
+    } catch (err) {
+      if (this.state.disposed || this.state.date !== date) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.state.map = { date, loading: false, error: message, data: emptyMapTrace(date) };
+    }
+    this.renderMap();
   }
 
   private renderHealthBar(): void {
@@ -1370,7 +1408,7 @@ export class PfcTimelinePanel {
     if (h.error) sub = h.error;
     else if (!h.loaded) sub = '正在从 Hub 读取数据源状态…';
     else if (h.configured) sub = `睡眠与运动同步自小米云端${h.lastSyncAt ? ` · 上次同步 ${hhmm(h.lastSyncAt)}` : ''}${h.detail ? ` · ${h.detail}` : ''}`;
-    else if (h.available) sub = '扫码一次即可自动同步睡眠/步数/运动（服务器每天 05:30 拉取）';
+    else if (h.available) sub = '扫码一次即可自动同步睡眠/步数/运动（服务器每 15 分钟拉取）';
     else sub = 'Hub 未安装 mifit 适配器，健康数据暂不可用';
     if (h.notice) sub = h.notice;
     text.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health__sub', text: sub }));

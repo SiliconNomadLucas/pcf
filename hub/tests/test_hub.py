@@ -173,6 +173,30 @@ class HubApiTests(unittest.TestCase):
         self.assertTrue(brief["suggestions"])
         self.assertTrue(all("auto_apply" in x and not x["auto_apply"] for x in brief["suggestions"]))
 
+    def test_03b_map_trace(self):
+        day = "2026-12-16"
+        base = datetime.fromisoformat(day + "T00:00:00").astimezone()
+        events = [
+            {"event_id": "map-1", "type": "location", "ts": (base + timedelta(hours=8)).isoformat(),
+             "end_ts": (base + timedelta(hours=8, minutes=30)).isoformat(), "source": "android",
+             "payload": {"place": "家", "lat": 22.54000, "lon": 114.05000}},
+            {"event_id": "map-2", "type": "location", "ts": (base + timedelta(hours=9)).isoformat(),
+             "end_ts": (base + timedelta(hours=9, minutes=30)).isoformat(), "source": "android",
+             "payload": {"place": "公司", "lat": 22.55000, "lon": 114.06000}},
+            {"event_id": "map-3", "type": "location", "ts": (base + timedelta(hours=10)).isoformat(),
+             "source": "android", "payload": {"place": "无坐标"}},
+        ]
+        st, res = self.req("POST", "/api/v1/ingest/batch", {"events": events}, self.admin)
+        self.assertEqual(st, 200, res)
+        st, trace = self.req("GET", f"/api/v1/map/{day}", token=self.admin)
+        self.assertEqual(st, 200, trace)
+        self.assertEqual(len(trace["points"]), 2)
+        self.assertEqual(trace["points"][0]["place"], "家")
+        self.assertGreater(trace["stats"]["distance_m"], 1000)
+        self.assertLess(trace["stats"]["distance_m"], 3000)
+        st, _ = self.req("GET", f"/api/v1/map/{day}")
+        self.assertEqual(st, 401)
+
     def test_04_gaps_when_missing(self):
         day = "2026-12-19"
         st, tl = self.req("GET", f"/api/v1/timeline/{day}", token=self.admin)
@@ -629,6 +653,101 @@ class MifitAdapterTests(unittest.TestCase):
             row = conn.execute("SELECT status FROM source_sessions WHERE id=?", (login_id,)).fetchone()
         self.assertEqual(row["status"], "expired")
 
+    def test_19_mifit_scheduler_runs_at_most_every_ten_minutes(self):
+        (self.hub.mifit_dir / "session.json").write_text("{}", encoding="utf-8")
+        log = self.hub.mifit_dir / "export.log"
+        log.unlink(missing_ok=True)
+        self.hub._mifit_last_attempt = 0.0
+        self.hub._mifit_auth_failed = False
+        self.hub._maybe_mifit_sync()
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 1)
+        self.hub._maybe_mifit_sync()
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 1, "10 分钟内不应重复拉取")
+        self.hub._mifit_last_attempt = 0.0
+        self.hub._mifit_auth_failed = True
+        self.hub._maybe_mifit_sync()
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 1, "会话失效后不再自动重试")
+
+    def test_20_web_login_with_username_password(self):
+        st, body = self.req("GET", "/api/v1/web/auth")
+        self.assertEqual(st, 200)
+        self.assertFalse(body["configured"])
+        st, body = self.req("POST", "/api/v1/web/login", {"username": "lucas", "password": "whatever123"})
+        self.assertEqual(st, 409)
+        self.assertEqual(body["error"]["code"], "web_login_not_configured")
+        # 仅 admin 可设置；弱密码拒绝
+        st, _ = self.req("PUT", "/api/v1/web/password", {"username": "lucas", "password": "Password123"}, None)
+        self.assertEqual(st, 401)
+        st, body = self.req("PUT", "/api/v1/web/password", {"username": "lucas", "password": "short"}, self.admin)
+        self.assertEqual(st, 400)
+        st, body = self.req("PUT", "/api/v1/web/password", {"username": "lucas", "password": "Pfc-Web-2026!"}, self.admin)
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body["configured"])
+        st, body = self.req("GET", "/api/v1/web/auth")
+        self.assertTrue(body["configured"])
+        # 凭据文件不存明文密码
+        auth_file = self.hub.secrets_dir / "web_auth.json"
+        raw = auth_file.read_text(encoding="utf-8")
+        self.assertNotIn("Pfc-Web-2026!", raw)
+        stored = json.loads(raw)
+        self.assertGreaterEqual(stored["iterations"], 100000)
+        # 错误密码
+        st, body = self.req("POST", "/api/v1/web/login", {"username": "lucas", "password": "wrong-password"})
+        self.assertEqual(st, 401)
+        self.assertEqual(body["error"]["code"], "invalid_credentials")
+        # 正确登录
+        st, body = self.req("POST", "/api/v1/web/login", {"username": "lucas", "password": "Pfc-Web-2026!"})
+        self.assertEqual(st, 200, body)
+        token = body["token"]
+        self.assertTrue(token.startswith("pfc_web_"))
+        self.assertEqual(body["role"], "web")
+        st, me = self.req("GET", "/api/v1/auth/me", token=token)
+        self.assertEqual(st, 200)
+        self.assertEqual(me["auth"]["role"], "web")
+        self.assertEqual(me["auth"]["username"], "lucas")
+        # 可读
+        day = datetime.now().astimezone().date().isoformat()
+        st, tl = self.req("GET", f"/api/v1/timeline/{day}", token=token)
+        self.assertEqual(st, 200)
+        st, status = self.req("GET", "/api/v1/status", token=token)
+        self.assertEqual(st, 200)
+        st, days = self.req("GET", "/api/v1/days?limit=5", token=token)
+        self.assertEqual(st, 200)
+        # 只读：管理操作/上报/写操作拒绝
+        st, _ = self.req("GET", "/api/v1/devices", token=token)
+        self.assertEqual(st, 403)
+        st, _ = self.req("POST", "/api/v1/ingest/batch", {"events": []}, token)
+        self.assertEqual(st, 403)
+        st, _ = self.req("PUT", "/api/v1/reminders", {"window_start": day + "T00:00:00+08:00",
+                                                     "window_end": day + "T23:59:59+08:00", "items": []}, token)
+        self.assertEqual(st, 403)
+        # 过期会话无效
+        with self.hub._connect() as conn:
+            conn.execute("UPDATE web_sessions SET expires_at=? WHERE token_hash=?",
+                         ("2020-01-01T00:00:00+08:00", pfc_hub.sha256_hex(token)))
+        st, _ = self.req("GET", "/api/v1/auth/me", token=token)
+        self.assertEqual(st, 401)
+        # 重新登录后登出即失效
+        st, body = self.req("POST", "/api/v1/web/login", {"username": "lucas", "password": "Pfc-Web-2026!"})
+        self.assertEqual(st, 200)
+        token2 = body["token"]
+        st, _ = self.req("GET", "/api/v1/auth/me", token=token2)
+        self.assertEqual(st, 200)
+        st, _ = self.req("POST", "/api/v1/web/logout", {}, token2)
+        self.assertEqual(st, 200)
+        st, _ = self.req("GET", "/api/v1/auth/me", token=token2)
+        self.assertEqual(st, 401)
+        # 改密后旧会话全部吊销
+        st, body = self.req("POST", "/api/v1/web/login", {"username": "lucas", "password": "Pfc-Web-2026!"})
+        token3 = body["token"]
+        self.req("PUT", "/api/v1/web/password", {"username": "lucas", "password": "Pfc-Web-2027!"}, self.admin)
+        st, _ = self.req("GET", "/api/v1/auth/me", token=token3)
+        self.assertEqual(st, 401)
+        st, _ = self.req("POST", "/api/v1/web/login", {"username": "lucas", "password": "Pfc-Web-2026!"})
+        self.assertEqual(st, 401)
+        st, body = self.req("POST", "/api/v1/web/login", {"username": "lucas", "password": "Pfc-Web-2027!"})
+        self.assertEqual(st, 200)
+
 
 FAKE_BRIDGE = r'''
 import argparse, json, sys
@@ -649,6 +768,7 @@ elif a.cmd == "login-wait":
 elif a.cmd == "login-status":
     print(json.dumps({"ok": True, "logged_in": (state / "session.json").exists(), "region": "CN", "pending": False}))
 elif a.cmd == "export":
+    (state / "export.log").open("a", encoding="utf-8").write("x\n")
     if not (state / "session.json").exists():
         print(json.dumps({"ok": False, "status": "auth_required", "message": "尚未登录"})); sys.exit(1)
     day = (date.today() - timedelta(days=1)).isoformat()

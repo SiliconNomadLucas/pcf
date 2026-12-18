@@ -56,16 +56,19 @@
       if (state.token) {
         try { await api('api/v1/auth/me'); return true; } catch { state.token = ''; localStorage.removeItem('pfc_token'); }
       }
-      if (!health.bootstrapped) {
-        try {
-          const boot = await api('api/v1/bootstrap', { method: 'POST', body: JSON.stringify({ setup_secret: 'pfc-demo-setup' }) });
-          state.token = boot.admin_token; localStorage.setItem('pfc_token', state.token); return true;
-        } catch { /* fall through */ }
-      }
+      // 仅本地 loopback 演示模式可用；远程 Hub 关闭 demo 模式，必须账号密码登录。
       try {
         const session = await api('api/v1/demo/session');
         state.token = session.admin_token; localStorage.setItem('pfc_token', state.token); return true;
-      } catch { /* show setup */ }
+      } catch { /* show login */ }
+      try {
+        const w = await fetch('api/v1/web/auth').then((r) => r.json());
+        if ($('setupHint')) {
+          $('setupHint').textContent = w.configured
+            ? '使用服务器上设置的网页账号密码登录，查看你的行程时间轴。'
+            : '服务器尚未设置网页登录账号密码：请在服务器执行 pfc_hub.py --set-web-password 账号 密码。';
+        }
+      } catch { /* ignore */ }
       $('setupPanel').classList.remove('hidden');
       return false;
     } catch (e) {
@@ -73,6 +76,18 @@
       showError('无法连接 PFC Hub：' + e.message);
       return false;
     }
+  }
+
+  async function webLogin() {
+    const username = ($('loginUser')?.value || '').trim();
+    const password = $('loginPass')?.value || '';
+    if (!username || !password) { showError('请输入账号和密码'); return; }
+    try {
+      const res = await api('api/v1/web/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+      state.token = res.token; localStorage.setItem('pfc_token', state.token);
+      $('loginPass').value = '';
+      $('setupPanel').classList.add('hidden'); showError(''); await start();
+    } catch (e) { showError('登录失败：' + e.message); }
   }
 
   async function loadDays() {
@@ -325,13 +340,8 @@
       renderAll();
     });
     $('briefBtn').addEventListener('click', generateBrief);
-    $('saveTokenBtn').addEventListener('click', async () => {
-      const token = $('tokenInput').value.trim();
-      if (!token) return;
-      state.token = token; localStorage.setItem('pfc_token', token);
-      try { await api('api/v1/auth/me'); $('setupPanel').classList.add('hidden'); showError(''); await start(); }
-      catch (e) { showError('Token 无效：' + e.message); }
-    });
+    $('loginBtn').addEventListener('click', webLogin);
+    $('loginPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') webLogin(); });
     $('filters').addEventListener('click', (e) => {
       const btn = e.target.closest('.chip');
       if (!btn) return;

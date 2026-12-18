@@ -44,12 +44,13 @@
     <div class="notice hidden" id="errorBanner"></div>
     <div class="notice setup hidden" id="setupPanel">
       <div>
-        <strong>需要连接 PFC Hub</strong>
-        <p>本地开发模式（loopback）会自动登录；远程 Hub 请输入 admin/device token。</p>
+        <strong>登录 PFC Hub</strong>
+        <p id="setupHint">使用服务器上设置的网页账号密码登录，查看你的行程时间轴。</p>
       </div>
       <div class="setup-row">
-        <input id="tokenInput" placeholder="粘贴 token（pfc_admin_… / pfc_dev_…）" />
-        <button class="btn primary" id="saveTokenBtn">使用此 Token</button>
+        <input id="loginUser" placeholder="账号" autocomplete="username" />
+        <input id="loginPass" type="password" placeholder="密码" autocomplete="current-password" />
+        <button class="btn primary" id="loginBtn">登录</button>
       </div>
     </div>
 

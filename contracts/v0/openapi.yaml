@@ -16,6 +16,60 @@ paths:
       summary: API 版本与契约版本（无需鉴权）
       responses:
         '200': { description: version }
+  /api/v1/web/auth:
+    get:
+      summary: 网页端是否已配置账号密码（无需鉴权，不暴露账号）
+      responses:
+        '200':
+          description: web auth status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  configured: { type: boolean }
+  /api/v1/web/login:
+    post:
+      summary: 网页端账号密码登录，返回只读会话令牌（pfc_web_*，30 天，按 IP 限流）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string, format: password }
+      responses:
+        '200': { description: '{ok, token, username, role: web, expires_at}' }
+        '401': { description: invalid_credentials }
+        '409': { description: web_login_not_configured }
+        '429': { description: rate_limited }
+  /api/v1/web/logout:
+    post:
+      summary: 吊销当前网页登录会话
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: ok }
+  /api/v1/web/password:
+    put:
+      summary: 设置/修改网页端登录账号密码（仅 admin；改密后吊销所有旧网页会话）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, description: '1-32 位字母/数字/._-@' }
+                password: { type: string, format: password, description: '8-128 位' }
+      responses:
+        '200': { description: '{ok, configured: true, username, updated_at}' }
+        '400': { description: invalid_request }
+        '403': { description: forbidden }
   /api/v1/auth/me:
     get:
       summary: 当前令牌身份与权限
@@ -161,6 +215,45 @@ paths:
           content:
             application/json:
               schema: { $ref: './schemas/timeline.schema.json' }
+  /api/v1/map/{date}:
+    get:
+      summary: 某日带经纬度的位置点与轨迹统计（仅内存返回，不写入归档）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: date
+          required: true
+          schema: { type: string, pattern: '^\d{4}-\d{2}-\d{2}$' }
+      responses:
+        '200':
+          description: map trace
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [date, points, stats]
+                properties:
+                  date: { type: string }
+                  points:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        lat: { type: number }
+                        lon: { type: number }
+                        ts: { type: string }
+                        end_ts: { type: string }
+                        place: { type: string }
+                        source: { type: string }
+                  stats:
+                    type: object
+                    properties:
+                      points: { type: integer }
+                      distance_m: { type: integer }
+                      start: { type: string, nullable: true }
+                      end: { type: string, nullable: true }
+                      first_place: { type: string }
+                      last_place: { type: string }
   /api/v1/snapshots/{date}:
     get:
       summary: 获取某日快照
@@ -264,7 +357,7 @@ paths:
         '200': { description: login_success }
   /api/v1/sources/xiaomi/sync:
     post:
-      summary: 立即拉取最近 N 天小米睡眠/步数/运动并写入事件库（服务端 mifit）
+      summary: 立即拉取最近 N 天小米睡眠/步数/运动并写入事件库（服务端 mifit；调度器每 15 分钟自动执行）
       security: [{ bearerAuth: [] }]
       requestBody:
         required: false
