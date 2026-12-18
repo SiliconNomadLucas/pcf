@@ -11,7 +11,23 @@
     "refresh_interval_minutes": { "const": 15 },
     "next_refresh_at": { "type": "string", "format": "date-time" },
     "stale": { "type": "boolean" },
-    "summary": { "type": "object" },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "aggregation_version": { "type": "integer", "description": "2 = 同类连续采样已合并（v0.2.1+）" },
+        "headline": { "type": "string", "description": "可直接展示的一行当天概览" },
+        "overview": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": { "type": "string" },
+              "value": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
     "items": {
       "type": "array",
       "items": {
@@ -28,7 +44,11 @@
           "summary": { "type": "string" },
           "ref": { "type": "string" },
           "confidence": { "enum": ["high", "medium", "low"] },
-          "important": { "type": "boolean" }
+          "important": { "type": "boolean" },
+          "duration_minutes": { "type": "number", "minimum": 0, "description": "合并后会话时长（仅 stay/trip/window_focus/browser_highlight/voice/reading/workout/sleep）" },
+          "occurrences": { "type": "integer", "minimum": 1, "description": "被合并的原始采样/记录段数" },
+          "details": { "type": "array", "items": { "type": "string" }, "description": "合并后的补充细节（隐私模式不得展示）" },
+          "refs": { "type": "array", "items": { "type": "string" }, "description": "合并前的原始证据引用" }
         }
       }
     },

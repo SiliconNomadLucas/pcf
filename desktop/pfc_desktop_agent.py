@@ -489,6 +489,91 @@ def hub_health(base: str) -> dict[str, Any]:
     return hub_request(base, "GET", "/api/v1/health")
 
 
+def hub_status(base: str, token: str, timeout: float = 6.0) -> dict[str, Any]:
+    """设备在线状态（也作为电脑端心跳）；只读 /api/v1/status，不触发上传。"""
+    return hub_request(base, "GET", "/api/v1/status", token=token, timeout=timeout)
+
+
+def _relative_seen(value: Any, now_ts: float) -> str:
+    if not value:
+        return "从未上线"
+    try:
+        text = str(value).replace("Z", "+00:00")
+        then = datetime.fromisoformat(text).timestamp()
+    except Exception:
+        return "时间未知"
+    diff = max(0, int(now_ts - then))
+    minutes = diff // 60
+    if minutes < 1:
+        return "刚刚活跃"
+    if minutes < 60:
+        return f"{minutes} 分钟前活跃"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours} 小时前活跃"
+    return f"{hours // 24} 天前活跃"
+
+
+def _pick_pool_device(pool: list[dict[str, Any]], desired: str) -> dict[str, Any] | None:
+    if not pool:
+        return None
+    act_score = {"online": 3, "recent": 2, "offline": 1}
+    def rank(d: dict[str, Any]) -> tuple[int, float]:
+        activity = "online" if d.get("online") else str(d.get("activity") or "")
+        score = act_score.get(activity, 0) * 100
+        if d.get("category") == desired:
+            score += 50
+        if d.get("is_current"):
+            score += 20
+        if d.get("online"):
+            score += 5
+        try:
+            ts = datetime.fromisoformat(str(d.get("last_seen_at") or "").replace("Z", "+00:00")).timestamp()
+        except Exception:
+            ts = 0.0
+        return score, ts
+    return max(pool, key=rank)
+
+
+def summarize_device_status(data: dict[str, Any] | None, *, failed: bool = False,
+                            now: float | None = None) -> list[dict[str, Any]]:
+    """把 /api/v1/status 收敛为 服务器 / 电脑 / 手机 三行（电脑池含桌面端与插件）。"""
+    now_ts = time.time() if now is None else now
+    if failed or not data or (data.get("server") or {}).get("status") != "online":
+        reason = "无法连接 Hub"
+        return [
+            {"key": "server", "label": "服务器", "activity": "offline", "state": "离线", "detail": reason},
+            {"key": "computer", "label": "电脑", "activity": "unknown", "state": "未知", "detail": reason},
+            {"key": "phone", "label": "手机", "activity": "unknown", "state": "未知", "detail": reason},
+        ]
+    devices = data.get("devices") if isinstance(data.get("devices"), list) else []
+    computer_pool = [d for d in devices if isinstance(d, dict) and d.get("category") in ("computer", "plugin")]
+    phone_pool = [d for d in devices if isinstance(d, dict) and d.get("category") == "phone"]
+    api_version = (data.get("server") or {}).get("api_version")
+    server_detail = f"Hub 服务正常 · API {api_version}" if api_version else "Hub 服务正常"
+    rows: list[dict[str, Any]] = [
+        {"key": "server", "label": "服务器", "activity": "online", "state": "在线", "detail": server_detail},
+    ]
+    for key, label, desired, pool in (
+        ("computer", "电脑", "computer", computer_pool),
+        ("phone", "手机", "phone", phone_pool),
+    ):
+        dev = _pick_pool_device(pool, desired)
+        if not dev:
+            rows.append({"key": key, "label": label, "activity": "unknown", "state": "未绑定",
+                         "detail": "未找到已配对设备"})
+            continue
+        activity = "online" if dev.get("online") or dev.get("activity") == "online" else (
+            "recent" if dev.get("activity") == "recent" else "offline")
+        state = "在线" if activity == "online" else ("最近在线" if activity == "recent" else "离线")
+        seen = "当前在线" if activity == "online" else _relative_seen(dev.get("last_seen_at"), now_ts)
+        origin = "Obsidian 插件" if dev.get("category") == "plugin" else str(dev.get("name") or label)
+        suffix = " · 本机" if dev.get("is_current") else ""
+        rows.append({"key": key, "label": label, "activity": activity, "state": state,
+                     "detail": f"{origin}{suffix} · {seen}"})
+    return rows
+
+
 def _decode_queue_line(line: str) -> dict[str, Any]:
     if line.startswith("dpapi:") or line.startswith("plain:"):
         raw = dpapi_unprotect(line)

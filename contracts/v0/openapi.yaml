@@ -23,6 +23,49 @@ paths:
       responses:
         '200': { description: auth }
         '401': { description: unauthorized }
+  /api/v1/status:
+    get:
+      summary: 设备在线状态（服务器 / 电脑 / 手机；任意已认证设备或 admin，可作为心跳）
+      description: |
+        返回服务器状态与已配对设备的最近活动。在线窗口默认 120 秒（online），
+        最近 1800 秒为 recent，其余为 offline；不暴露 token_hash，排除已撤销设备。
+        设备按 source 分类：android/phone/mobile→phone；desktop/windows/win/mac/pc/computer/linux→computer；
+        obsidian/plugin/vault→plugin（客户端展示时与 computer 合并为「电脑」）。调用方请求本身会更新该设备 last_seen_at。
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [server, devices]
+                properties:
+                  server:
+                    type: object
+                    properties:
+                      status: { type: string, enum: [online] }
+                      time: { type: string, format: date-time }
+                      api_version: { type: string }
+                  online_window_seconds: { type: integer }
+                  recent_window_seconds: { type: integer }
+                  viewer: { type: object }
+                  devices:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, source, category, activity, online, last_seen_at]
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        source: { type: string }
+                        category: { type: string, enum: [phone, computer, plugin, other] }
+                        activity: { type: string, enum: [online, recent, offline] }
+                        online: { type: boolean }
+                        last_seen_at: { type: [string, 'null'], format: date-time }
+                        created_at: { type: string, format: date-time }
+                        is_current: { type: boolean }
+        '401': { description: unauthorized }
   /api/v1/bootstrap:
     post:
       summary: 使用一次性 setup_secret 初始化 owner 并返回 admin_token（仅首次）
@@ -100,15 +143,24 @@ paths:
         '400': { description: unsupported_event_type or invalid_request }
   /api/v1/timeline/{date}:
     get:
-      summary: 获取某日时间轴（按需触发聚合）
+      summary: 获取某日时间轴（按需触发聚合；同类连续采样已合并，summary 含 headline/overview）
       security: [{ bearerAuth: [] }]
       parameters:
         - in: path
           name: date
           required: true
           schema: { type: string, pattern: '^\d{4}-\d{2}-\d{2}$' }
+        - in: query
+          name: refresh
+          required: false
+          schema: { type: string, enum: ['1'] }
+          description: 强制重新聚合当天事件
       responses:
-        '200': { description: timeline }
+        '200':
+          description: timeline
+          content:
+            application/json:
+              schema: { $ref: './schemas/timeline.schema.json' }
   /api/v1/snapshots/{date}:
     get:
       summary: 获取某日快照

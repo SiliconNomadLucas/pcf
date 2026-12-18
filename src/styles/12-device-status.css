@@ -1,0 +1,63 @@
+/* 侧栏设备在线状态：服务器 / 电脑 / 手机（由 PluginServices hubUrl + hubToken 轮询 /api/v1/status）。 */
+.pfc-app .pfc-sidebar__devices {
+  margin: 0 8px 6px;
+  padding: 8px 9px 7px;
+  border: 1px solid var(--pfc-row-sep, var(--background-modifier-border));
+  border-radius: 10px;
+  background: var(--pfc-surface-2, var(--background-secondary));
+  flex-shrink: 0;
+}
+.pfc-device-status__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.pfc-device-status__title {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--pfc-text-muted, var(--text-muted));
+}
+.pfc-device-status__refresh {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--pfc-text-faint, var(--text-faint));
+  border-radius: 6px;
+}
+.pfc-device-status__refresh:hover {
+  background: var(--background-modifier-hover);
+  color: var(--pfc-text-normal, var(--text-normal));
+}
+.pfc-device-status__row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 21px;
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+.pfc-device-status__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pfc-text-faint, var(--text-faint));
+  opacity: 0.55;
+}
+.pfc-device-status__label { color: var(--pfc-text-muted, var(--text-muted)); }
+.pfc-device-status__state { font-size: 10.5px; color: var(--pfc-text-faint, var(--text-faint)); }
+.pfc-device-status__row.is-online .pfc-device-status__dot {
+  background: var(--pfc-success);
+  opacity: 1;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pfc-success) 20%, transparent);
+}
+.pfc-device-status__row.is-online .pfc-device-status__state { color: var(--pfc-success); font-weight: 600; }
+.pfc-device-status__row.is-recent .pfc-device-status__dot { background: var(--pfc-warning); opacity: 1; }
+.pfc-device-status__row.is-recent .pfc-device-status__state { color: var(--pfc-warning); }
+.pfc-device-status__row.is-offline .pfc-device-status__dot { background: var(--pfc-danger); opacity: 0.85; }
+.pfc-device-status__row.is-offline .pfc-device-status__state { color: var(--pfc-text-faint, var(--text-faint)); }

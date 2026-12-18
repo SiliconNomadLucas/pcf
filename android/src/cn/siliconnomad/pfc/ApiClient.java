@@ -38,11 +38,15 @@ final class ApiClient {
     }
 
     static JSONObject get(Context ctx, String path) throws Exception {
-        return requestForBase(ctx, AppConfig.hubUrl(ctx), "GET", path, null, AppConfig.token(ctx));
+        return requestForBase(ctx, AppConfig.hubUrl(ctx), "GET", path, null, AppConfig.token(ctx), 12000, 16000);
+    }
+
+    static JSONObject get(Context ctx, String path, int timeoutMs) throws Exception {
+        return requestForBase(ctx, AppConfig.hubUrl(ctx), "GET", path, null, AppConfig.token(ctx), timeoutMs, timeoutMs);
     }
 
     static JSONObject post(Context ctx, String path, JSONObject body) throws Exception {
-        return requestForBase(ctx, AppConfig.hubUrl(ctx), "POST", path, body, AppConfig.token(ctx));
+        return requestForBase(ctx, AppConfig.hubUrl(ctx), "POST", path, body, AppConfig.token(ctx), 12000, 16000);
     }
 
     static JSONObject pair(Context ctx, String baseUrl, String code, String deviceName) throws Exception {
@@ -50,15 +54,20 @@ final class ApiClient {
         body.put("code", code);
         body.put("device_name", deviceName);
         body.put("source", "android");
-        return requestForBase(ctx, AppConfig.normalizeHubUrl(baseUrl), "POST", "/api/v1/pair/redeem", body, "");
+        return requestForBase(ctx, AppConfig.normalizeHubUrl(baseUrl), "POST", "/api/v1/pair/redeem", body, "", 12000, 16000);
     }
 
     private static JSONObject requestForBase(Context ctx, String baseUrl, String method, String path,
                                              JSONObject body, String token) throws Exception {
+        return requestForBase(ctx, baseUrl, method, path, body, token, 12000, 16000);
+    }
+
+    private static JSONObject requestForBase(Context ctx, String baseUrl, String method, String path,
+                                             JSONObject body, String token, int connectMs, int readMs) throws Exception {
         String url = AppConfig.normalizeHubUrl(baseUrl) + (path.startsWith("/") ? path : "/" + path);
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setConnectTimeout(12000);
-        conn.setReadTimeout(16000);
+        conn.setConnectTimeout(connectMs);
+        conn.setReadTimeout(readMs);
         conn.setRequestMethod(method);
         conn.setRequestProperty("Accept", "application/json");
         conn.setRequestProperty("User-Agent", "PFC-Android/0.2.0");

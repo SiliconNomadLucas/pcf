@@ -158,6 +158,8 @@ export interface PfcSettings {
   /** AI 预算计数（按本地日期重置；仅计真实网络调用，缓存命中不计）。 */
   aiUsageDate: string;
   aiUsageCount: number;
+  /** 「关于我」AI 读取知识库时允许读取的目录前缀（逗号/换行分隔；留空=整个知识库，仍自动排除 PFC/模板/隐藏/回收站）。 */
+  profileKnowledgeFolders: string;
 }
 
 export type FocusModeKind = 'flowtime' | 'pomodoro' | 'countdown';
@@ -430,6 +432,7 @@ export const DEFAULT_SETTINGS: PfcSettings = {
   aiDailyBudget: 20,
   aiUsageDate: '',
   aiUsageCount: 0,
+  profileKnowledgeFolders: '',
 };
 
 const SORT_BY_VALUES = ['manual', 'priority', 'scheduled', 'due', 'title', 'created'] as const;
@@ -605,5 +608,9 @@ export function normalizeSettings(raw: unknown): PfcSettings {
     })(),
     aiUsageDate: typeof src.aiUsageDate === 'string' ? src.aiUsageDate : '',
     aiUsageCount: typeof src.aiUsageCount === 'number' && Number.isFinite(src.aiUsageCount) && src.aiUsageCount > 0 ? Math.floor(src.aiUsageCount) : 0,
+    profileKnowledgeFolders:
+      typeof src.profileKnowledgeFolders === 'string'
+        ? src.profileKnowledgeFolders.replace(/\r\n?/g, '\n').trim().slice(0, 600)
+        : DEFAULT_SETTINGS.profileKnowledgeFolders,
   };
 }

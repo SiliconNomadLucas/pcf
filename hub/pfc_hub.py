@@ -33,6 +33,9 @@ from typing import Any
 SCHEMA_VERSION = 1
 API_VERSION = "0.2.0"
 REFRESH_MINUTES = 15
+TIMELINE_AGG_VERSION = 2
+DEVICE_ONLINE_WINDOW_SECONDS = 120
+DEVICE_RECENT_WINDOW_SECONDS = 1800
 EVENT_TYPES = {
     "usage", "location", "notification", "voice.segment", "health", "workout",
     "reading", "browser", "window", "ai_doc", "task", "calendar",
@@ -139,6 +142,234 @@ def redact_payload(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
         if data.get("place"):
             data["place"] = clean_text(data.get("place"), 60)
     return data
+
+
+def fmt_minutes(total: float | int) -> str:
+    mins = max(0, int(round(float(total or 0))))
+    if mins < 60:
+        return f"{mins} 分钟"
+    hours, rest = divmod(mins, 60)
+    return f"{hours} 小时 {rest} 分" if rest else f"{hours} 小时"
+
+
+def _interval_union_minutes(intervals: list[tuple[datetime, datetime]]) -> int:
+    valid = sorted((s, e) for s, e in intervals if e >= s)
+    total = 0.0
+    cur_s: datetime | None = None
+    cur_e: datetime | None = None
+    for s, e in valid:
+        if cur_s is None or cur_e is None:
+            cur_s, cur_e = s, e
+            continue
+        if s <= cur_e:
+            if e > cur_e:
+                cur_e = e
+        else:
+            total += (cur_e - cur_s).total_seconds()
+            cur_s, cur_e = s, e
+    if cur_s is not None and cur_e is not None:
+        total += (cur_e - cur_s).total_seconds()
+    return max(1, int(round(total / 60))) if valid else 0
+
+
+def _unique_texts(values: list[str], limit: int = 4) -> list[str]:
+    out: list[str] = []
+    for value in values:
+        text = clean_text(value, 120)
+        if text and text not in out:
+            out.append(text)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _compress_timeline_items(raw_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge repetitive sampler events into readable sessions.
+
+    Raw window/usage samples arrive every minute or 15 minutes; render each
+    continuous session (same app/place/notification group) as one timeline row
+    while keeping exact start/end, active minutes and source refs.
+    """
+    clusters: list[list[dict[str, Any]]] = []
+    active: dict[str, list[dict[str, Any]]] = {}
+    for entry in sorted(raw_items, key=lambda x: (x["_start"], x["_end"], x["kind"])):
+        key = entry.get("_merge_key")
+        if key and key in active:
+            prev = active[key][-1]
+            gap = (entry["_start"] - prev["_end"]).total_seconds()
+            if gap <= float(entry.get("_merge_gap") or 0):
+                active[key].append(entry)
+                continue
+        cluster = [entry]
+        clusters.append(cluster)
+        if key:
+            active[key] = cluster
+
+    clusters.sort(key=lambda c: (c[0]["_start"], c[-1]["_end"]))
+    out: list[dict[str, Any]] = []
+    for idx, cluster in enumerate(clusters, start=1):
+        first = cluster[0]
+        start: datetime = first["_start"]
+        end: datetime = max(x["_end"] for x in cluster)
+        kind = first["kind"]
+        count = len(cluster)
+        duration = _interval_union_minutes([(x["_start"], x["_end"]) for x in cluster])
+        active_sum = int(round(sum(float(x.get("_active") or 0) for x in cluster)))
+        # Stay/trip use wall-clock union; screen sessions use measured active minutes.
+        measured = active_sum if active_sum > 0 and kind in {"window_focus", "browser_highlight", "reading", "workout"} else duration
+        if kind == "window_focus" and first.get("_platform") == "手机" and active_sum > 0:
+            measured = active_sum
+        details = _unique_texts([x.get("_detail") or "" for x in cluster])
+        title = first["title"]
+        summary = first["summary"]
+        if kind == "stay":
+            summary = f"停留约 {fmt_minutes(duration)}"
+        elif kind == "trip":
+            place = first.get("_place") or ""
+            summary = f"前往{place}，约 {fmt_minutes(duration)}" if place else f"约 {fmt_minutes(duration)}"
+        elif kind == "window_focus":
+            platform = first.get("_platform") or "电脑"
+            app = first.get("_app") or ""
+            if platform == "手机":
+                detail_suffix = f"（{count} 段采样）" if count > 1 else ""
+                summary = f"活跃约 {fmt_minutes(measured)}{detail_suffix}"
+            else:
+                pieces = [f"共约 {fmt_minutes(measured)}" if count > 1 else f"约 {fmt_minutes(measured)}"]
+                if details and not (len(details) == 1 and details[0] == app):
+                    if len(details) == 1:
+                        pieces.append(f"窗口：{details[0]}")
+                    else:
+                        pieces.append("窗口：" + "、".join(details[:2]) + (f" 等 {len(details)} 个" if len(details) > 2 else ""))
+                summary = " · ".join(pieces)
+        elif kind == "browser_highlight":
+            domain = first.get("_domain") or ""
+            pieces = [f"共约 {fmt_minutes(measured)}" if count > 1 else f"约 {fmt_minutes(measured)}"]
+            if details and not (len(details) == 1 and details[0] == domain):
+                pieces.append("页面：" + "、".join(details[:2]) + (f" 等 {len(details)} 个" if len(details) > 2 else ""))
+            summary = " · ".join(pieces)
+        elif kind == "notification":
+            group = first.get("_group") or "通知"
+            title = f"{group}消息" + (f" · {count} 条" if count > 1 else "")
+            body = "；".join(details)
+            summary = clean_text(body, 180) if body else "收到通知"
+        elif kind == "reading":
+            summary = f"阅读约 {fmt_minutes(measured)}"
+        elif kind == "workout":
+            summary = f"运动约 {fmt_minutes(measured)}"
+
+        refs: list[str] = []
+        for x in cluster:
+            ref = str(x.get("ref") or "")
+            if ref and ref not in refs:
+                refs.append(ref)
+        importance = any(bool(x.get("important")) for x in cluster) or measured >= 25
+        confidence_rank = {"low": 0, "medium": 1, "high": 2}
+        confidence = max((str(x.get("confidence") or "medium") for x in cluster), key=lambda c: confidence_rank.get(c, 1))
+        item: dict[str, Any] = {
+            "id": f"{kind}-{idx:03d}-{start.strftime('%H%M')}",
+            "kind": kind,
+            "start": start.isoformat(timespec="seconds"),
+            "end": end.isoformat(timespec="seconds"),
+            "title": title,
+            "summary": summary,
+            "ref": refs[0] if refs else first.get("ref", ""),
+            "confidence": confidence,
+            "important": importance,
+        }
+        if kind in {"sleep", "stay", "trip", "window_focus", "browser_highlight", "voice", "reading", "workout"}:
+            item["duration_minutes"] = max(1, duration if kind in {"sleep", "stay", "trip"} else measured)
+        if count > 1:
+            item["occurrences"] = count
+            item["refs"] = refs[:12]
+        if details and kind in {"window_focus", "browser_highlight", "notification"}:
+            item["details"] = details if kind != "window_focus" or len(details) <= 3 else details[:3] + [f"等 {len(details)} 个"]
+        out.append(item)
+    return out
+
+
+def _timeline_overview(summary: dict[str, Any], items: list[dict[str, Any]]) -> tuple[str, list[dict[str, str]]]:
+    """Build a compact human-readable overview plus headline from merged items."""
+    overview: list[dict[str, str]] = []
+    headline_parts: list[str] = []
+    sleep_min = summary.get("sleep_minutes")
+    sleep_item = next((i for i in items if i["kind"] == "sleep"), None)
+    if isinstance(sleep_min, (int, float)) and sleep_min > 0:
+        wake = ""
+        if sleep_item:
+            try:
+                wake = parse_dt(sleep_item["end"]).strftime("%H:%M") + " 醒来 · "
+            except Exception:
+                wake = ""
+        detail = str(sleep_item.get("summary") if sleep_item else "").strip()
+        overview.append({"label": "睡眠", "text": f"{wake}{detail or f'睡眠 {fmt_minutes(sleep_min)}'}"})
+        headline_parts.append(f"睡眠 {fmt_minutes(sleep_min)}")
+    places = [str(p) for p in (summary.get("places_visited") or []) if p]
+    if places:
+        if len(places) > 1:
+            route = " → ".join(places[:6]) + (" → …" if len(places) > 6 else "")
+        else:
+            route = f"主要在 {places[0]}"
+        extra = []
+        if summary.get("stay_minutes"):
+            extra.append(f"停留 {fmt_minutes(summary['stay_minutes'])}")
+        if summary.get("trip_minutes"):
+            modes = "、".join(summary.get("trip_modes") or [])
+            extra.append(f"出行 {fmt_minutes(summary['trip_minutes'])}" + (f"（{modes}）" if modes else ""))
+        overview.append({"label": "行程", "text": route + (" · " + " · ".join(extra) if extra else "")})
+        if len(places) >= 2:
+            headline_parts.append(f"{places[0]} → {places[-1]}")
+        else:
+            headline_parts.append(places[0])
+    pc_items = [i for i in items if i["kind"] == "window_focus" and not str(i["title"]).startswith("手机")]
+    phone_items = [i for i in items if i["kind"] == "window_focus" and str(i["title"]).startswith("手机")]
+
+    def rank_apps(group: list[dict[str, Any]]) -> list[tuple[str, int]]:
+        totals: dict[str, int] = {}
+        for it in group:
+            name = str(it["title"]).split(" · ", 1)[-1]
+            totals[name] = totals.get(name, 0) + int(it.get("duration_minutes") or 0)
+        return sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))
+
+    if summary.get("pc_minutes"):
+        apps = rank_apps(pc_items)
+        top = "、".join(f"{name} {fmt_minutes(mins)}" for name, mins in apps[:3])
+        overview.append({"label": "电脑", "text": f"使用 {fmt_minutes(summary['pc_minutes'])}" + (f" · 主要：{top}" if top else "")})
+        headline_parts.append(f"电脑 {fmt_minutes(summary['pc_minutes'])}" + (f"（{apps[0][0]}）" if apps else ""))
+    if summary.get("phone_minutes"):
+        apps = rank_apps(phone_items)
+        top = "、".join(f"{name} {fmt_minutes(mins)}" for name, mins in apps[:2])
+        overview.append({"label": "手机", "text": f"使用 {fmt_minutes(summary['phone_minutes'])}" + (f" · 主要：{top}" if top else "")})
+        headline_parts.append(f"手机 {fmt_minutes(summary['phone_minutes'])}")
+    if summary.get("tasks_total") is not None:
+        done, total = summary.get("tasks_done") or 0, summary.get("tasks_total") or 0
+        overview.append({"label": "待办", "text": f"完成 {done}/{total}" + ("，全部完成" if total and done >= total else "")})
+        headline_parts.append(f"待办 {done}/{total}")
+    health_bits = []
+    if summary.get("workout_minutes"):
+        health_bits.append(f"运动 {fmt_minutes(summary['workout_minutes'])}")
+    if summary.get("reading_minutes"):
+        health_bits.append(f"阅读 {fmt_minutes(summary['reading_minutes'])}")
+    if health_bits:
+        overview.append({"label": "健康", "text": " · ".join(health_bits)})
+        headline_parts.append(" · ".join(health_bits))
+    if summary.get("voice_count"):
+        overview.append({"label": "语音", "text": f"{summary['voice_count']} 条记录 · 约 {fmt_minutes(summary.get('voice_minutes') or 0)}"})
+    if not headline_parts:
+        headline = "当天已有多源数据，但暂未形成足够的事件；可在下方时间轴查看明细。"
+    else:
+        headline = " · ".join(headline_parts[:5]) + "。"
+    return headline, overview
+
+
+def classify_device_category(source: Any) -> str:
+    text = str(source or "").lower()
+    if any(k in text for k in ("android", "phone", "mobile", "ios")):
+        return "phone"
+    if any(k in text for k in ("desktop", "windows", "win", "macos", "mac", "pc", "computer", "linux")):
+        return "computer"
+    if any(k in text for k in ("obsidian", "plugin", "vault")):
+        return "plugin"
+    return "other"
 
 
 class HttpError(Exception):
@@ -467,6 +698,54 @@ class PfcHub:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def device_status(self, auth: dict[str, str]) -> dict[str, Any]:
+        """Return safe online state for server and active paired devices.
+
+        Devices are classified into phone/computer/plugin so each client can show
+        a consistent 服务器 / 电脑 / 手机 status card. No token hashes are exposed.
+        """
+        now = datetime.now(local_tz())
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, name, source, created_at, last_seen_at FROM devices "
+                "WHERE revoked_at IS NULL ORDER BY created_at ASC"
+            ).fetchall()
+        devices: list[dict[str, Any]] = []
+        viewer_id = auth.get("device_id") if auth.get("role") == "device" else None
+        for row in rows:
+            age: float | None = None
+            if row["last_seen_at"]:
+                try:
+                    age = max(0.0, (now - parse_dt(row["last_seen_at"])).total_seconds())
+                except Exception:
+                    age = None
+            if age is None:
+                activity = "offline"
+            elif age <= DEVICE_ONLINE_WINDOW_SECONDS:
+                activity = "online"
+            elif age <= DEVICE_RECENT_WINDOW_SECONDS:
+                activity = "recent"
+            else:
+                activity = "offline"
+            devices.append({
+                "id": row["id"],
+                "name": row["name"],
+                "source": row["source"],
+                "category": classify_device_category(row["source"]),
+                "activity": activity,
+                "online": activity == "online",
+                "last_seen_at": row["last_seen_at"],
+                "created_at": row["created_at"],
+                "is_current": bool(viewer_id and row["id"] == viewer_id),
+            })
+        return {
+            "server": {"status": "online", "time": now.isoformat(timespec="seconds"), "api_version": API_VERSION},
+            "online_window_seconds": DEVICE_ONLINE_WINDOW_SECONDS,
+            "recent_window_seconds": DEVICE_RECENT_WINDOW_SECONDS,
+            "viewer": {"role": auth.get("role"), "device_id": viewer_id, "source": auth.get("source")},
+            "devices": devices,
+        }
+
     def revoke_device(self, device_id: str, actor: str) -> dict[str, Any]:
         with self._connect() as conn:
             row = conn.execute("SELECT id FROM devices WHERE id=?", (device_id,)).fetchone()
@@ -560,23 +839,26 @@ class PfcHub:
             "stay_minutes": 0, "trip_minutes": 0, "trip_modes": [], "places_visited": [],
             "voice_count": 0, "voice_minutes": 0, "tasks_done": None, "tasks_total": None,
             "workout_minutes": 0, "reading_minutes": 0, "pc_minutes": 0, "phone_minutes": 0,
-            "notifications": 0, "sources": {},
+            "notifications": 0, "sources": {}, "aggregation_version": TIMELINE_AGG_VERSION,
         }
         seen_types: dict[str, int] = {}
         places_seen: list[str] = []
         trip_modes: set[str] = set()
 
         def add_item(kind: str, start: datetime, end: datetime, title: str, text: str,
-                     ref: str, confidence: str = "high", important: bool | None = None) -> None:
+                     ref: str, confidence: str = "high", important: bool | None = None,
+                     merge_key: str | None = None, merge_gap: int = 0,
+                     active_minutes: float | None = None, detail: str | None = None,
+                     platform: str | None = None, app: str | None = None,
+                     place: str | None = None, domain: str | None = None,
+                     group: str | None = None) -> None:
             if start < day_start:
                 start = day_start
             if end > day_end:
                 end = day_end
             if end < start:
                 end = start
-            idx = len(items) + 1
             items.append({
-                "id": f"{kind}-{idx:03d}-{start.strftime('%H%M')}",
                 "kind": kind,
                 "start": start.isoformat(timespec="seconds"),
                 "end": end.isoformat(timespec="seconds"),
@@ -585,6 +867,17 @@ class PfcHub:
                 "ref": ref,
                 "confidence": confidence,
                 "important": bool(important if important is not None else kind in {"voice", "task", "sleep", "workout"}),
+                "_start": start,
+                "_end": end,
+                "_merge_key": merge_key,
+                "_merge_gap": merge_gap,
+                "_active": active_minutes,
+                "_detail": detail,
+                "_platform": platform,
+                "_app": app,
+                "_place": place,
+                "_domain": domain,
+                "_group": group,
             })
 
         # Track durations from consecutive location points
@@ -626,13 +919,15 @@ class PfcHub:
                     trip_modes.add(str(mode))
                     summary["trip_minutes"] += minutes
                     add_item("trip", ts, finish, f"出行 · {mode}",
-                             f"前往{place}，约 {minutes} 分钟", ref, "medium", False)
+                             f"前往{place}，约 {minutes} 分钟", ref, "medium", False,
+                             merge_key=f"trip:{mode}:{place}", merge_gap=300, place=place)
                 else:
                     summary["stay_minutes"] += minutes
                     if place not in places_seen:
                         places_seen.append(place)
                     add_item("stay", ts, finish, f"停留 · {place}",
-                             f"停留约 {minutes} 分钟", ref, "high", minutes >= 45)
+                             f"停留约 {minutes} 分钟", ref, "high", minutes >= 45,
+                             merge_key=f"stay:{place}", merge_gap=600, place=place)
             elif t == "usage":
                 minutes = int(round(float(p.get("minutes") or 0)))
                 app = p.get("app") or "未知应用"
@@ -643,21 +938,27 @@ class PfcHub:
                     summary["pc_minutes"] += minutes
                     platform = "电脑"
                 add_item("window_focus", ts, end or ts + timedelta(minutes=minutes),
-                         f"{platform} · {app}", f"使用约 {minutes} 分钟", ref, "high", minutes >= 25)
+                         f"{platform} · {app}", f"使用约 {minutes} 分钟", ref, "high", minutes >= 25,
+                         merge_key=f"window:{platform}:{app}", merge_gap=1200,
+                         active_minutes=minutes, platform=platform, app=app)
             elif t == "window":
                 title = p.get("title") or p.get("app") or "桌面窗口"
                 app = p.get("app") or "电脑"
                 minutes = int(round(float(p.get("minutes") or 0)))
                 summary["pc_minutes"] += minutes
                 add_item("window_focus", ts, end or ts + timedelta(minutes=max(minutes, 1)),
-                         f"窗口 · {app}", title, ref, "high", minutes >= 25)
+                         f"电脑 · {app}", title, ref, "high", minutes >= 25,
+                         merge_key=f"window:电脑:{app}", merge_gap=480,
+                         active_minutes=minutes, detail=title, platform="电脑", app=app)
             elif t == "browser":
                 domain = p.get("domain") or ""
                 title = p.get("title") or domain or "网页"
                 minutes = max(int(p.get("minutes") or 1), 1)
                 summary["pc_minutes"] += minutes
                 add_item("browser_highlight", ts, end or ts + timedelta(minutes=minutes),
-                         f"浏览 · {domain or '网页'}", title, ref, "medium", False)
+                         f"浏览 · {domain or '网页'}", title, ref, "medium", False,
+                         merge_key=f"browser:{domain}", merge_gap=300,
+                         active_minutes=minutes, detail=title, domain=domain)
             elif t == "voice.segment":
                 seconds = int(round(float(p.get("duration_sec") or 0)))
                 summary["voice_count"] += 1
@@ -669,18 +970,21 @@ class PfcHub:
                 summary["notifications"] += 1
                 group = p.get("app_group") or "通知"
                 body = p.get("body") or p.get("title") or ""
-                add_item("notification", ts, end or ts, f"{group}消息", clean_text(body, 120), ref, "medium", False)
+                add_item("notification", ts, end or ts, f"{group}消息", clean_text(body, 120), ref, "medium", False,
+                         merge_key=f"notif:{group}", merge_gap=600, detail=clean_text(body, 120), group=group)
             elif t == "reading":
                 minutes = int(round(float(p.get("minutes_read") or 0)))
                 summary["reading_minutes"] += minutes
                 title = p.get("title") or p.get("app") or "阅读"
                 add_item("reading", ts, end or ts + timedelta(minutes=max(minutes, 1)),
-                         f"阅读 · {title}", f"阅读约 {minutes} 分钟", ref, "high", minutes >= 20)
+                         f"阅读 · {title}", f"阅读约 {minutes} 分钟", ref, "high", minutes >= 20,
+                         merge_key=f"reading:{title}", merge_gap=600, active_minutes=minutes)
             elif t == "workout":
                 minutes = int(round(float(p.get("minutes_workout") or 0)))
                 summary["workout_minutes"] += minutes
                 add_item("workout", ts, end or ts + timedelta(minutes=max(minutes, 1)),
-                         "运动", f"运动约 {minutes} 分钟", ref, "high", True)
+                         "运动", f"运动约 {minutes} 分钟", ref, "high", True,
+                         merge_key="workout", merge_gap=900, active_minutes=minutes)
             elif t == "task":
                 done = bool(p.get("task_done"))
                 title = p.get("task_title") or "任务"
@@ -745,7 +1049,10 @@ class PfcHub:
             # coarse event gaps > 4 hours between adjacent events (09:00-21:00)
             pass
 
-        items.sort(key=lambda x: (x["start"], x["end"]))
+        merged_items = _compress_timeline_items(items)
+        headline, overview = _timeline_overview(summary, merged_items)
+        summary["headline"] = headline
+        summary["overview"] = overview
         gen = datetime.now(local_tz())
         return {
             "date": day,
@@ -755,7 +1062,7 @@ class PfcHub:
             "next_refresh_at": next_refresh_at(gen),
             "stale": False,
             "summary": summary,
-            "items": items,
+            "items": merged_items,
             "gaps": gaps,
         }
 
@@ -804,6 +1111,9 @@ class PfcHub:
         validate_date(day)
         existing = self._get_stored_timeline(day)
         if force or existing is None:
+            return self.rebuild_day(day)
+        # Rebuild older aggregation payloads once so all clients get merged sessions and overview text.
+        if existing.get("summary", {}).get("aggregation_version") != TIMELINE_AGG_VERSION:
             return self.rebuild_day(day)
         # if today and next_refresh boundary passed, rebuild
         if day == datetime.now(local_tz()).date().isoformat():
@@ -1274,6 +1584,8 @@ class HubHandler(BaseHTTPRequestHandler):
                 return self._json(200, {"api_version": API_VERSION, "contract": "v0"})
             if path == "/api/v1/auth/me":
                 return self._json(200, {"auth": self._auth()})
+            if path == "/api/v1/status":
+                return self._json(200, self.hub.device_status(self._auth()))
             if path == "/api/v1/devices":
                 self._auth(admin=True)
                 return self._json(200, {"devices": self.hub.list_devices()})

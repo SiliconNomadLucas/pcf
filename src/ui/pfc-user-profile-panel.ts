@@ -5,6 +5,16 @@
 
 import { resolvePfcPaths } from '../core/paths';
 import type { PluginServices } from '../core/ports';
+import { canUseAiBudget, effectiveUsageCount, localUsageDate } from '../core/ai';
+import {
+  PROFILE_AI_MAX_FILES,
+  PROFILE_AI_TOTAL_CHARS,
+  collectKnowledgeDigest,
+  formatProfileSourceLabel,
+  requestProfileAiUpdates,
+  type ProfileAiPreview,
+  type ProfileAiUpdate,
+} from '../core/profile-ai';
 import {
   USER_PROFILE_DEFS,
   countPendingObservations,
@@ -33,6 +43,12 @@ interface ProfileState {
   draftBaseRaw: string;
   editError: string;
   saving: boolean;
+  aiBusy: boolean;
+  aiError: string;
+  aiNotice: string;
+  aiPreview: ProfileAiPreview | null;
+  aiSelected: string[];
+  aiBaseRawById: Record<string, string>;
 }
 
 function pad2(n: number): string {
@@ -63,6 +79,12 @@ export class PfcUserProfilePanel {
     draftBaseRaw: '',
     editError: '',
     saving: false,
+    aiBusy: false,
+    aiError: '',
+    aiNotice: '',
+    aiPreview: null,
+    aiSelected: [],
+    aiBaseRawById: {},
   };
   private disposed = false;
   private onClickBound = (ev: MouseEvent): void => this.handleClick(ev);
@@ -171,6 +193,7 @@ export class PfcUserProfilePanel {
     note.appendChild(noteText);
     root.appendChild(note);
 
+    root.appendChild(createEl(doc, 'section', { cls: 'pfc-profile-ai', attrs: { 'data-role': 'profile-ai' } }));
     root.appendChild(createEl(doc, 'section', { cls: 'pfc-profile-stats', attrs: { 'data-role': 'profile-stats' } }));
     root.appendChild(createEl(doc, 'div', { cls: 'pfc-profile-banner', attrs: { 'data-role': 'profile-banner' } }));
     root.appendChild(createEl(doc, 'section', { cls: 'pfc-profile-grid', attrs: { 'data-role': 'profile-grid' } }));
@@ -314,6 +337,213 @@ export class PfcUserProfilePanel {
     }
   }
 
+  private async generateAiProfile(): Promise<void> {
+    if (this.state.aiBusy) return;
+    const s = this.settings();
+    if (!s.aiEnabled) {
+      this.state.aiError = '按需 AI 未开启：请先点击「AI 设置」开启按需 AI，并填写接口地址与模型。';
+      this.state.aiNotice = '';
+      this.render();
+      return;
+    }
+    if (!s.aiBaseUrl.trim()) {
+      this.state.aiError = '尚未填写 AI 接口地址：请先到「AI 设置」补全接口地址与模型。';
+      this.state.aiNotice = '';
+      this.render();
+      return;
+    }
+    if (!s.aiModelSmart.trim()) {
+      this.state.aiError = '尚未填写智能模型：请先到「AI 设置」补全模型名称。';
+      this.state.aiNotice = '';
+      this.render();
+      return;
+    }
+    if (!canUseAiBudget(s.aiUsageDate, s.aiUsageCount, s.aiDailyBudget)) {
+      const used = effectiveUsageCount(s.aiUsageDate, s.aiUsageCount);
+      this.state.aiError = `今日 AI 调用预算已用完（${used}/${s.aiDailyBudget} 次），可在「AI 设置」调整每日预算或明天再试。`;
+      this.state.aiNotice = '';
+      this.render();
+      return;
+    }
+    if (this.state.files.length === 0) {
+      this.state.aiError = '还没有可更新的用户画像：请先重试加载或创建初始档案。';
+      this.state.aiNotice = '';
+      this.render();
+      return;
+    }
+    const kb = this.services.knowledgeBase;
+    if (!kb || typeof kb.listMarkdownNotes !== 'function') {
+      this.state.aiError = '当前环境无法读取知识库目录，暂时不能生成 AI 画像草案。';
+      this.state.aiNotice = '';
+      this.render();
+      return;
+    }
+
+    const docs = this.state.files.slice();
+    const today = localUsageDate();
+    const model = s.aiModelSmart.trim();
+    this.state.aiBusy = true;
+    this.state.aiError = '';
+    this.state.aiNotice = '';
+    this.state.aiPreview = null;
+    this.state.aiSelected = [];
+    this.state.aiBaseRawById = {};
+    this.render();
+    try {
+      const notes = await kb.listMarkdownNotes();
+      const digest = await collectKnowledgeDigest(this.services.vaultFiles, notes, {
+        profileDir: this.profileDir(),
+        sourceFoldersRaw: s.profileKnowledgeFolders,
+      });
+      if (digest.included.length === 0) {
+        throw new Error('知识库中没有可读取的 Markdown 笔记；请检查「AI 设置 → 画像读取范围」，或确认笔记不是空白/私密标注。');
+      }
+      const { updates } = await requestProfileAiUpdates({
+        baseUrl: s.aiBaseUrl,
+        apiKey: s.aiApiKey,
+        model,
+        digest,
+        docs,
+        today,
+        timeoutMs: 60000,
+      });
+      const baseRawById: Record<string, string> = {};
+      for (const doc of docs) baseRawById[doc.def.id] = doc.raw;
+      try {
+        await this.services.preferences.updateSettings({
+          aiUsageDate: today,
+          aiUsageCount: effectiveUsageCount(s.aiUsageDate, s.aiUsageCount, new Date()) + 1,
+        });
+      } catch {
+        /* 预算计数保存失败不影响已生成的草案 */
+      }
+      if (this.disposed) return;
+      if (updates.length === 0) {
+        this.state.aiPreview = null;
+        this.state.aiSelected = [];
+        this.state.aiBaseRawById = {};
+        this.state.aiNotice = `AI 已阅读 ${digest.included.length} 篇笔记，现有画像已覆盖相关长期信息或笔记缺少可归档内容，本次无需更新。`;
+      } else {
+        this.state.aiPreview = {
+          updates,
+          includedFiles: digest.included.map((f) => f.path),
+          totalChars: digest.totalChars,
+          skippedFiles: digest.skippedFiles,
+          truncated: digest.truncated,
+          sourceLabel: digest.sourceLabel,
+          model,
+        };
+        this.state.aiSelected = updates.map((u) => u.id);
+        this.state.aiBaseRawById = baseRawById;
+        this.state.aiNotice = `AI 已阅读 ${digest.included.length} 篇笔记并生成 ${updates.length} 份草案；请核对依据与变更后再应用。`;
+      }
+    } catch (err) {
+      if (this.disposed) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.state.aiError = `生成画像草案失败：${message}`;
+    } finally {
+      if (!this.disposed) {
+        this.state.aiBusy = false;
+        this.render();
+      }
+    }
+  }
+
+  private async applyAiPreview(): Promise<void> {
+    const preview = this.state.aiPreview;
+    if (!preview || this.state.aiBusy) return;
+    const selected = preview.updates.filter((u) => this.state.aiSelected.includes(u.id));
+    if (selected.length === 0) {
+      this.state.aiError = '请先勾选要应用的画像更新。';
+      this.render();
+      return;
+    }
+    this.state.aiBusy = true;
+    this.state.aiError = '';
+    this.state.aiNotice = '';
+    this.render();
+    const appliedIds: string[] = [];
+    const conflicts: string[] = [];
+    const updatedDocs = new Map<string, UserProfileDocument>();
+    try {
+      for (const update of selected) {
+        const doc = this.state.files.find((f) => f.def.id === update.id);
+        if (!doc) {
+          conflicts.push(`${update.def.title}（档案已不存在）`);
+          continue;
+        }
+        const baseRaw = this.state.aiBaseRawById[update.id];
+        const latestRaw = await this.services.vaultFiles.read(doc.path);
+        if (latestRaw === null || latestRaw === undefined) {
+          conflicts.push(`${update.def.title}（文件已被删除）`);
+          continue;
+        }
+        if (baseRaw === undefined || latestRaw !== baseRaw) {
+          conflicts.push(`${update.def.title}（生成草案后已被修改）`);
+          continue;
+        }
+        const nextRaw = serializeUserMarkdown(update.def, update.afterBody, localToday(), doc.meta);
+        await this.services.vaultFiles.write(doc.path, nextRaw);
+        updatedDocs.set(update.id, parseUserProfileDocument(update.def, doc.path, nextRaw));
+        appliedIds.push(update.id);
+      }
+      if (this.disposed) return;
+      if (updatedDocs.size > 0) {
+        this.state.files = this.state.files.map((f) => updatedDocs.get(f.def.id) ?? f);
+      }
+      const appliedSet = new Set(appliedIds);
+      const remaining = preview.updates.filter((u) => !appliedSet.has(u.id));
+      if (remaining.length === 0) {
+        this.state.aiPreview = null;
+        this.state.aiSelected = [];
+        this.state.aiBaseRawById = {};
+      } else {
+        this.state.aiPreview = { ...preview, updates: remaining };
+        this.state.aiSelected = this.state.aiSelected.filter((id) => remaining.some((u) => u.id === id));
+        for (const id of appliedIds) delete this.state.aiBaseRawById[id];
+      }
+      if (appliedIds.length > 0) {
+        this.state.notice = `已将 ${appliedIds.length} 份画像更新写入 PFC/user`;
+      }
+      if (conflicts.length > 0) {
+        this.state.aiError = `未应用：${conflicts.join('；')}。请丢弃草案并刷新后重新生成。`;
+      } else if (appliedIds.length > 0) {
+        this.state.aiNotice = remaining.length > 0
+          ? `已应用 ${appliedIds.length} 份更新，还有 ${remaining.length} 份草案待处理。`
+          : `已应用 ${appliedIds.length} 份更新；可在卡片中查看结果，或点编辑继续校准。`;
+      }
+    } catch (err) {
+      if (this.disposed) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.state.aiError = `应用失败：${message}`;
+      await this.load(false);
+    } finally {
+      if (!this.disposed) {
+        this.state.aiBusy = false;
+        this.render();
+      }
+    }
+  }
+
+  private discardAiPreview(): void {
+    if (this.state.aiBusy) return;
+    this.state.aiPreview = null;
+    this.state.aiSelected = [];
+    this.state.aiBaseRawById = {};
+    this.state.aiError = '';
+    this.state.aiNotice = '';
+    this.render();
+  }
+
+  private toggleAiSelection(id: string): void {
+    if (!this.state.aiPreview || this.state.aiBusy) return;
+    if (!this.state.aiPreview.updates.some((u) => u.id === id)) return;
+    this.state.aiSelected = this.state.aiSelected.includes(id)
+      ? this.state.aiSelected.filter((x) => x !== id)
+      : [...this.state.aiSelected, id];
+    this.render();
+  }
+
   private handleInput(ev: Event): void {
     const target = ev.target as HTMLElement | null;
     if (target && target.dataset && target.dataset.role === 'profile-editor') {
@@ -352,6 +582,29 @@ export class PfcUserProfilePanel {
       void Promise.resolve(this.services.openVaultPath?.(path)).catch(() => {
         /* 打开失败不影响面板 */
       });
+      return;
+    }
+    if (action === 'profile-ai-build') {
+      void this.generateAiProfile();
+      return;
+    }
+    if (action === 'profile-ai-apply') {
+      void this.applyAiPreview();
+      return;
+    }
+    if (action === 'profile-ai-discard') {
+      this.discardAiPreview();
+      return;
+    }
+    if (action === 'profile-ai-toggle') {
+      this.toggleAiSelection(actionEl.dataset.profileId || '');
+      return;
+    }
+    if (action === 'profile-open-ai-settings') {
+      void Promise.resolve(this.services.openPluginSettings?.()).catch(() => {
+        /* 打开设置失败不影响面板 */
+      });
+      return;
     }
   }
 
@@ -375,6 +628,8 @@ export class PfcUserProfilePanel {
               : `${files.length} / ${USER_PROFILE_DEFS.length} 份档案`;
       }
     }
+
+    this.renderAiSection();
 
     const stats = this.q('profile-stats');
     if (stats) {
@@ -548,5 +803,228 @@ export class PfcUserProfilePanel {
       card.appendChild(createEl(doc, 'footer', { cls: 'pfc-profile-card__foot', text: file.path }));
       grid.appendChild(card);
     }
+  }
+
+  private renderAiSection(): void {
+    const host = this.q('profile-ai');
+    if (!host) return;
+    const doc = host.ownerDocument;
+    clearNode(host);
+    const s = this.settings();
+    const aiEnabled = Boolean(s.aiEnabled);
+    const hasBase = Boolean(String(s.aiBaseUrl || '').trim());
+    const hasModel = Boolean(String(s.aiModelSmart || '').trim());
+    const ready = aiEnabled && hasBase && hasModel;
+    const used = effectiveUsageCount(s.aiUsageDate, s.aiUsageCount);
+    const budgetOk = canUseAiBudget(s.aiUsageDate, s.aiUsageCount, s.aiDailyBudget);
+    const scope = formatProfileSourceLabel(s.profileKnowledgeFolders);
+
+    const bar = createEl(doc, 'div', { cls: 'pfc-profile-ai__bar' });
+    const left = createEl(doc, 'div', { cls: 'pfc-profile-ai__left' });
+    const icon = createEl(doc, 'div', { cls: 'pfc-profile-ai__icon' });
+    icon.appendChild(createIcon(doc, 'sparkles'));
+    left.appendChild(icon);
+    const copy = createEl(doc, 'div', { cls: 'pfc-profile-ai__copy' });
+    const titleRow = createEl(doc, 'div', { cls: 'pfc-profile-ai__title-row' });
+    titleRow.appendChild(createEl(doc, 'h3', { cls: 'pfc-profile-ai__title', text: 'AI 读取知识库' }));
+    const badge = !aiEnabled
+      ? { text: '未开启', cls: 'is-off' }
+      : !hasBase || !hasModel
+        ? { text: '待配置', cls: 'is-warn' }
+        : !budgetOk
+          ? { text: '今日预算已用完', cls: 'is-warn' }
+          : { text: '已就绪', cls: 'is-on' };
+    titleRow.appendChild(createEl(doc, 'span', { cls: `pfc-profile-ai__badge ${badge.cls}`, text: badge.text }));
+    copy.appendChild(titleRow);
+    const desc = !aiEnabled
+      ? '按需 AI 当前关闭。开启并配置接口后，可由你在需要时点击读取知识库笔记，生成画像草案。'
+      : !hasBase
+        ? '已开启按需 AI，但尚未填写接口地址；请先到「AI 设置」补全接口与模型。'
+        : !hasModel
+          ? '尚未填写智能模型；请先到「AI 设置」补全模型名称。'
+          : `扫描「${scope}」，最多 ${PROFILE_AI_MAX_FILES} 篇 / 约 ${Math.round(PROFILE_AI_TOTAL_CHARS / 1000)} 千字，使用 ${s.aiModelSmart}；只生成带依据的草案，确认前不会修改 PFC/user。`;
+    copy.appendChild(createEl(doc, 'p', { cls: 'pfc-profile-ai__desc', text: desc }));
+    copy.appendChild(
+      createEl(doc, 'div', {
+        cls: 'pfc-profile-ai__meta',
+        text: `今日已用 ${used} / ${s.aiDailyBudget} 次 · 仅发送所选笔记正文摘要与现有画像 · 自动排除 PFC、模板、回收站、隐藏目录与 pfc_ai:false / private:true 笔记`,
+      }),
+    );
+    left.appendChild(copy);
+    bar.appendChild(left);
+
+    const controls = createEl(doc, 'div', { cls: 'pfc-profile-ai__controls' });
+    const buildBtn = createEl(doc, 'button', {
+      cls: 'pfc-profile-btn pfc-profile-btn--primary',
+      text: this.state.aiBusy ? '处理中…' : '读取知识库更新画像',
+      attrs: { type: 'button', 'data-action': 'profile-ai-build', title: '由 AI 读取知识库笔记并生成画像更新草案' },
+    }) as HTMLButtonElement;
+    buildBtn.disabled = this.state.aiBusy || this.state.files.length === 0 || (ready && !budgetOk);
+    controls.appendChild(buildBtn);
+    const settingsBtn = createEl(doc, 'button', {
+      cls: 'pfc-profile-btn',
+      text: 'AI 设置',
+      attrs: { type: 'button', 'data-action': 'profile-open-ai-settings', title: '打开 PFC 设置中的按需 AI 配置' },
+    }) as HTMLButtonElement;
+    settingsBtn.disabled = this.state.aiBusy;
+    controls.appendChild(settingsBtn);
+    bar.appendChild(controls);
+    host.appendChild(bar);
+
+    if (this.state.aiBusy) {
+      host.appendChild(
+        createEl(doc, 'div', {
+          cls: 'pfc-profile-ai__busy',
+          attrs: { 'data-role': 'profile-ai-busy' },
+          text: this.state.aiPreview
+            ? '正在写入所选画像…'
+            : '正在扫描知识库并请模型整理画像，首次可能需要 10–60 秒…',
+        }),
+      );
+    }
+    if (this.state.aiError) {
+      host.appendChild(
+        createEl(doc, 'div', {
+          cls: 'pfc-profile-ai__msg is-error',
+          attrs: { 'data-role': 'profile-ai-error' },
+          text: this.state.aiError,
+        }),
+      );
+    } else if (this.state.aiNotice) {
+      host.appendChild(
+        createEl(doc, 'div', {
+          cls: 'pfc-profile-ai__msg is-notice',
+          attrs: { 'data-role': 'profile-ai-notice' },
+          text: this.state.aiNotice,
+        }),
+      );
+    }
+
+    const preview = this.state.aiPreview;
+    if (!preview || preview.updates.length === 0) return;
+    const box = createEl(doc, 'div', {
+      cls: 'pfc-profile-ai-preview',
+      attrs: { 'data-role': 'profile-ai-preview' },
+    });
+    const head = createEl(doc, 'div', { cls: 'pfc-profile-ai-preview__head' });
+    const headCopy = createEl(doc, 'div', { cls: 'pfc-profile-ai-preview__copy' });
+    headCopy.appendChild(
+      createEl(doc, 'div', { cls: 'pfc-profile-ai-preview__title', text: `AI 画像草案（${preview.updates.length} 份）` }),
+    );
+    const statsParts = [
+      `读取 ${preview.includedFiles.length} 篇笔记`,
+      `${preview.totalChars.toLocaleString('zh-CN')} 字`,
+      preview.sourceLabel,
+      preview.model,
+    ];
+    if (preview.truncated) statsParts.push('已按预算截断');
+    if (preview.skippedFiles > 0) statsParts.push(`另有 ${preview.skippedFiles} 篇未纳入`);
+    headCopy.appendChild(createEl(doc, 'div', { cls: 'pfc-profile-ai-preview__meta', text: statsParts.join(' · ') }));
+    head.appendChild(headCopy);
+    box.appendChild(head);
+
+    const selectedCount = preview.updates.filter((u) => this.state.aiSelected.includes(u.id)).length;
+    const list = createEl(doc, 'div', { cls: 'pfc-profile-ai-preview__list' });
+    for (const update of preview.updates) {
+      list.appendChild(this.renderAiUpdateCard(doc, update));
+    }
+    box.appendChild(list);
+
+    const actions = createEl(doc, 'div', { cls: 'pfc-profile-ai-preview__actions' });
+    const applyBtn = createEl(doc, 'button', {
+      cls: 'pfc-profile-btn pfc-profile-btn--primary',
+      text: this.state.aiBusy ? '应用中…' : `应用所选（${selectedCount}）`,
+      attrs: { type: 'button', 'data-action': 'profile-ai-apply', title: '只把勾选的草案写入 PFC/user，写前再次检查文件未被外部改动' },
+    }) as HTMLButtonElement;
+    applyBtn.disabled = this.state.aiBusy || selectedCount === 0;
+    actions.appendChild(applyBtn);
+    const discardBtn = createEl(doc, 'button', {
+      cls: 'pfc-profile-btn',
+      text: '丢弃草案',
+      attrs: { type: 'button', 'data-action': 'profile-ai-discard' },
+    }) as HTMLButtonElement;
+    discardBtn.disabled = this.state.aiBusy;
+    actions.appendChild(discardBtn);
+    actions.appendChild(
+      createEl(doc, 'span', {
+        cls: 'pfc-profile-ai-preview__hint',
+        text: '应用时逐份校验原始文件未变化；不会自动覆盖你或 Agent 的新修改',
+      }),
+    );
+    box.appendChild(actions);
+    host.appendChild(box);
+  }
+
+  private renderAiUpdateCard(doc: Document, update: ProfileAiUpdate): HTMLElement {
+    const selected = this.state.aiSelected.includes(update.id);
+    const card = createEl(doc, 'article', {
+      cls: `pfc-profile-ai-update is-${update.def.accent}${selected ? ' is-selected' : ''}`,
+      attrs: { 'data-profile-id': update.id, 'data-ai-update': update.id },
+    });
+    const top = createEl(doc, 'div', { cls: 'pfc-profile-ai-update__top' });
+    const checkLabel = createEl(doc, 'label', { cls: 'pfc-profile-ai-check' });
+    const checkbox = createEl(doc, 'input', {
+      attrs: {
+        type: 'checkbox',
+        'data-action': 'profile-ai-toggle',
+        'data-profile-id': update.id,
+        'aria-label': `选择应用${update.def.title}`,
+      },
+    }) as HTMLInputElement;
+    checkbox.checked = selected;
+    checkbox.disabled = this.state.aiBusy;
+    checkLabel.appendChild(checkbox);
+    checkLabel.appendChild(createEl(doc, 'span', { text: '应用' }));
+    top.appendChild(checkLabel);
+    const titleWrap = createEl(doc, 'div', { cls: 'pfc-profile-ai-update__title-wrap' });
+    titleWrap.appendChild(createEl(doc, 'span', { cls: `pfc-profile-ai-dot is-${update.def.accent}` }));
+    titleWrap.appendChild(createEl(doc, 'h4', { cls: 'pfc-profile-ai-update__title', text: update.def.title }));
+    titleWrap.appendChild(
+      createEl(doc, 'span', {
+        cls: 'pfc-profile-ai-update__delta',
+        text: `+${update.added} / -${update.removed}`,
+      }),
+    );
+    top.appendChild(titleWrap);
+    card.appendChild(top);
+    if (update.summary) {
+      card.appendChild(createEl(doc, 'p', { cls: 'pfc-profile-ai-update__summary', text: update.summary }));
+    }
+    const evidence = createEl(doc, 'div', { cls: 'pfc-profile-ai-evidence' });
+    evidence.appendChild(createEl(doc, 'span', { cls: 'pfc-profile-ai-evidence__label', text: '依据' }));
+    for (const path of update.evidence) {
+      evidence.appendChild(
+        createEl(doc, 'span', { cls: 'pfc-profile-ai-evidence__chip', text: path, attrs: { title: path } }),
+      );
+    }
+    card.appendChild(evidence);
+
+    const details = createEl(doc, 'details', { cls: 'pfc-profile-ai-diff' });
+    details.appendChild(
+      createEl(doc, 'summary', {
+        text: `查看变更预览（新增 ${update.added} 行 / 删除 ${update.removed} 行）`,
+      }),
+    );
+    const diffBody = createEl(doc, 'div', { cls: 'pfc-profile-ai-diff__body' });
+    const lines = update.changedLines.slice(0, 36);
+    for (const line of lines) {
+      diffBody.appendChild(
+        createEl(doc, 'div', {
+          cls: `pfc-profile-ai-diff__line is-${line.op === '+' ? 'add' : 'del'}`,
+          text: `${line.op} ${line.text || ' '}`,
+        }),
+      );
+    }
+    if (update.changedLines.length > lines.length) {
+      diffBody.appendChild(
+        createEl(doc, 'div', {
+          cls: 'pfc-profile-ai-diff__more',
+          text: `…还有 ${update.changedLines.length - lines.length} 行变更，应用后可在卡片中查看完整正文`,
+        }),
+      );
+    }
+    details.appendChild(diffBody);
+    card.appendChild(details);
+    return card;
   }
 }

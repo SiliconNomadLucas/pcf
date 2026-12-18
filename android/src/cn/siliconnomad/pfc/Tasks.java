@@ -149,6 +149,140 @@ final class Tasks {
         });
     }
 
+    private static JSONObject deviceSlot(String key, String label, String activity, String state, String detail) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("key", key);
+            o.put("label", label);
+            o.put("activity", activity);
+            o.put("state", state);
+            o.put("detail", detail);
+        } catch (Exception ignored) {}
+        return o;
+    }
+
+    private static String relativeSeen(String value, long nowMs) {
+        if (value == null || value.isEmpty()) return "从未上线";
+        try {
+            long then = OffsetDateTime.parse(value.replace("Z", "+00:00")).toInstant().toEpochMilli();
+            long diff = Math.max(0L, nowMs - then);
+            long minutes = diff / 60000L;
+            if (minutes < 1) return "刚刚活跃";
+            if (minutes < 60) return minutes + " 分钟前活跃";
+            long hours = minutes / 60;
+            if (hours < 24) return hours + " 小时前活跃";
+            return (hours / 24) + " 天前活跃";
+        } catch (Exception e) {
+            return "时间未知";
+        }
+    }
+
+    private static JSONObject pickPoolDevice(JSONArray pool, String desired) {
+        if (pool == null || pool.length() == 0) return null;
+        JSONObject best = null;
+        int bestScore = -1;
+        long bestTs = -1L;
+        for (int i = 0; i < pool.length(); i++) {
+            JSONObject d = pool.optJSONObject(i);
+            if (d == null) continue;
+            String activity = d.optBoolean("online", false) ? "online" : d.optString("activity", "");
+            int score = "online".equals(activity) ? 300 : "recent".equals(activity) ? 200 : "offline".equals(activity) ? 100 : 0;
+            if (desired.equals(d.optString("category", ""))) score += 50;
+            if (d.optBoolean("is_current", false)) score += 20;
+            if (d.optBoolean("online", false)) score += 5;
+            long ts = -1L;
+            try {
+                ts = OffsetDateTime.parse(d.optString("last_seen_at", "").replace("Z", "+00:00"))
+                        .toInstant().toEpochMilli();
+            } catch (Exception ignored) {}
+            if (score > bestScore || (score == bestScore && ts > bestTs)) {
+                best = d;
+                bestScore = score;
+                bestTs = ts;
+            }
+        }
+        return best;
+    }
+
+    static JSONArray summarizeDeviceStatus(JSONObject data, boolean failed, boolean unconfigured) {
+        JSONArray out = new JSONArray();
+        if (unconfigured) {
+            out.put(deviceSlot("server", "服务器", "unknown", "未连接", "请先在设置中配对设备"));
+            out.put(deviceSlot("computer", "电脑", "unknown", "未连接", "请先在设置中配对设备"));
+            out.put(deviceSlot("phone", "手机", "unknown", "未连接", "请先在设置中配对设备"));
+            return out;
+        }
+        JSONObject server = data == null ? null : data.optJSONObject("server");
+        if (failed || server == null || !"online".equals(server.optString("status", ""))) {
+            out.put(deviceSlot("server", "服务器", "offline", "离线", "无法连接 Hub"));
+            out.put(deviceSlot("computer", "电脑", "unknown", "未知", "无法连接 Hub"));
+            out.put(deviceSlot("phone", "手机", "unknown", "未知", "无法连接 Hub"));
+            return out;
+        }
+        String apiVersion = server.optString("api_version", "");
+        out.put(deviceSlot("server", "服务器", "online", "在线",
+                apiVersion.isEmpty() ? "Hub 服务正常" : "Hub 服务正常 · API " + apiVersion));
+
+        JSONArray devices = data.optJSONArray("devices");
+        JSONArray computerPool = new JSONArray();
+        JSONArray phonePool = new JSONArray();
+        if (devices != null) {
+            for (int i = 0; i < devices.length(); i++) {
+                JSONObject d = devices.optJSONObject(i);
+                if (d == null) continue;
+                String category = d.optString("category", "");
+                if ("computer".equals(category) || "plugin".equals(category)) computerPool.put(d);
+                else if ("phone".equals(category)) phonePool.put(d);
+            }
+        }
+        out.put(statusRow("computer", "电脑", "computer", computerPool));
+        out.put(statusRow("phone", "手机", "phone", phonePool));
+        return out;
+    }
+
+    private static JSONObject statusRow(String key, String label, String desired, JSONArray pool) {
+        JSONObject dev = pickPoolDevice(pool, desired);
+        if (dev == null) return deviceSlot(key, label, "unknown", "未绑定", "未找到已配对设备");
+        String activity = dev.optBoolean("online", false) || "online".equals(dev.optString("activity", ""))
+                ? "online" : ("recent".equals(dev.optString("activity", "")) ? "recent" : "offline");
+        String state = "online".equals(activity) ? "在线" : ("recent".equals(activity) ? "最近在线" : "离线");
+        String seen = "online".equals(activity) ? "当前在线" : relativeSeen(dev.optString("last_seen_at", ""), System.currentTimeMillis());
+        String origin = "plugin".equals(dev.optString("category", "")) ? "Obsidian 插件" : dev.optString("name", label);
+        String suffix = dev.optBoolean("is_current", false) ? " · 本机" : "";
+        return deviceSlot(key, label, activity, state, origin + suffix + " · " + seen);
+    }
+
+    static JSONObject deviceStatusSync(Context ctx) {
+        JSONObject out = new JSONObject();
+        try {
+            if (!AppConfig.hasToken(ctx)) {
+                out.put("ok", false);
+                out.put("unconfigured", true);
+                out.put("slots", summarizeDeviceStatus(null, false, true));
+                return out;
+            }
+            JSONObject data = ApiClient.get(ctx, "/api/v1/status", 6000);
+            out.put("ok", true);
+            out.put("slots", summarizeDeviceStatus(data, false, false));
+        } catch (Exception e) {
+            try {
+                out = new JSONObject();
+                out.put("ok", false);
+                out.put("error", ApiClient.friendlyMessage(e));
+                out.put("slots", summarizeDeviceStatus(null, true, false));
+            } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    static void deviceStatus(Context ctx, Callback cb) {
+        Context app = ctx.getApplicationContext();
+        EXECUTOR.execute(() -> {
+            JSONObject result = deviceStatusSync(app);
+            if (cb != null) MAIN.post(() -> cb.onDone(result));
+        });
+    }
+
     static void periodicSync(Context ctx) {
         Context app = ctx.getApplicationContext();
         EXECUTOR.execute(() -> {

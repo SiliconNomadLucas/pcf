@@ -43,6 +43,13 @@ class UiStyleParityTests(unittest.TestCase):
         self.assertIn("已配对 · ", android)
         self.assertIn("重新配对 / 更换设备", android)
 
+    def test_desktop_online_status_card_matches_plugin_three_slots(self):
+        desktop = DESKTOP.read_text(encoding="utf-8")
+        self.assertIn("设备在线", desktop)
+        self.assertIn('(("server", "服务器"), ("computer", "电脑"), ("phone", "手机"))', desktop)
+        self.assertIn("_refresh_device_status", desktop)
+        self.assertIn("hub_status", desktop)
+
     def test_desktop_pairing_form_collapses_when_paired(self):
         desktop = DESKTOP.read_text(encoding="utf-8")
         self.assertIn("def _refresh_pairing_section(self)", desktop)

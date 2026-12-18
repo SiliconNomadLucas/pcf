@@ -72,6 +72,7 @@ public final class MainActivity extends android.app.Activity {
     private static final int C_DANGER_SOFT = Color.parseColor("#FDECEE");
     private static final int C_BLUE = Color.parseColor("#4A78E6");
     private static final int C_TEAL = Color.parseColor("#158F84");
+    private static final int C_FAINT = Color.parseColor("#A29EB3");
     private static final int REQ_LOCATION = 1001;
     private static final int REQ_NOTIFICATION = 1002;
     private static final DateTimeFormatter HHMM = DateTimeFormatter.ofPattern("HH:mm");
@@ -96,11 +97,17 @@ public final class MainActivity extends android.app.Activity {
     private TextView dateLabel;
     private TextView genLabel;
     private TextView tlMeta;
+    private TextView tlBrief;
     private TextView tlGaps;
     private LinearLayout statsContainer;
     private LinearLayout timelineList;
+    private final View[] deviceDots = new View[3];
+    private final TextView[] deviceStates = new TextView[3];
+    private final TextView[] deviceDetails = new TextView[3];
+    private boolean deviceStatusBusy = false;
 
     private Switch autoSwitch;
+    private TextView autostartHint;
     private TextView collectStatusText;
     private TextView collectResultText;
     private TextView lastCollectText;
@@ -124,6 +131,15 @@ public final class MainActivity extends android.app.Activity {
         @Override
         public void run() {
             if (currentDate.equals(LocalDate.now()) && currentTab == 0) loadTimeline(false);
+        }
+    };
+
+    /** 前台每 15 秒刷新设备在线状态，同时作为手机端心跳；退到后台即停止。 */
+    private final Runnable deviceStatusRunnable = new Runnable() {
+        @Override
+        public void run() {
+            refreshDeviceStatus();
+            handler.postDelayed(this, 15000L);
         }
     };
 
@@ -161,10 +177,19 @@ public final class MainActivity extends android.app.Activity {
         refreshPermissions();
         refreshCollectPanel();
         refreshStatusView();
+        handler.removeCallbacks(deviceStatusRunnable);
+        refreshDeviceStatus();
+        handler.postDelayed(deviceStatusRunnable, 15000L);
         handler.postDelayed(() -> {
             refreshPermissions();
             refreshCollectPanel();
         }, 350);
+    }
+
+    @Override
+    protected void onPause() {
+        handler.removeCallbacks(deviceStatusRunnable);
+        super.onPause();
     }
 
     @Override
@@ -454,6 +479,8 @@ public final class MainActivity extends android.app.Activity {
         statusCard.addView(todayStatusDetail);
         col.addView(statusCard);
 
+        col.addView(buildDeviceStatusCard());
+
         // Date + summary card
         LinearLayout summaryCard = card();
         LinearLayout nav = new LinearLayout(this);
@@ -508,6 +535,15 @@ public final class MainActivity extends android.app.Activity {
         refresh.setOnClickListener(v -> loadTimeline(true));
         tlHead.addView(refresh);
         tlCard.addView(tlHead);
+
+        tlBrief = text("", 12f, C_TEXT, false);
+        tlBrief.setPadding(dp(10), dp(8), dp(10), dp(8));
+        tlBrief.setBackground(rounded(C_PURPLE_SOFT, 9f, 0, 0));
+        LinearLayout.LayoutParams briefLp = matchWrap();
+        briefLp.setMargins(0, dp(8), 0, 0);
+        tlBrief.setLayoutParams(briefLp);
+        tlBrief.setVisibility(View.GONE);
+        tlCard.addView(tlBrief);
 
         tlGaps = text("", 11.5f, C_ORANGE, false);
         tlGaps.setPadding(dp(10), dp(6), dp(10), dp(6));
@@ -574,6 +610,13 @@ public final class MainActivity extends android.app.Activity {
         });
         row.addView(autoSwitch);
         autoCard.addView(row);
+
+        autostartHint = text("开机自启动：重启后自动恢复采集与提醒 · 前往系统设置", 11f, C_PURPLE, false);
+        LinearLayout.LayoutParams autoLp = matchWrap();
+        autoLp.setMargins(0, dp(8), 0, 0);
+        autostartHint.setLayoutParams(autoLp);
+        autostartHint.setOnClickListener(v -> openAutostartSettings());
+        autoCard.addView(autostartHint);
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -807,6 +850,108 @@ public final class MainActivity extends android.app.Activity {
 
     // ---------------- tab and status ----------------
 
+    private LinearLayout buildDeviceStatusCard() {
+        LinearLayout card = card();
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text("设备在线", 15f, C_TEXT, true);
+        title.setLayoutParams(weightParams(1f));
+        head.addView(title);
+        TextView refresh = button("刷新", "outline");
+        refresh.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        refresh.setPadding(dp(12), dp(7), dp(12), dp(7));
+        refresh.setOnClickListener(v -> refreshDeviceStatus());
+        head.addView(refresh);
+        card.addView(head);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = matchWrap();
+        rowLp.setMargins(0, dp(10), 0, 0);
+        row.setLayoutParams(rowLp);
+        String[] keys = {"server", "computer", "phone"};
+        String[] labels = {"服务器", "电脑", "手机"};
+        for (int i = 0; i < keys.length; i++) {
+            LinearLayout cell = new LinearLayout(this);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setPadding(dp(8), dp(8), dp(8), dp(8));
+            cell.setBackground(rounded(C_SUBTLE, 10f, 0, 0));
+            LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            cellLp.setMargins(dp(i == 0 ? 0 : 4), 0, dp(i == 2 ? 0 : 4), 0);
+            cell.setLayoutParams(cellLp);
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            View dot = new View(this);
+            dot.setLayoutParams(new LinearLayout.LayoutParams(dp(7), dp(7)));
+            dot.setBackground(circle(C_FAINT));
+            top.addView(dot);
+            TextView label = text(labels[i], 11.5f, C_TEXT, true);
+            LinearLayout.LayoutParams labelLp = wrapParams();
+            labelLp.setMargins(dp(5), 0, 0, 0);
+            label.setLayoutParams(labelLp);
+            top.addView(label);
+            cell.addView(top);
+            TextView state = text("读取中…", 12.5f, C_MUTED, true);
+            LinearLayout.LayoutParams stateLp = matchWrap();
+            stateLp.setMargins(0, dp(5), 0, 0);
+            state.setLayoutParams(stateLp);
+            state.setMaxLines(1);
+            cell.addView(state);
+            TextView detail = text("等待 Hub 状态", 10.5f, C_FAINT, false);
+            LinearLayout.LayoutParams detailLp = matchWrap();
+            detailLp.setMargins(0, dp(2), 0, 0);
+            detail.setLayoutParams(detailLp);
+            detail.setMaxLines(2);
+            detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            cell.addView(detail);
+            deviceDots[i] = dot;
+            deviceStates[i] = state;
+            deviceDetails[i] = detail;
+            row.addView(cell);
+        }
+        card.addView(row);
+        return card;
+    }
+
+    private int activityColor(String activity) {
+        if ("online".equals(activity)) return C_GREEN;
+        if ("recent".equals(activity)) return C_ORANGE;
+        if ("offline".equals(activity)) return C_DANGER;
+        return C_FAINT;
+    }
+
+    private void applyDeviceSlots(JSONArray slots) {
+        if (slots == null) return;
+        for (int i = 0; i < slots.length(); i++) {
+            JSONObject slot = slots.optJSONObject(i);
+            if (slot == null) continue;
+            String key = slot.optString("key", "");
+            int idx = "server".equals(key) ? 0 : "computer".equals(key) ? 1 : "phone".equals(key) ? 2 : -1;
+            if (idx < 0 || deviceDots[idx] == null) continue;
+            String activity = slot.optString("activity", "unknown");
+            int color = activityColor(activity);
+            deviceDots[idx].setBackground(circle(color));
+            deviceStates[idx].setText(slot.optString("state", "未知"));
+            deviceStates[idx].setTextColor(color);
+            deviceDetails[idx].setText(slot.optString("detail", ""));
+        }
+    }
+
+    private void refreshDeviceStatus() {
+        if (deviceStatusBusy) return;
+        if (!AppConfig.hasToken(this)) {
+            applyDeviceSlots(Tasks.summarizeDeviceStatus(null, false, true));
+            return;
+        }
+        deviceStatusBusy = true;
+        Tasks.deviceStatus(this, result -> {
+            deviceStatusBusy = false;
+            applyDeviceSlots(result.optJSONArray("slots"));
+        });
+    }
+
     private void switchTab(int index) {
         currentTab = index;
         for (int i = 0; i < 3; i++) {
@@ -913,12 +1058,32 @@ public final class MainActivity extends android.app.Activity {
                 AppConfig.setLastSync(this, stamp);
                 setConnectionUi(true, "已连接", "Hub " + AppConfig.hubUrl(this));
                 Toast.makeText(this, "连接正常", Toast.LENGTH_SHORT).show();
+                refreshDeviceStatus();
                 loadTimeline(false);
             } else {
                 setConnectionUi(false, "未连接", result.optString("error", "检查网络或配对状态"));
                 Toast.makeText(this, "连接失败：" + result.optString("error", "未知错误"), Toast.LENGTH_SHORT).show();
             }
         });
+    }
+
+    private void openAutostartSettings() {
+        // MIUI / HyperOS 自启动管理页；其他 ROM 回退到应用详情页，由用户允许自启动/后台运行。
+        Intent miui = new Intent();
+        miui.setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity");
+        try {
+            startActivity(miui);
+            return;
+        } catch (Exception ignored) {
+            // fall through
+        }
+        try {
+            Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(details);
+        } catch (Exception e) {
+            Toast.makeText(this, "请在系统设置中允许 PFC 自启动", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void refreshCollectPanel() {
@@ -935,6 +1100,11 @@ public final class MainActivity extends android.app.Activity {
                 suffix = " · 约 " + mins + " 分钟后";
             }
             collectStatusText.setText(AppConfig.autoCollect(this) ? "每 15 分钟采集并同步提醒" + suffix : "自动采集已关闭");
+        }
+        if (autostartHint != null) {
+            autostartHint.setText(AppConfig.autoCollect(this)
+                    ? "开机自启动：重启后自动恢复采集与提醒 · 前往系统设置"
+                    : "开机自启动：开启自动采集后生效 · 前往系统设置");
         }
         if (lastCollectText != null) {
             String last = AppConfig.lastCollect(this);
@@ -1170,6 +1340,7 @@ public final class MainActivity extends android.app.Activity {
                     Tasks.ensurePeriodic(this);
                     refreshStatusView();
                     refreshConnection();
+                    refreshDeviceStatus();
                     switchTab(0);
                     Toast.makeText(this, "配对成功", Toast.LENGTH_SHORT).show();
                     Tasks.syncReminders(this, null);
@@ -1195,6 +1366,7 @@ public final class MainActivity extends android.app.Activity {
         tlMeta.setText("尚未配对");
         statsContainer.removeAllViews();
         genLabel.setText("—");
+        refreshDeviceStatus();
         Toast.makeText(this, "已清除本机设备令牌", Toast.LENGTH_SHORT).show();
     }
 
@@ -1280,10 +1452,22 @@ public final class MainActivity extends android.app.Activity {
         String next = tl.optString("next_refresh_at", "");
         genLabel.setText("生成 " + safeTime(generated) + " · 下次 " + safeTime(next)
                 + (tl.optBoolean("stale", false) ? " · stale" : ""));
-        tlMeta.setText(tl.optJSONArray("items") == null ? "0 条事件" : tl.optJSONArray("items").length() + " 条事件");
 
         JSONObject summary = tl.optJSONObject("summary");
         if (summary == null) summary = new JSONObject();
+        JSONArray items = tl.optJSONArray("items");
+        int itemCount = items == null ? 0 : items.length();
+        tlMeta.setText(itemCount == 0 ? "0 条行程记录"
+                : "共 " + itemCount + " 条行程记录" + (summary.optInt("aggregation_version", 0) >= 2 ? "（同类连续采样已合并）" : ""));
+        String headline = summary.optString("headline", "").trim();
+        if (tlBrief != null) {
+            if (headline.isEmpty()) {
+                tlBrief.setVisibility(View.GONE);
+            } else {
+                tlBrief.setText(headline);
+                tlBrief.setVisibility(View.VISIBLE);
+            }
+        }
         buildStats(summary);
 
         JSONArray gaps = tl.optJSONArray("gaps");
@@ -1311,7 +1495,6 @@ public final class MainActivity extends android.app.Activity {
             tlGaps.setVisibility(View.VISIBLE);
         }
 
-        JSONArray items = tl.optJSONArray("items");
         if (items == null || items.length() == 0) {
             timelineList.addView(centeredMuted("当天暂无事件"));
         } else {
@@ -1411,9 +1594,19 @@ public final class MainActivity extends android.app.Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setLayoutParams(weightParams(1f));
-        TextView title = text(item.optString("title", "事件"), 13f, C_TEXT, true);
+        String titleText = item.optString("title", "事件");
+        int durationMin = item.optInt("duration_minutes", 0);
+        if (durationMin > 0) titleText += " · " + duration(durationMin);
+        TextView title = text(titleText, 13f, C_TEXT, true);
         body.addView(title);
         String summary = item.optString("summary", "");
+        int occurrences = item.optInt("occurrences", 0);
+        if (occurrences > 1) {
+            summary = (summary.isEmpty() ? "" : summary + " · ") + "合并 " + occurrences + " 段";
+        }
+        if ("low".equals(item.optString("confidence", ""))) {
+            summary = (summary.isEmpty() ? "" : summary + " · ") + "待确认";
+        }
         if (!summary.isEmpty()) {
             TextView s = text(summary, 11.5f, C_MUTED, false);
             LinearLayout.LayoutParams sLp = matchWrap();

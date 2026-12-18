@@ -176,6 +176,17 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
     };
     this.services = {
       vaultFiles,
+      knowledgeBase: {
+        listMarkdownNotes: async () => {
+          const vault = this.app?.vault as unknown as
+            | { getMarkdownFiles?: () => { path: string; stat?: { mtime?: number } }[] }
+            | undefined;
+          const files = typeof vault?.getMarkdownFiles === 'function' ? vault.getMarkdownFiles() : [];
+          return files
+            .filter((f) => f && typeof f.path === 'string')
+            .map((f) => ({ path: f.path, mtime: f.stat?.mtime }));
+        },
+      },
       taskStore,
       preferences,
       attachments,

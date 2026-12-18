@@ -31,6 +31,16 @@
   .panel{display:none}.panel.active{display:block}
   .toast{position:fixed;top:64px;left:50%;transform:translateX(-50%);background:#1f2937;color:#fff;padding:8px 13px;border-radius:999px;font-size:12px;display:none;z-index:20}
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .devices{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .device{background:#f8f9fb;border-radius:11px;padding:9px;min-width:0}
+  .device .top{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted)}
+  .device .sdot{width:7px;height:7px;border-radius:50%;background:#a29eb3;flex-shrink:0}
+  .device .state{font-size:12.5px;font-weight:700;margin-top:5px;color:var(--muted)}
+  .device .detail{font-size:10px;color:var(--muted);margin-top:2px;line-height:1.35;word-break:break-word}
+  .device.online .sdot{background:var(--green)} .device.online .state{color:var(--green)}
+  .device.recent .sdot{background:var(--orange)} .device.recent .state{color:var(--orange)}
+  .device.offline .sdot{background:#c24156} .device.offline .state{color:#c24156}
+  .brief{margin:8px 0 2px;padding:8px 10px;border-radius:9px;background:#efeaFF;color:var(--text);font-size:12px;line-height:1.5}
 </style>
 </head>
 <body>
@@ -43,6 +53,13 @@
   <section id="view-today" class="panel active">
     <div class="card">
       <div class="row" style="margin-bottom:8px">
+        <div><h2 style="margin:0">设备在线</h2><div class="muted">服务器 / 电脑 / 手机 · 15 秒刷新</div></div>
+        <button class="ghost" id="deviceRefresh" style="flex:0 0 auto;padding:6px 10px;font-size:12px">刷新</button>
+      </div>
+      <div class="devices" id="devices"><div class="muted">读取中…</div></div>
+    </div>
+    <div class="card">
+      <div class="row" style="margin-bottom:8px">
         <button class="ghost" id="prevDay" style="flex:0 0 38px">‹</button>
         <div style="flex:1;text-align:center"><strong id="dateLabel">—</strong><div class="muted" id="genLabel">—</div></div>
         <button class="ghost" id="nextDay" style="flex:0 0 38px">›</button>
@@ -51,6 +68,7 @@
     </div>
     <div class="card">
       <div class="row" style="margin-bottom:6px"><div><h2 style="margin:0">时间轴</h2><div class="muted" id="tlMeta">—</div></div><button class="ghost" id="refreshBtn" style="flex:0 0 auto;padding:6px 10px;font-size:12px">刷新</button></div>
+      <div class="brief" id="tlBrief" style="display:none"></div>
       <div id="timeline"><div class="muted" style="padding:18px 0;text-align:center">加载中…</div></div>
     </div>
   </section>
@@ -94,7 +112,7 @@
   const $ = (id) => document.getElementById(id);
   const pad = (n) => String(n).padStart(2, '0');
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
-  const state = { token: localStorage.getItem('pfc_dev_token') || '', deviceId: localStorage.getItem('pfc_dev_id') || '', date: new URLSearchParams(location.search).get('date') || today(), timeline: null, autoTimer: null, refreshing: false };
+  const state = { token: localStorage.getItem('pfc_dev_token') || '', deviceId: localStorage.getItem('pfc_dev_id') || '', previewToken: '', date: new URLSearchParams(location.search).get('date') || today(), timeline: null, autoTimer: null, refreshing: false, deviceBusy: false };
   const cacheKey = 'pfc_mobile_tl_cache_v1';
   const readCache = () => { try { return JSON.parse(localStorage.getItem(cacheKey) || '{}') || {}; } catch { return {}; } };
   const writeCache = (date, tl) => {
@@ -123,17 +141,74 @@
     $('statusPill').style.background = ok ? '#e9f7ed' : '#fdf1e3';
     $('statusPill').style.color = ok ? '#2f9e44' : '#c76a15';
   }
+  function relativeSeen(value, nowMs = Date.now()) {
+    if (!value) return '从未上线';
+    const then = Date.parse(value); if (!Number.isFinite(then)) return '时间未知';
+    const minutes = Math.floor(Math.max(0, nowMs - then) / 60000);
+    if (minutes < 1) return '刚刚活跃';
+    if (minutes < 60) return `${minutes} 分钟前活跃`;
+    const hours = Math.floor(minutes / 60);
+    return hours < 24 ? `${hours} 小时前活跃` : `${Math.floor(hours / 24)} 天前活跃`;
+  }
+  function pickDevice(pool, desired) {
+    if (!pool.length) return null;
+    const score = (d) => ({ online: 3, recent: 2, offline: 1 }[d.online ? 'online' : d.activity] || 0) * 100
+      + (d.category === desired ? 50 : 0) + (d.is_current ? 20 : 0) + (d.online ? 5 : 0);
+    return [...pool].sort((a, b) => score(b) - score(a) || (Date.parse(b.last_seen_at || '') || 0) - (Date.parse(a.last_seen_at || '') || 0))[0];
+  }
+  function summarizeStatus(data, failed, unconfigured) {
+    if (unconfigured) return ['server', 'computer', 'phone'].map(key => ({ key, label: { server: '服务器', computer: '电脑', phone: '手机' }[key], activity: 'unknown', state: '未连接', detail: '请先连接 Hub' }));
+    if (failed || !data || data.server?.status !== 'online') {
+      return [
+        { key: 'server', label: '服务器', activity: 'offline', state: '离线', detail: '无法连接 Hub' },
+        { key: 'computer', label: '电脑', activity: 'unknown', state: '未知', detail: '无法连接 Hub' },
+        { key: 'phone', label: '手机', activity: 'unknown', state: '未知', detail: '无法连接 Hub' },
+      ];
+    }
+    const devices = Array.isArray(data.devices) ? data.devices : [];
+    const slot = (key, label, desired) => {
+      const d = pickDevice(devices.filter(x => key === 'phone' ? x.category === 'phone' : (x.category === 'computer' || x.category === 'plugin')), desired);
+      if (!d) return { key, label, activity: 'unknown', state: '未绑定', detail: '未找到已配对设备' };
+      const activity = (d.online || d.activity === 'online') ? 'online' : d.activity === 'recent' ? 'recent' : 'offline';
+      const stateText = activity === 'online' ? '在线' : activity === 'recent' ? '最近在线' : '离线';
+      const detail = `${d.category === 'plugin' ? 'Obsidian 插件' : (d.name || label)}${d.is_current ? ' · 本机' : ''} · ${activity === 'online' ? '当前在线' : relativeSeen(d.last_seen_at)}`;
+      return { key, label, activity, state: stateText, detail };
+    };
+    return [
+      { key: 'server', label: '服务器', activity: 'online', state: '在线', detail: data.server.api_version ? `Hub 服务正常 · API ${data.server.api_version}` : 'Hub 服务正常' },
+      slot('computer', '电脑', 'computer'), slot('phone', '手机', 'phone'),
+    ];
+  }
+  function renderDeviceSlots(slots) {
+    $('devices').innerHTML = slots.map(s => `<div class="device ${esc(s.activity)}" title="${esc(`${s.label}：${s.state} · ${s.detail}`)}"><div class="top"><span class="sdot"></span>${esc(s.label)}</div><div class="state">${esc(s.state)}</div><div class="detail">${esc(s.detail)}</div></div>`).join('');
+  }
+  async function loadDeviceStatus() {
+    if (state.deviceBusy) return;
+    state.deviceBusy = true;
+    const token = state.token || state.previewToken;
+    if (!token) { renderDeviceSlots(summarizeStatus(null, false, true)); state.deviceBusy = false; return; }
+    try {
+      const r = await fetch('api/v1/status', { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data?.error?.message || `状态请求失败 (${r.status})`);
+      renderDeviceSlots(summarizeStatus(data, false, false));
+    } catch {
+      renderDeviceSlots(summarizeStatus(null, true, false));
+    } finally { state.deviceBusy = false; }
+  }
   async function init() {
     if (!state.token) { try { const h = await fetch('api/v1/health').then(r => r.json()); setStatus(false, '未配对'); $('deviceSub').textContent = `Hub ${h.api_version} · 只读预览`; } catch { setStatus(false, '离线'); } }
     else { setStatus(true, '已配对'); $('deviceSub').textContent = `设备 ${state.deviceId}`; }
     $('deviceInfo').textContent = state.token ? `已保存设备令牌：${state.deviceId}` : '尚未配对，可只读浏览 Hub 时间轴前先获取配对码。';
     await loadDaysOrDate();
+    await loadDeviceStatus();
   }
   async function loadDaysOrDate() {
     try {
       if (!state.token) {
         const s = await fetch('api/v1/demo/session').then(r => r.json());
         const token = s.admin_token; // preview only, not saved
+        state.previewToken = token;
         const days = await fetch('api/v1/days', { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json());
         if (!new URLSearchParams(location.search).get('date') && days.days?.[0]) state.date = days.days[0].date;
         const tl = await fetch(`api/v1/timeline/${state.date}`, { headers: { Authorization: `Bearer ${token}` } }).then(r => r.json());
@@ -192,8 +267,18 @@
       ['睡眠', dur(s.sleep_minutes)], ['屏幕使用', screen ? dur(screen) : '无数据'],
       ['待办完成', s.tasks_total == null ? '无数据' : `${s.tasks_done || 0}/${s.tasks_total}`], ['录音', `${s.voice_count || 0} 条`],
     ].map(([k,v]) => `<div class="stat"><div class="muted">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('');
-    $('tlMeta').textContent = `${tl.items.length} 条事件 · 15 分钟刷新`;
-    $('timeline').innerHTML = tl.items.length ? tl.items.map(i => `<div class="item ${esc(i.kind)}"><div class="time">${hhmm(i.start)}<br>${i.end && i.end !== i.start ? hhmm(i.end) : ''}</div><div><div class="dot"></div></div><div><div class="title">${esc(i.title)}</div><div class="summary">${esc(i.summary)}</div></div></div>`).join('') : '<div class="muted" style="padding:18px;text-align:center">当天暂无事件</div>';
+    const items = Array.isArray(tl.items) ? tl.items : [];
+    const headline = String(s.headline || '').trim();
+    $('tlBrief').textContent = headline;
+    $('tlBrief').style.display = headline ? 'block' : 'none';
+    $('tlMeta').textContent = items.length ? `共 ${items.length} 条行程记录${Number(s.aggregation_version || 0) >= 2 ? '（同类连续采样已合并）' : ''} · 15 分钟刷新` : '0 条行程记录';
+    $('timeline').innerHTML = items.length ? items.map(i => {
+      const title = esc(i.title) + (i.duration_minutes > 0 ? ` · ${esc(dur(i.duration_minutes))}` : '');
+      let summary = String(i.summary || '');
+      if (i.occurrences > 1) summary += `${summary ? ' · ' : ''}合并 ${i.occurrences} 段`;
+      if (i.confidence === 'low') summary += `${summary ? ' · ' : ''}待确认`;
+      return `<div class="item ${esc(i.kind)}"><div class="time">${hhmm(i.start)}<br>${i.end && i.end !== i.start ? hhmm(i.end) : ''}</div><div><div class="dot"></div></div><div><div class="title">${title}</div><div class="summary">${esc(summary)}</div></div></div>`;
+    }).join('') : '<div class="muted" style="padding:18px;text-align:center">当天暂无事件</div>';
   }
   async function pair() {
     const code = $('pairCode').value.trim();
@@ -230,6 +315,8 @@
   $('prevDay').addEventListener('click', async () => { clearAutoRefresh(); state.date = shift(state.date, -1); await loadTimeline(); });
   $('nextDay').addEventListener('click', async () => { clearAutoRefresh(); state.date = shift(state.date, 1); await loadTimeline(); });
   $('refreshBtn').addEventListener('click', () => loadTimeline(true, false));
+  $('deviceRefresh').addEventListener('click', () => loadDeviceStatus());
+  setInterval(() => { if (document.visibilityState === 'visible') loadDeviceStatus(); }, 15000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') { clearAutoRefresh(); return; }
     if (!state.timeline || state.date !== today()) return;

@@ -70,6 +70,44 @@ class DesktopAgentTests(unittest.TestCase):
         loaded = agent.load_config()
         self.assertEqual(agent.get_config_token(loaded), "pfc_dev_unit_test_token")
 
+    def test_device_status_summary_matches_plugin_semantics(self):
+        now = 1_800_000_000.0
+        recent_iso = agent.datetime.fromtimestamp(now - 600, agent.timezone.utc).isoformat()
+        data = {
+            "server": {"status": "online", "api_version": "0.2.0"},
+            "devices": [
+                {"id": "d1", "name": "Windows Desktop", "category": "computer", "activity": "online",
+                 "online": True, "is_current": True, "last_seen_at": recent_iso},
+                {"id": "p1", "name": "Obsidian 插件", "category": "plugin", "activity": "online",
+                 "online": True, "is_current": False, "last_seen_at": recent_iso},
+                {"id": "m1", "name": "Lucas 手机", "category": "phone", "activity": "recent",
+                 "online": False, "last_seen_at": recent_iso},
+            ],
+        }
+        rows = {r["key"]: r for r in agent.summarize_device_status(data, now=now)}
+        self.assertEqual(rows["server"]["state"], "在线")
+        self.assertIn("API 0.2.0", rows["server"]["detail"])
+        self.assertEqual(rows["computer"]["state"], "在线")
+        self.assertIn("Windows Desktop", rows["computer"]["detail"])
+        self.assertIn("本机", rows["computer"]["detail"])
+        self.assertEqual(rows["phone"]["state"], "最近在线")
+        self.assertIn("10 分钟前活跃", rows["phone"]["detail"])
+
+        failed = {r["key"]: r for r in agent.summarize_device_status(None, failed=True)}
+        self.assertEqual(failed["server"]["state"], "离线")
+        self.assertEqual(failed["computer"]["state"], "未知")
+        self.assertEqual(failed["phone"]["activity"], "unknown")
+
+        empty = {r["key"]: r for r in agent.summarize_device_status({"server": {"status": "online"}, "devices": []})}
+        self.assertEqual(empty["computer"]["state"], "未绑定")
+        self.assertEqual(empty["phone"]["state"], "未绑定")
+
+    def test_hub_status_calls_status_endpoint(self):
+        with mock.patch.object(agent, "hub_request", return_value={"server": {"status": "online"}, "devices": []}) as req:
+            out = agent.hub_status("http://hub.test/", "tok")
+            self.assertEqual(out["server"]["status"], "online")
+            req.assert_called_once_with("http://hub.test/", "GET", "/api/v1/status", token="tok", timeout=6.0)
+
     def test_state_write_is_atomic(self):
         agent.save_state({"browser_last_visit": {"chrome:Default": 123}})
         self.assertEqual(agent.load_state()["browser_last_visit"]["chrome:Default"], 123)

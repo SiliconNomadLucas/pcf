@@ -34,6 +34,16 @@ export interface VaultFilePort {
   remove?(path: string): Promise<void>;
 }
 
+/** 知识库笔记索引（供 AI 读取知识库建立用户画像；只暴露 Markdown 路径与可选修改时间）。 */
+export interface KnowledgeNoteRef {
+  path: string;
+  mtime?: number;
+}
+
+export interface KnowledgeBasePort {
+  listMarkdownNotes(): Promise<KnowledgeNoteRef[]>;
+}
+
 export interface TaskSnapshot {
   path: string;
   /** 按文件行顺序排列的任务（含子任务紧跟父任务）。 */
@@ -169,6 +179,8 @@ export interface BackupPort {
 /** 插件运行期注入给视图/UI 的服务集合。 */
 export interface PluginServices {
   readonly vaultFiles: VaultFilePort;
+  /** 读取 Obsidian Vault 的 Markdown 笔记索引（由 main.ts 注入；测试 harness 可 mock）。 */
+  readonly knowledgeBase?: KnowledgeBasePort;
   readonly taskStore: TaskStorePort;
   readonly preferences: PreferencesPort;
   /** 打开插件设置页（V010-09 侧栏“设置”入口；由 main.ts 注入，非必须）。 */

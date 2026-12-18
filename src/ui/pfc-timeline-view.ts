@@ -1174,11 +1174,50 @@ export class PfcTimelinePanel {
       return { ...item, title: '地点已隐藏', summary: '已开启隐私模式' };
     }
     if (item.kind === 'voice') return { ...item, summary: '转写摘要已隐藏（隐私模式）' };
-    if (item.kind === 'notification') return { ...item, summary: '消息摘要已隐藏（隐私模式）' };
+    if (item.kind === 'notification') return { ...item, summary: '消息摘要已隐藏（隐私模式）', details: undefined };
     if (item.kind === 'browser_highlight' || item.kind === 'window_focus') {
-      return { ...item, summary: '内容已隐藏（隐私模式）' };
+      return { ...item, summary: '内容已隐藏（隐私模式）', details: undefined };
     }
     return item;
+  }
+
+  /** Build the human-readable day brief; works for new Hub payloads and old archives. */
+  private timelineBrief(tl: TimelineData): { headline: string; rows: { label: string; text: string }[] } {
+    const s: TimelineSummary = tl.summary ?? {};
+    if (this.state.privacy) {
+      return { headline: '已开启隐私模式：地点、窗口与消息内容已隐藏，仅保留时间结构与统计。', rows: [] };
+    }
+    const rows: { label: string; text: string }[] = [];
+    if (typeof s.headline === 'string' && s.headline.trim()) {
+      if (Array.isArray(s.overview)) {
+        for (const row of s.overview) {
+          if (row && typeof row.label === 'string' && typeof row.text === 'string' && row.text.trim()) {
+            rows.push({ label: row.label, text: row.text });
+          }
+        }
+      }
+      return { headline: s.headline.trim(), rows };
+    }
+    // Older archived payload: derive a concise overview from summary fields.
+    if (s.sleep_minutes !== null && s.sleep_minutes !== undefined) rows.push({ label: '睡眠', text: `睡眠 ${fmtDur(s.sleep_minutes)}` });
+    if (s.first_place || s.last_place) {
+      rows.push({
+        label: '行程',
+        text: `${s.first_place || '无数据'} → ${s.last_place || '无数据'} · 停留 ${fmtDur(s.stay_minutes ?? 0)} · 出行 ${fmtDur(s.trip_minutes ?? 0)}`,
+      });
+    }
+    if ((s.pc_minutes ?? 0) + (s.phone_minutes ?? 0) > 0) {
+      rows.push({ label: '屏幕', text: `电脑 ${fmtDur(s.pc_minutes ?? 0)} · 手机 ${fmtDur(s.phone_minutes ?? 0)}` });
+    }
+    if (s.tasks_total !== null && s.tasks_total !== undefined) {
+      rows.push({ label: '待办', text: `完成 ${s.tasks_done ?? 0}/${s.tasks_total}` });
+    }
+    if ((s.workout_minutes ?? 0) + (s.reading_minutes ?? 0) > 0) {
+      rows.push({ label: '健康', text: `运动 ${fmtDur(s.workout_minutes ?? 0)} · 阅读 ${fmtDur(s.reading_minutes ?? 0)}` });
+    }
+    if ((s.voice_count ?? 0) > 0) rows.push({ label: '语音', text: `${s.voice_count} 条记录` });
+    if (rows.length === 0) return { headline: '', rows: [] };
+    return { headline: rows.slice(0, 4).map((r) => r.text).join(' · ') + '。', rows };
   }
 
   private render(): void {
@@ -1258,10 +1297,42 @@ export class PfcTimelinePanel {
     const doc = box.ownerDocument;
     clearNode(box);
     if (this.state.loading && !tl) {
-      for (let i = 0; i < 6; i += 1) box.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-card is-skeleton' }));
+      const briefSkeleton = createEl(doc, 'div', { cls: 'pfc-tl-brief is-skeleton' });
+      briefSkeleton.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-brief__eyebrow', text: '今日概览' }));
+      briefSkeleton.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-brief__headline', text: '正在整理今天的行程…' }));
+      box.appendChild(briefSkeleton);
+      for (let i = 0; i < 3; i += 1) box.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-card is-skeleton' }));
       return;
     }
     const s: TimelineSummary = tl?.summary ?? {};
+    if (tl) {
+      const brief = this.timelineBrief(tl);
+      if (brief.headline) {
+        const briefEl = createEl(doc, 'section', { cls: 'pfc-tl-brief', attrs: { 'data-role': 'tl-brief' } });
+        const head = createEl(doc, 'div', { cls: 'pfc-tl-brief__head' });
+        head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-brief__eyebrow', text: '今日概览' }));
+        const mergedCount = (tl.items ?? []).filter((i) => (i.occurrences ?? 1) > 1).length;
+        head.appendChild(
+          createEl(doc, 'span', {
+            cls: 'pfc-tl-brief__meta',
+            text: `${(tl.items ?? []).length} 条行程${mergedCount ? ` · ${mergedCount} 条已合并重复采样` : ''}`,
+          }),
+        );
+        briefEl.appendChild(head);
+        briefEl.appendChild(createEl(doc, 'p', { cls: 'pfc-tl-brief__headline', text: brief.headline }));
+        if (brief.rows.length > 0) {
+          const grid = createEl(doc, 'div', { cls: 'pfc-tl-brief__grid' });
+          for (const row of brief.rows) {
+            const item = createEl(doc, 'div', { cls: 'pfc-tl-brief__item' });
+            item.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-brief__label', text: row.label }));
+            item.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-brief__text', text: row.text }));
+            grid.appendChild(item);
+          }
+          briefEl.appendChild(grid);
+        }
+        box.appendChild(briefEl);
+      }
+    }
     const screen = (s.pc_minutes ?? 0) + (s.phone_minutes ?? 0);
     const placeText = this.state.privacy
       ? '已隐藏'
@@ -1327,7 +1398,7 @@ export class PfcTimelinePanel {
     this.setText(
       'tl-count',
       tl
-        ? `共 ${all.length} 条事件，当前显示 ${items.length} 条 · ${this.state.privacy ? '隐私模式已开启' : '按归档口径脱敏（无坐标/完整转写）'}`
+        ? `共 ${all.length} 条行程记录${all.some((i) => (i.occurrences ?? 1) > 1) ? '（同类连续采样已合并）' : ''} · 当前显示 ${items.length} 条 · ${this.state.privacy ? '隐私模式已开启' : '按归档口径脱敏（无坐标/完整转写）'}`
         : '',
     );
     this.root?.querySelectorAll<HTMLElement>('[data-action="tl-filter"]').forEach((chip) => {
@@ -1352,7 +1423,12 @@ export class PfcTimelinePanel {
     for (const raw of items) {
       const item = this.mask(raw);
       const cls = ['window_focus', 'browser_highlight', 'ai_doc'].includes(raw.kind) ? ' is-pc' : '';
-      const row = createEl(doc, 'div', { cls: `pfc-tl-row${cls}`, attrs: { 'data-kind': raw.kind } });
+      const merged = (raw.occurrences ?? 1) > 1;
+      const row = createEl(doc, 'div', {
+        cls: `pfc-tl-row${cls}${merged ? ' is-merged' : ''}`,
+        attrs: { 'data-kind': raw.kind, 'data-ref': raw.ref || '' },
+      });
+      if (raw.details?.length && !this.state.privacy) row.title = raw.details.join(' · ');
       const time = createEl(doc, 'div', { cls: 'pfc-tl-row__time' });
       time.appendChild(createEl(doc, 'strong', { text: hhmm(raw.start) }));
       if (raw.end && raw.end !== raw.start) time.appendChild(createEl(doc, 'span', { text: hhmm(raw.end) }));
@@ -1365,11 +1441,14 @@ export class PfcTimelinePanel {
       titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-row__title', text: item.title }));
       const kindLabel = raw.kind === 'window_focus' && item.title.startsWith('手机') ? '手机' : KIND_LABEL[raw.kind] || raw.kind;
       titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-kind', text: kindLabel }));
+      if (typeof raw.duration_minutes === 'number' && raw.duration_minutes > 0 && !merged) {
+        titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-duration', text: fmtDur(raw.duration_minutes) }));
+      }
+      if (merged) titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-merged', text: `合并 ${raw.occurrences} 段` }));
       if (raw.important) titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-important', text: '重要' }));
-      titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-confidence', text: `置信度 ${raw.confidence || 'medium'}` }));
+      if (raw.confidence === 'low') titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-confidence', text: '待确认' }));
       body.appendChild(titleLine);
       body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-row__summary', text: item.summary }));
-      body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-row__ref', text: raw.ref || '' }));
       row.appendChild(body);
       list.appendChild(row);
     }

@@ -82,6 +82,8 @@ class DesktopApp:
         self.quitting = False
         self._last_health: str = "未检查"
         self._logs: list[str] = []
+        self._online_busy = False
+        self._online_cells: dict[str, dict[str, Any]] = {}
 
         if ctk is not None:
             ctk.set_appearance_mode("light")
@@ -108,6 +110,8 @@ class DesktopApp:
         self._start_worker()
         self._start_tray()
         self._poll_status()
+        self._refresh_device_status()
+        self.root.after(15000, self._device_status_tick)
         if minimized:
             self.root.after(200, self.hide_window)
         self.root.after(1000, self._initial_health_check)
@@ -204,6 +208,27 @@ class DesktopApp:
         self.stats_label = ctk.CTkLabel(status_card, text="最近采样：— · 已上传 0 · 队列 0 · 暂停：否",
                                         font=self.f_small, text_color=MUTED, anchor="w", justify="left")
         self.stats_label.pack(fill="x", pady=(2, 0))
+
+        # 设备在线卡：与插件侧栏一致，固定展示 服务器 / 电脑 / 手机；每 15 秒刷新并作为电脑端心跳
+        online_card = self._card(page, "设备在线")
+        online_row = ctk.CTkFrame(online_card, fg_color="transparent")
+        online_row.pack(fill="x")
+        for idx, (key, label) in enumerate((("server", "服务器"), ("computer", "电脑"), ("phone", "手机"))):
+            online_row.grid_columnconfigure(idx, weight=1, uniform="device")
+            cell = ctk.CTkFrame(online_row, fg_color=SUBTLE, corner_radius=10)
+            cell.grid(row=0, column=idx, sticky="ew", padx=(0, 8) if idx < 2 else 0)
+            top = ctk.CTkFrame(cell, fg_color="transparent")
+            top.pack(fill="x", padx=10, pady=(7, 1))
+            dot = ctk.CTkLabel(top, text="●", width=12, font=self.f_small, text_color=FAINT)
+            dot.pack(side="left")
+            ctk.CTkLabel(top, text=label, font=self.f_small_bold, text_color=TEXT, anchor="w").pack(
+                side="left", padx=(4, 0))
+            state = ctk.CTkLabel(top, text="读取中…", font=self.f_small, text_color=MUTED, anchor="e")
+            state.pack(side="right")
+            detail = ctk.CTkLabel(cell, text="等待 Hub 状态", font=self.f_small, text_color=FAINT,
+                                  anchor="w", justify="left", wraplength=196)
+            detail.pack(fill="x", padx=10, pady=(0, 7))
+            self._online_cells[key] = {"dot": dot, "state": state, "detail": detail}
 
         # 连接卡：已配对时默认收起配对表单，仅保留状态摘要与“重新配对 / 更换设备”入口
         conn_card = ctk.CTkFrame(page, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
@@ -383,6 +408,7 @@ class DesktopApp:
         self._refresh_from_config()
         if restart:
             self._restart_worker()
+        self._refresh_device_status()
         self._log("设置已保存")
 
     def choose_ai_dir(self) -> None:
@@ -414,6 +440,7 @@ class DesktopApp:
         self.pair_expanded = False
         self._refresh_from_config()
         self._restart_worker()
+        self._refresh_device_status()
         self._log(f"配对成功：{self.cfg['device_name']}（{self.cfg['device_id']}）")
 
     def pause_for(self, seconds: int) -> None:
@@ -488,6 +515,57 @@ class DesktopApp:
                 self.root.after(0, lambda: self._log(f"连接检查失败：{str(exc)[:80]}"))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _device_status_tick(self) -> None:
+        if self.quitting:
+            return
+        self._refresh_device_status()
+        self.root.after(15000, self._device_status_tick)
+
+    def _apply_device_status(self, rows: list[dict[str, Any]]) -> None:
+        colors = {"online": SUCCESS, "recent": WARN, "offline": DANGER, "unknown": FAINT}
+        for row in rows:
+            cell = self._online_cells.get(str(row.get("key") or ""))
+            if not cell:
+                continue
+            color = colors.get(str(row.get("activity") or "unknown"), FAINT)
+            cell["dot"].configure(text_color=color)
+            cell["state"].configure(text=str(row.get("state") or "未知"), text_color=color)
+            cell["detail"].configure(text=str(row.get("detail") or ""))
+
+    def _refresh_device_status(self) -> None:
+        if self._online_busy or self.quitting:
+            return
+        cfg = agent.load_config()
+        hub = str(cfg.get("hub_url") or "").rstrip("/")
+        token = agent.get_config_token(cfg)
+        if not hub or not token:
+            self._apply_device_status([
+                {"key": "server", "activity": "unknown", "state": "未连接", "detail": "请先配对并连接 Hub"},
+                {"key": "computer", "activity": "unknown", "state": "未连接", "detail": "请先配对并连接 Hub"},
+                {"key": "phone", "activity": "unknown", "state": "未连接", "detail": "请先配对并连接 Hub"},
+            ])
+            return
+        self._online_busy = True
+
+        def work() -> None:
+            try:
+                data = agent.hub_status(hub, token)
+                rows = agent.summarize_device_status(data)
+            except Exception:
+                rows = agent.summarize_device_status(None, failed=True)
+
+            def on_done() -> None:
+                self._online_busy = False
+                if not self.quitting:
+                    self._apply_device_status(rows)
+
+            try:
+                self.root.after(0, on_done)
+            except Exception:
+                self._online_busy = False
+
+        threading.Thread(target=work, daemon=True, name="pfc-status").start()
 
     def _set_pill(self, ok: bool, text: str, neutral: bool = False) -> None:
         if neutral:

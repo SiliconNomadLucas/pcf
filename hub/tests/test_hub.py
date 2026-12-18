@@ -402,6 +402,112 @@ class HubApiTests(unittest.TestCase):
         st, _ = self.req("DELETE", f"/api/v1/devices/{dev['device_id']}", token=self.admin)
         self.assertEqual(st, 200)
 
+    def test_13_device_status_online_semantics(self):
+        created = []
+        for name, source in (("在线手机", "android"), ("在线电脑", "desktop"), ("在线插件", "obsidian")):
+            st, code = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+            self.assertEqual(st, 200)
+            st, dev = self.req("POST", "/api/v1/pair/redeem",
+                               {"code": code["code"], "device_name": name, "source": source})
+            self.assertEqual(st, 200, dev)
+            created.append(dev)
+        try:
+            phone, desktop, plugin = created
+            # First status call authenticates desktop and records its last_seen.
+            st, status = self.req("GET", "/api/v1/status", token=desktop["device_token"])
+            self.assertEqual(st, 200, status)
+            self.assertEqual(status["server"]["status"], "online")
+            self.assertEqual(status["viewer"]["device_id"], desktop["device_id"])
+            by_id = {d["id"]: d for d in status["devices"]}
+            self.assertEqual(by_id[desktop["device_id"]]["category"], "computer")
+            self.assertTrue(by_id[desktop["device_id"]]["online"])
+            self.assertTrue(by_id[desktop["device_id"]]["is_current"])
+            self.assertEqual(by_id[phone["device_id"]]["category"], "phone")
+            self.assertEqual(by_id[phone["device_id"]]["activity"], "offline")
+            self.assertEqual(by_id[plugin["device_id"]]["category"], "plugin")
+            self.assertNotIn("token_hash", json.dumps(status))
+            # Phone heartbeat -> online for other viewers.
+            self.req("GET", "/api/v1/auth/me", token=phone["device_token"])
+            st, status = self.req("GET", "/api/v1/status", token=plugin["device_token"])
+            by_id = {d["id"]: d for d in status["devices"]}
+            self.assertTrue(by_id[phone["device_id"]]["online"])
+            self.assertTrue(by_id[plugin["device_id"]]["is_current"])
+            # Recent and stale transitions.
+            with self.hub._connect() as conn:
+                old = (datetime.now().astimezone() - timedelta(minutes=10)).isoformat(timespec="seconds")
+                conn.execute("UPDATE devices SET last_seen_at=? WHERE id=?", (old, phone["device_id"]))
+            st, status = self.req("GET", "/api/v1/status", token=desktop["device_token"])
+            by_id = {d["id"]: d for d in status["devices"]}
+            self.assertEqual(by_id[phone["device_id"]]["activity"], "recent")
+            self.assertFalse(by_id[phone["device_id"]]["online"])
+            with self.hub._connect() as conn:
+                old = (datetime.now().astimezone() - timedelta(hours=2)).isoformat(timespec="seconds")
+                conn.execute("UPDATE devices SET last_seen_at=? WHERE id=?", (old, phone["device_id"]))
+            st, status = self.req("GET", "/api/v1/status", token=self.admin)
+            by_id = {d["id"]: d for d in status["devices"]}
+            self.assertEqual(by_id[phone["device_id"]]["activity"], "offline")
+            self.assertEqual(status["viewer"]["role"], "admin")
+            # Revoked devices disappear.
+            self.req("DELETE", f"/api/v1/devices/{plugin['device_id']}", token=self.admin)
+            st, status = self.req("GET", "/api/v1/status", token=self.admin)
+            self.assertNotIn(plugin["device_id"], [d["id"] for d in status["devices"]])
+        finally:
+            for dev in created:
+                self.req("DELETE", f"/api/v1/devices/{dev['device_id']}", token=self.admin)
+
+    def test_14_timeline_aggregation_merges_sampler_noise(self):
+        day = "2026-12-16"
+        base = datetime.fromisoformat(day + "T00:00:00").astimezone()
+        events = []
+        # 3 consecutive 1-minute desktop window samples of the same app -> one session.
+        for minute in range(3):
+            events.append({
+                "event_id": f"agg-win-{minute}", "type": "window",
+                "ts": (base + timedelta(hours=10, minutes=minute)).isoformat(),
+                "end_ts": (base + timedelta(hours=10, minutes=minute + 1)).isoformat(),
+                "source": "desktop",
+                "payload": {"app": "Obsidian", "title": "PFC" if minute < 2 else "周报", "minutes": 1},
+            })
+        # Two overlapping 15-minute Android usage windows of the same app -> one merged row, 2 active min.
+        for idx, start_min in enumerate((0, 5)):
+            events.append({
+                "event_id": f"agg-phone-{idx}", "type": "usage",
+                "ts": (base + timedelta(hours=9, minutes=start_min)).isoformat(),
+                "end_ts": (base + timedelta(hours=9, minutes=start_min + 15)).isoformat(),
+                "source": "android",
+                "payload": {"app": "Settings", "minutes": 1, "source_type": "android"},
+            })
+        # Two notifications within 10 minutes from the same group -> one summary item.
+        for idx, minute in enumerate((10, 12)):
+            events.append({
+                "event_id": f"agg-noti-{idx}", "type": "notification",
+                "ts": (base + timedelta(hours=13, minutes=minute)).isoformat(),
+                "source": "android", "payload": {"app_group": "飞书", "body": f"提醒 {idx + 1}"},
+            })
+        st, res = self.req("POST", "/api/v1/ingest/batch", {"events": events, "device_id": "dev_agg"}, self.admin)
+        self.assertEqual(st, 200, res)
+        st, tl = self.req("GET", f"/api/v1/timeline/{day}", token=self.admin)
+        self.assertEqual(st, 200, tl)
+        self.assertEqual(tl["summary"]["aggregation_version"], pfc_hub.TIMELINE_AGG_VERSION)
+        self.assertTrue(tl["summary"]["headline"])
+        self.assertTrue(any(row["label"] == "电脑" for row in tl["summary"]["overview"]))
+        win = [i for i in tl["items"] if i["kind"] == "window_focus" and i["title"] == "电脑 · Obsidian"]
+        self.assertEqual(len(win), 1, tl["items"])
+        self.assertEqual(win[0]["occurrences"], 3)
+        self.assertEqual(win[0]["duration_minutes"], 3)
+        self.assertEqual(win[0]["start"][11:16], "10:00")
+        self.assertEqual(win[0]["end"][11:16], "10:03")
+        self.assertIn("窗口", win[0]["summary"])
+        phone = [i for i in tl["items"] if i["kind"] == "window_focus" and i["title"] == "手机 · Settings"]
+        self.assertEqual(len(phone), 1, tl["items"])
+        self.assertEqual(phone[0]["occurrences"], 2)
+        self.assertEqual(phone[0]["duration_minutes"], 2)
+        noti = [i for i in tl["items"] if i["kind"] == "notification"]
+        self.assertEqual(len(noti), 1)
+        self.assertEqual(noti[0]["occurrences"], 2)
+        self.assertIn("2 条", noti[0]["title"])
+        self.assertIn("提醒 1", noti[0]["summary"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

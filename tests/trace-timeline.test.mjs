@@ -340,7 +340,7 @@ test('行程时间轴视图：Hub 不可达时回退读取本地 PFC/trace 归�
     const root = view.contentEl;
     assert.match(root.querySelector('[data-role="tl-status"]').textContent, /离线归档/);
     assert.equal(root.querySelectorAll('.pfc-tl-row').length, 3);
-    assert.match(root.querySelector('[data-role="tl-count"]').textContent, /共 3 条事件/);
+    assert.match(root.querySelector('[data-role="tl-count"]').textContent, /共 3 条行程记录/);
     assert.match(root.querySelector('[data-role="tl-archive-info"]').textContent, /已读取本地归档/);
     assert.match(root.querySelector('[data-role="tl-banner"]').textContent, /未配置 Hub/);
   } finally {

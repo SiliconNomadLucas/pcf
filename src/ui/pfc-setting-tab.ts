@@ -241,7 +241,7 @@ export class PfcSettingTab extends PluginSettingTab {
       id: 'ai',
       title: '按需 AI（可选）',
       icon: 'sparkles',
-      description: '默认关闭；仅在你点击生成时调用 OpenAI 兼容接口。发送脱敏摘要、非录音时间轴与任务标题/日期，不发送备注、转写、附件或坐标；提案需手动接受才写入。',
+      description: '默认关闭；仅在你点击生成时调用 OpenAI 兼容接口。时间轴 AI 发送脱敏摘要；「关于我」读取知识库时会发送所选笔记的正文摘要。两处都不发送备注、录音转写、附件或坐标；提案需手动接受才写入。',
     });
     aiSection.appendChild(
       this.createCheckboxField(doc, {
@@ -296,6 +296,15 @@ export class PfcSettingTab extends PluginSettingTab {
         value: String(settings.aiDailyBudget),
         placeholder: '20',
         inputType: 'number',
+      }),
+    );
+    aiSection.appendChild(
+      this.createTextField(doc, {
+        key: 'profileKnowledgeFolders',
+        label: '画像读取范围（可选）',
+        description: '「关于我」让 AI 读取知识库时只扫描这些文件夹（逗号或换行分隔，如 01-日记,03-阅读）；留空=整个知识库。始终排除 PFC 工作目录、模板、回收站、隐藏目录，以及 frontmatter 标注 pfc_ai: false 或 private: true 的笔记。',
+        value: settings.profileKnowledgeFolders,
+        placeholder: '留空=整个知识库',
       }),
     );
     aiSection.appendChild(
@@ -1289,6 +1298,9 @@ export class PfcSettingTab extends PluginSettingTab {
       }
       return { aiDailyBudget: Math.round(n) };
     }
+    if (key === 'profileKnowledgeFolders') {
+      return { profileKnowledgeFolders: target.value.replace(/\r\n?/g, '\n').trim().slice(0, 600) };
+    }
     return null;
   }
 
@@ -1319,6 +1331,7 @@ export class PfcSettingTab extends PluginSettingTab {
     const aiModelFast = q<HTMLInputElement>('aiModelFast');
     const aiModelSmart = q<HTMLInputElement>('aiModelSmart');
     const aiDailyBudget = q<HTMLInputElement>('aiDailyBudget');
+    const profileKnowledgeFolders = q<HTMLInputElement>('profileKnowledgeFolders');
     const patch: Partial<PfcSettings> = {};
     if (path) {
       if (!path.value.trim()) throw new Error('任务文件路径不能为空');
@@ -1389,6 +1402,9 @@ export class PfcSettingTab extends PluginSettingTab {
       const n = Number(aiDailyBudget.value);
       if (!Number.isFinite(n) || n < 1 || n > 200) throw new Error('每日 AI 预算需在 1–200 次');
       patch.aiDailyBudget = Math.round(n);
+    }
+    if (profileKnowledgeFolders) {
+      patch.profileKnowledgeFolders = profileKnowledgeFolders.value.replace(/\r\n?/g, '\n').trim().slice(0, 600);
     }
     // 嵌套分组（专注/提醒/短语法等）从当前设置出发叠加 DOM 控件值
     const current = this.host.getSettings() as unknown as Record<string, unknown>;

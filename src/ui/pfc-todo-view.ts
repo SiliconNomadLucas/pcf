@@ -15,6 +15,12 @@ import {
   type RecentlyDeletedEntry,
 } from '../core/trash';
 import type { PluginServices, TaskSnapshot } from '../core/ports';
+import {
+  requestHubStatus,
+  summarizeDeviceStatus,
+  type DeviceStatusSlot,
+  type HubStatusResponse,
+} from '../core/device-status';
 import { lunarTextForDateKey, isLunarSpecialForDateKey } from '../domain/lunar';
 import { TaskConflictError, TaskNotFoundError, TaskValidationError, TaskWriteError } from '../domain/errors';
 import {
@@ -224,6 +230,10 @@ export class PfcTodoView extends ItemView {
   private timelineHostEl: HTMLElement | null = null;
   private profilePanel: PfcUserProfilePanel | null = null;
   private profileHostEl: HTMLElement | null = null;
+  private deviceStatusTimer: ReturnType<typeof setInterval> | null = null;
+  private deviceStatusBusy = false;
+  private deviceStatusLastFetch = 0;
+  private deviceStatusSlots: DeviceStatusSlot[] = summarizeDeviceStatus(null, 'plugin');
 
   private tasks: Task[] = [];
   private filter: ViewState = { scope: 'today', project: null, tag: null };
@@ -601,6 +611,7 @@ export class PfcTodoView extends ItemView {
     doc.addEventListener('pointerdown', this.onUserActivity, true);
     doc.addEventListener('keydown', this.onUserActivity, true);
     this.startReminderLoop();
+    this.startDeviceStatusLoop();
     if (!this.filterInitialized) {
       this.filterInitialized = true;
       const defaultScope = this.settings().defaultScope ?? 'today';
@@ -641,6 +652,10 @@ export class PfcTodoView extends ItemView {
     if (this.reminderTimer) {
       clearInterval(this.reminderTimer);
       this.reminderTimer = null;
+    }
+    if (this.deviceStatusTimer) {
+      clearInterval(this.deviceStatusTimer);
+      this.deviceStatusTimer = null;
     }
     if (this.timerTickHandle) {
       clearInterval(this.timerTickHandle);
@@ -1397,6 +1412,9 @@ export class PfcTodoView extends ItemView {
 
     aside.appendChild(scroll);
 
+    const deviceBox = createEl(doc, 'div', { cls: 'pfc-sidebar__devices', attrs: { 'data-role': 'device-status' } });
+    aside.appendChild(deviceBox);
+    this.renderDeviceStatus(deviceBox);
     const footer = createEl(doc, 'div', { cls: 'pfc-sidebar__footer' });
     footer.appendChild(this.renderSidebarFooterItem(doc, 'search', '搜索', 'open-search'));
     footer.appendChild(this.renderSidebarFooterItem(doc, 'trash-2', '回收站', 'open-recently-deleted'));
@@ -1453,6 +1471,69 @@ export class PfcTodoView extends ItemView {
   }
 
   
+  private startDeviceStatusLoop(): void {
+    if (this.deviceStatusTimer) clearInterval(this.deviceStatusTimer);
+    void this.refreshDeviceStatus(true);
+    this.deviceStatusTimer = setInterval(() => {
+      void this.refreshDeviceStatus();
+    }, 20000);
+  }
+
+  private async refreshDeviceStatus(force = false): Promise<void> {
+    if (this.deviceStatusBusy) return;
+    const now = Date.now();
+    if (!force && now - this.deviceStatusLastFetch < 12000) return;
+    this.deviceStatusBusy = true;
+    this.deviceStatusLastFetch = now;
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      this.deviceStatusSlots = summarizeDeviceStatus(null, 'plugin', { unconfigured: true });
+      this.deviceStatusBusy = false;
+      this.renderDeviceStatus();
+      return;
+    }
+    try {
+      const data: HubStatusResponse = await requestHubStatus(settings.hubUrl, settings.hubToken);
+      this.deviceStatusSlots = summarizeDeviceStatus(data, 'plugin');
+    } catch {
+      this.deviceStatusSlots = summarizeDeviceStatus(null, 'plugin', { failed: true });
+    } finally {
+      this.deviceStatusBusy = false;
+      this.renderDeviceStatus();
+    }
+  }
+
+  private renderDeviceStatus(target?: HTMLElement | null): void {
+    const box = target ?? this.rootEl?.querySelector<HTMLElement>('[data-role="device-status"]') ?? null;
+    if (!box) return;
+    const doc = box.ownerDocument;
+    box.replaceChildren();
+    const head = createEl(doc, 'div', { cls: 'pfc-device-status__head' });
+    head.appendChild(createEl(doc, 'span', { cls: 'pfc-device-status__title', text: '设备在线' }));
+    const refresh = createEl(doc, 'button', {
+      cls: 'pfc-icon-btn pfc-device-status__refresh',
+      attrs: { type: 'button', 'aria-label': '刷新设备在线状态', title: '刷新设备在线状态' },
+    });
+    refresh.appendChild(createIcon(doc, 'refresh-cw', 'pfc-icon pfc-icon--sm'));
+    refresh.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      void this.refreshDeviceStatus(true);
+    });
+    head.appendChild(refresh);
+    box.appendChild(head);
+    for (const slot of this.deviceStatusSlots) {
+      const row = createEl(doc, 'div', {
+        cls: `pfc-device-status__row is-${slot.activity}`,
+        attrs: { 'data-device': slot.key, title: `${slot.label}：${slot.stateText} · ${slot.detail}` },
+      });
+      row.appendChild(createEl(doc, 'span', { cls: 'pfc-device-status__dot' }));
+      row.appendChild(createEl(doc, 'span', { cls: 'pfc-device-status__label', text: slot.label }));
+      row.appendChild(createEl(doc, 'span', { cls: 'pfc-device-status__state', text: slot.stateText }));
+      box.appendChild(row);
+    }
+  }
+
   private renderSidebarSection(
     doc: Document,
     id: string,

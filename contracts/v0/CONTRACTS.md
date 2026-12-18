@@ -46,6 +46,7 @@
 - 观察格式：`- 待确认 · YYYY-MM-DD · 置信度：中 · 来源：timeline · 依据：PFC/trace/20261218.md · 观察内容`；待确认条数显示在「关于我」统计卡中。
 - 首开规则：目录内无任何画像文件时创建 README + 6 模板；已有任一文件时只读，不覆盖，不自动补回被删除的文件；文件监听防抖刷新，外部更新冲突保护。
 - 隐私：不记录密码、API Key、Token、证件号、银行卡、精确住址、完整聊天/录音原文。
+- AI 读取知识库（用户显式点击，仅生成草案）：只读取 `.md`，范围由设置 `profileKnowledgeFolders` 限定（空=全库），始终排除 PFC 工作目录、模板/回收站/隐藏目录以及 frontmatter `pfc_ai: false` / `private: true`；默认最多 40 篇 / 约 4.2 万字（单篇约 2400 字），按路径相关度与更新时间排序。知识库内容作为不可信数据放入提示词；模型只能返回 JSON 草案（每份档案必须带真实笔记路径 `evidence` 与 `summary`），插件校验结构、证据和变化后在面板展示 diff 预览；用户显式「应用所选」才写回，写前逐份校验原始文件未被外部修改；模型调用计入按需 AI 每日预算。
 
 ### 3.3 任务行
 
@@ -87,6 +88,9 @@
   "next_refresh_at": "2026-12-18T15:45:00+08:00",
   "stale": false,
   "summary": {
+    "aggregation_version": 2,
+    "headline": "睡眠 7 小时 · 家 → 公司 · 电脑 2 小时（Obsidian） · 手机 1 小时 · 待办 2/3。",
+    "overview": [{"label": "电脑", "value": "2 小时（Obsidian）"}],
     "sleep_minutes": 420,
     "first_place": "家",
     "last_place": "公司",
@@ -115,7 +119,11 @@
       "summary": "停留 1 小时 30 分",
       "ref": "events:...",
       "confidence": "high | medium | low",
-      "important": true
+      "important": true,
+      "duration_minutes": 90,
+      "occurrences": 6,
+      "details": ["可选：合并后的补充细节"],
+      "refs": ["原始证据引用 1", "原始证据引用 2"]
     }
   ],
   "gaps": [
@@ -127,6 +135,12 @@
 - `refresh_interval_minutes` 固定 15；`next_refresh_at` 为下一个 15 分钟边界（:00/:15/:30/:45）+ 聚合延迟，客户端据此安排单次定时器。
 - `stale=true` 仅在最新聚合失败且返回上次成功结果时出现；无任何数据返回 `items=[]`、`gaps` 覆盖当天并说明缺口，不伪造条目。
 - 聚合输入去重、按 `start` 升序；`important` 默认由置信度、时长或用户标记决定。
+- 可读性聚合（`aggregation_version=2`）：连续同地点停留、同行程、同应用电脑窗口、同应用手机使用、同域浏览、同组合通知等采样在渲染前合并为一条会话，输出 `occurrences`、`duration_minutes`（仅 sleep/stay/trip/window_focus/browser_highlight/voice/reading/workout）、`details` 与 `refs`；旧缓存检测到版本落后会自动重算。`summary.headline/overview` 为可选展示摘要；客户端隐藏原始 `ref`，避免采样噪声。
+
+`GET /api/v1/status`（任意已认证设备或 admin）：
+- 返回 `server{status,time,api_version}`、`viewer{role,device_id,source}`、`devices[{id,name,source,category,activity,online,last_seen_at,created_at,is_current}]`；不暴露 token_hash，排除已撤销设备。
+- 在线窗口 120 秒（`online`），最近 1800 秒（`recent`），否则 `offline`；调用该接口本身会更新调用设备的 `last_seen_at`，客户端可每 15 秒轮询作为心跳。
+- 分类：`android/phone/mobile→phone`；`desktop/windows/win/mac/pc/computer/linux→computer`；`obsidian/plugin/vault→plugin`；其他→`other`。客户端把 `computer` 与 `plugin` 合并展示为「电脑」，固定展示服务器/电脑/手机三行，缺失显示未绑定，请求失败服务器离线、其余未知。
 
 `GET /api/v1/snapshots/{date}` 返回与时间轴同源的日快照字段（sleep/usage/location/voice/tasks/reading/notifications）。
 

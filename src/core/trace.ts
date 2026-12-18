@@ -13,6 +13,10 @@ export interface TimelineItem {
   ref: string;
   confidence: 'high' | 'medium' | 'low' | string;
   important?: boolean;
+  duration_minutes?: number;
+  occurrences?: number;
+  details?: string[];
+  refs?: string[];
 }
 
 export interface TimelineGap {
@@ -40,6 +44,9 @@ export interface TimelineSummary {
   phone_minutes?: number;
   notifications?: number;
   sources?: Record<string, string>;
+  headline?: string;
+  overview?: { label: string; text: string }[];
+  aggregation_version?: number;
   [key: string]: unknown;
 }
 
@@ -182,6 +189,15 @@ export function renderTraceManagedBody(
   const s = timeline.summary ?? {};
   const lines: string[] = [];
   lines.push('## 当天总结');
+  if (typeof s.headline === 'string' && s.headline.trim()) lines.push(`- 概览：${cleanInline(s.headline, 360)}`);
+  if (Array.isArray(s.overview)) {
+    for (const row of s.overview) {
+      if (!row || typeof row.label !== 'string' || typeof row.text !== 'string') continue;
+      const label = cleanInline(row.label, 12);
+      const text = cleanInline(row.text, 260);
+      if (label && text) lines.push(`- ${label}：${text}`);
+    }
+  }
   lines.push(`- 睡眠：${fmtDur(s.sleep_minutes)}`);
   const places = Array.isArray(s.places_visited) ? s.places_visited.filter(Boolean) : [];
   lines.push(`- 位置：${s.first_place || '无数据'} → ${s.last_place || '无数据'}${places.length ? `（到访：${places.join('、')}）` : ''}`);
