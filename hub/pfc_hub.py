@@ -2402,8 +2402,8 @@ class PfcHub:
 
     def list_agent_proposals(self, status: str = "pending", limit: int = 50) -> dict[str, Any]:
         status = str(status or "pending").strip().lower()
-        if status not in ("pending", "applied", "rejected", "expired", "all"):
-            raise HttpError(400, "invalid_request", "status 只能是 pending / applied / rejected / expired / all")
+        if status not in ("pending", "applied", "rejected", "expired", "undone", "all"):
+            raise HttpError(400, "invalid_request", "status 只能是 pending / applied / rejected / expired / undone / all")
         try:
             lim = max(1, min(int(limit), 100))
         except (TypeError, ValueError):
@@ -2418,7 +2418,7 @@ class PfcHub:
                     rows = conn.execute(
                         "SELECT * FROM agent_proposals WHERE status=? ORDER BY created_at DESC, id DESC LIMIT ?",
                         (status, lim)).fetchall()
-                counts = {"pending": 0, "applied": 0, "rejected": 0, "expired": 0}
+                counts = {"pending": 0, "applied": 0, "rejected": 0, "expired": 0, "undone": 0}
                 for row in conn.execute("SELECT status, COUNT(*) AS n FROM agent_proposals GROUP BY status").fetchall():
                     counts[row["status"]] = row["n"]
         return {
@@ -2430,8 +2430,8 @@ class PfcHub:
     def decide_agent_proposal(self, proposal_id: str, decision: str, note: str = "",
                               actor: str = "agent") -> dict[str, Any]:
         decision = str(decision or "").strip().lower()
-        if decision not in ("applied", "rejected"):
-            raise HttpError(400, "invalid_request", "decision 只能是 applied 或 rejected")
+        if decision not in ("applied", "rejected", "undone"):
+            raise HttpError(400, "invalid_request", "decision 只能是 applied / rejected / undone")
         if not AGENT_PROPOSAL_ID_RE.match(str(proposal_id or "")):
             raise HttpError(404, "proposal_not_found", "提案不存在")
         note_clean = agent_text(note, 200)
@@ -2443,12 +2443,35 @@ class PfcHub:
                 row = conn.execute("SELECT * FROM agent_proposals WHERE id=?", (proposal_id,)).fetchone()
                 if not row:
                     raise HttpError(404, "proposal_not_found", "提案不存在")
-                if row["status"] == decision:
+                current = row["status"]
+                if current == decision:
                     result = {"proposal": self._proposal_from_row(row)}
-                elif row["status"] == "expired":
+                elif current == "expired":
                     raise HttpError(409, "proposal_expired", "提案已过期，请让 Agent 重新生成")
-                elif row["status"] != "pending":
-                    raise HttpError(409, "already_decided", f"提案已处于 {row['status']} 状态，不能改为 {decision}")
+                elif decision == "undone":
+                    if current != "applied":
+                        raise HttpError(409, "already_decided", f"只有已应用的提案可以撤销（当前为 {current}）")
+                    kind = row["kind"]
+                    if kind == "create_task":
+                        raise HttpError(409, "undo_unavailable", "新建任务提案无法自动撤销，请在任务列表中手动删除或调整")
+                    if kind in ("reschedule", "prioritize"):
+                        try:
+                            raw_base = row["base_json"] if "base_json" in row.keys() else None
+                            base = json.loads(raw_base) if raw_base else None
+                        except Exception:
+                            base = None
+                        if not isinstance(base, dict) or not base:
+                            raise HttpError(409, "undo_unavailable", "该提案生成时未保存基线快照，无法自动撤销，请手动调整任务")
+                    ts = datetime.now(local_tz()).isoformat(timespec="seconds")
+                    conn.execute(
+                        "UPDATE agent_proposals SET status='undone', decided_at=?, decision_note=? WHERE id=? AND status='applied'",
+                        (ts, note_clean, proposal_id),
+                    )
+                    updated = conn.execute("SELECT * FROM agent_proposals WHERE id=?", (proposal_id,)).fetchone()
+                    result = {"proposal": self._proposal_from_row(updated)}
+                    changed = True
+                elif current != "pending":
+                    raise HttpError(409, "already_decided", f"提案已处于 {current} 状态，不能改为 {decision}")
                 else:
                     ts = datetime.now(local_tz()).isoformat(timespec="seconds")
                     conn.execute(
@@ -2468,17 +2491,18 @@ class PfcHub:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT kind, status, COUNT(*) AS n FROM agent_proposals"
-                " WHERE status IN ('applied','rejected') AND decided_at IS NOT NULL AND decided_at>=?"
+                " WHERE status IN ('applied','rejected','undone') AND decided_at IS NOT NULL AND decided_at>=?"
                 " GROUP BY kind, status",
                 (cutoff,),
             ).fetchall()
             recent_rows = conn.execute(
                 "SELECT id, kind, task_id, title, source, status, decided_at FROM agent_proposals"
-                " WHERE status IN ('applied','rejected') AND decided_at IS NOT NULL"
+                " WHERE status IN ('applied','rejected','undone') AND decided_at IS NOT NULL"
                 " ORDER BY decided_at DESC, id DESC LIMIT 10"
             ).fetchall()
         applied = 0
         rejected = 0
+        undone = 0
         by_kind: dict[str, dict[str, int]] = {}
         for row in rows:
             kind = str(row["kind"] or "")
@@ -2490,11 +2514,15 @@ class PfcHub:
             elif row["status"] == "rejected":
                 rejected += n
                 entry["rejected"] += n
-        total = applied + rejected
+            elif row["status"] == "undone":
+                undone += n
+                entry["undone"] = int(entry.get("undone") or 0) + n
+        total = applied + rejected + undone
         return {
             "window_days": window_days,
             "applied": applied,
             "rejected": rejected,
+            "undone": undone,
             "acceptance_rate": round(applied / total, 2) if total else None,
             "by_kind": by_kind,
             "recent": [

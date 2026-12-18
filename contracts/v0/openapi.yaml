@@ -491,13 +491,13 @@ paths:
         - in: query
           name: status
           required: false
-          schema: { type: string, enum: [pending, applied, rejected, expired, all], default: pending }
+          schema: { type: string, enum: [pending, applied, rejected, expired, undone, all], default: pending }
         - in: query
           name: limit
           required: false
           schema: { type: integer, default: 50 }
       responses:
-        '200': { description: '{proposals, counts, server_time}（proposal 含 base：生成时相关字段快照或 null）' }
+        '200': { description: '{proposals, counts, server_time}（counts 含 pending/applied/rejected/expired/undone；proposal 含 base：生成时相关字段快照或 null）' }
         '401': { description: unauthorized }
     post:
       summary: 提交待办提案（reschedule/prioritize/create_task/advice；字段白名单；内容指纹幂等；Agent 不直接写 Vault）
@@ -529,7 +529,7 @@ paths:
         '429': { description: too_many_pending }
   /api/v1/agent/proposals/{proposalId}/decision:
     post:
-      summary: 回写提案决定（applied/rejected；仅 pending 可决策，重复同一决定幂等，写审计）
+      summary: 回写提案决定（applied/rejected/undone；pending 可 applied/rejected，applied 可 undone；重复同一决定幂等，写审计）
       security: [{ bearerAuth: [] }]
       parameters:
         - in: path
@@ -544,7 +544,7 @@ paths:
               type: object
               required: [decision]
               properties:
-                decision: { type: string, enum: [applied, rejected] }
+                decision: { type: string, enum: [applied, rejected, undone] }
                 note: { type: string, maxLength: 200 }
       responses:
         '200': { description: '{proposal}' }
@@ -552,7 +552,7 @@ paths:
         '401': { description: unauthorized }
         '403': { description: forbidden（web 只读） }
         '404': { description: proposal_not_found }
-        '409': { description: already_decided / proposal_expired }
+        '409': { description: already_decided / proposal_expired / undo_unavailable（create_task 或缺少 base 的 reschedule/prioritize 不可自动撤销） }
   /api/v1/agent/day-plan:
     post:
       summary: 规则生成当日安排草案（逾期改期/今日空档/睡眠趋势建议/低完成率聚焦建议；使用近 7 天节律与画像当前重点；走同一提案箱并幂等去重）

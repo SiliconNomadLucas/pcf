@@ -1234,6 +1234,137 @@ class HubApiTests(unittest.TestCase):
         finally:
             legacy_tmp.cleanup()
 
+    def test_27_agent_proposal_undo_and_feedback(self):
+            """已应用提案可撤销：仅 applied→undone、幂等、权限、缺基线/新建任务不可撤销，反馈把撤销计为负向。"""
+            day = datetime.now().date().isoformat()
+            with self.hub._connect() as conn:
+                conn.execute("DELETE FROM agent_proposals")
+                conn.execute("DELETE FROM plan_context")
+            st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+            self.assertEqual(st, 200, code_body)
+            st, dev = self.req("POST", "/api/v1/pair/redeem", {
+                "code": code_body["code"], "device_name": "撤销测试 Agent", "source": "agent"})
+            self.assertEqual(st, 200, dev)
+            agent = dev["device_token"]
+            st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+            self.assertEqual(st, 200, code_body)
+            st, obs_dev = self.req("POST", "/api/v1/pair/redeem", {
+                "code": code_body["code"], "device_name": "撤销测试 Obsidian", "source": "obsidian"})
+            self.assertEqual(st, 200, obs_dev)
+            obs = obs_dev["device_token"]
+            plan = {
+                "generated_at": day + "T06:30:00+08:00", "source": "obsidian-plugin",
+                "summary": {"total": 1, "open": 1, "done": 0, "overdue": 0, "today": 0, "upcoming_7d": 0, "high_priority_open": 1},
+                "tasks": [{"id": "t_one", "title": "任务一", "project": "PFC", "priority": "high", "scheduled": None,
+                           "due": None, "scheduled_time": None, "due_time": None, "tags": ["AI"],
+                           "done": False, "overdue": False}],
+                "projects": ["PFC"], "tags": ["AI"],
+            }
+            try:
+                st, body = self.req("PUT", "/api/v1/plan-context", plan, obs)
+                self.assertEqual(st, 200, body)
+
+                def propose(payload):
+                    st2, body2 = self.req("POST", "/api/v1/agent/proposals", payload, agent)
+                    self.assertEqual(st2, 200, body2)
+                    return body2["proposal"]
+
+                p_res = propose({"kind": "reschedule", "task_id": "t_one", "title": "改到今天",
+                                 "rationale": "今天空", "evidence": ["task:t_one"], "patch": {"scheduled": day}})
+                p_pri = propose({"kind": "prioritize", "task_id": "t_one", "title": "降低优先级",
+                                 "rationale": "先做别的", "evidence": ["task:t_one"], "patch": {"priority": "medium"}})
+                p_create = propose({"kind": "create_task", "title": "新建任务", "rationale": "录入",
+                                    "evidence": ["user_input"], "patch": {"title": "新建任务", "scheduled": day}})
+                p_advice = propose({"kind": "advice", "title": "早点睡", "rationale": "睡眠不足", "evidence": ["timeline:sleep_minutes"]})
+                p_nobase = propose({"kind": "reschedule", "task_id": "t_missing", "title": "旧式提案",
+                                    "rationale": "无基线", "evidence": ["task:t_missing"], "patch": {"scheduled": day}})
+                self.assertIsNone(p_nobase["base"])
+                self.assertEqual(p_res["base"], {"scheduled": None})
+
+                # 仅 admin/obsidian 可调用 decision
+                st, denied = self.req("POST", f"/api/v1/agent/proposals/{p_res['id']}/decision",
+                                      {"decision": "undone"}, agent)
+                self.assertEqual(st, 403, denied)
+                self.assertEqual(denied["error"]["code"], "agent_scope_limited")
+
+                # pending 不能直接 undone
+                st, err = self.req("POST", f"/api/v1/agent/proposals/{p_res['id']}/decision",
+                                   {"decision": "undone"}, obs)
+                self.assertEqual(st, 409, err)
+                self.assertEqual(err["error"]["code"], "already_decided")
+
+                # applied → undone；重复 undone 幂等
+                st, applied = self.req("POST", f"/api/v1/agent/proposals/{p_res['id']}/decision",
+                                       {"decision": "applied", "note": "已写入"}, obs)
+                self.assertEqual(st, 200, applied)
+                st, undone = self.req("POST", f"/api/v1/agent/proposals/{p_res['id']}/decision",
+                                      {"decision": "undone", "note": "误触撤销"}, obs)
+                self.assertEqual(st, 200, undone)
+                self.assertEqual(undone["proposal"]["status"], "undone")
+                self.assertEqual(undone["proposal"]["decision_note"], "误触撤销")
+                self.assertIsNotNone(undone["proposal"]["decided_at"])
+                st, again = self.req("POST", f"/api/v1/agent/proposals/{p_res['id']}/decision",
+                                     {"decision": "undone"}, obs)
+                self.assertEqual(st, 200, again)
+                self.assertEqual(again["proposal"]["status"], "undone")
+
+                # 已拒绝/已过期不能改 undone；不存在的提案 404
+                st, bad_dec = self.req("POST", f"/api/v1/agent/proposals/{p_res['id']}/decision",
+                                       {"decision": "maybe"}, obs)
+                self.assertEqual(st, 400, bad_dec)
+                self.assertEqual(self.req("POST", "/api/v1/agent/proposals/prop_deadbeef/decision",
+                                          {"decision": "undone"}, obs)[0], 404)
+
+                # create_task 与缺 base 的 reschedule 不可自动撤销
+                for prop, expected_code in ((p_create, "undo_unavailable"), (p_nobase, "undo_unavailable")):
+                    st, app2 = self.req("POST", f"/api/v1/agent/proposals/{prop['id']}/decision",
+                                        {"decision": "applied"}, obs)
+                    self.assertEqual(st, 200, app2)
+                    st, err2 = self.req("POST", f"/api/v1/agent/proposals/{prop['id']}/decision",
+                                        {"decision": "undone"}, obs)
+                    self.assertEqual(st, 409, err2)
+                    self.assertEqual(err2["error"]["code"], expected_code)
+
+                # prioritize 与 advice 可 undone
+                for prop in (p_pri, p_advice):
+                    st, app3 = self.req("POST", f"/api/v1/agent/proposals/{prop['id']}/decision",
+                                        {"decision": "applied"}, obs)
+                    self.assertEqual(st, 200, app3)
+                    st, un3 = self.req("POST", f"/api/v1/agent/proposals/{prop['id']}/decision",
+                                       {"decision": "undone"}, obs)
+                    self.assertEqual(st, 200, un3)
+                    self.assertEqual(un3["proposal"]["status"], "undone")
+
+                # 列表支持 status=undone，counts 含 undone；pending 不含已处理项
+                st, listed = self.req("GET", "/api/v1/agent/proposals?status=undone", token=obs)
+                self.assertEqual(st, 200, listed)
+                self.assertEqual({p["id"] for p in listed["proposals"]}, {p_res["id"], p_pri["id"], p_advice["id"]})
+                self.assertEqual(listed["counts"]["undone"], 3)
+                self.assertEqual(listed["counts"]["applied"], 2)
+                self.assertEqual(listed["counts"]["pending"], 0)
+                st, pend = self.req("GET", "/api/v1/agent/proposals?status=pending", token=obs)
+                self.assertEqual(st, 200, pend)
+                self.assertEqual(pend["proposals"], [])
+                self.assertEqual(self.req("GET", "/api/v1/agent/proposals?status=nope", token=obs)[0], 400)
+
+                # 反馈：undone 单独统计且进入拒绝侧分母；applied=2, undone=3 => 接受率 0.4；最近含 undone
+                st, ctx = self.req("GET", f"/api/v1/agent/context?date={day}", token=agent)
+                self.assertEqual(st, 200, ctx)
+                fb = ctx["feedback"]
+                self.assertEqual(fb["applied"], 2, fb)
+                self.assertEqual(fb["undone"], 3, fb)
+                self.assertEqual(fb["rejected"], 0, fb)
+                self.assertEqual(fb["acceptance_rate"], 0.4, fb)
+                self.assertEqual(fb["by_kind"]["reschedule"], {"applied": 1, "rejected": 0, "undone": 1})
+                self.assertEqual(fb["by_kind"]["advice"], {"applied": 0, "rejected": 0, "undone": 1})
+                statuses = {r["id"]: r["status"] for r in fb["recent"]}
+                self.assertEqual(statuses[p_res["id"]], "undone")
+                self.assertIn("undone", statuses.values())
+            finally:
+                with self.hub._connect() as conn:
+                    conn.execute("DELETE FROM agent_proposals")
+                    conn.execute("DELETE FROM plan_context")
+
 class MifitAdapterTests(unittest.TestCase):
     """非 demo 模式下，用假 mifit 桥验证二维码登录状态机与导出入库。"""
 
