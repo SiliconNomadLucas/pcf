@@ -70,6 +70,7 @@ test('Agent 状态核心：解析调度配置与运行记录，请求失败返�
     today_run: { day: '2026-12-19', kind: 'auto_day_plan', trigger: 'schedule', ran_at: '2026-12-19T06:30:00+08:00',
       created: 2, deduped: 1, limited: false, proposal_ids: ['p1', 1, 'p2'] },
     pending_proposals: 3, server_time: '2026-12-19T07:00:00+08:00',
+    profile: { available: true, documents: 2, updated_at: '2026-12-19T06:31:00+08:00' },
   });
   assert.equal(parsed.enabled, true);
   assert.equal(parsed.schedule.label, '06:30');
@@ -79,6 +80,7 @@ test('Agent 状态核心：解析调度配置与运行记录，请求失败返�
   assert.equal(parsed.today_run.deduped, 1);
   assert.deepEqual(parsed.today_run.proposal_ids, ['p1', 'p2']);
   assert.equal(parsed.pending_proposals, 3);
+  assert.deepEqual(parsed.profile, { available: true, documents: 2, updated_at: '2026-12-19T06:31:00+08:00' });
   const fallback = inbox.parseAgentStatus({
     date: '2026-12-19', enabled: false,
     schedule: { enabled: false, hour: 'bad', minute: 99, label: '' },
@@ -92,6 +94,7 @@ test('Agent 状态核心：解析调度配置与运行记录，请求失败返�
   assert.equal(fallback.pending_proposals, 0);
   assert.equal(fallback.today_run, null);
   assert.equal(fallback.next_run_at, null);
+  assert.deepEqual(fallback.profile, { available: false, documents: 0, updated_at: null });
   const seen = [];
   const okStatus = await inbox.fetchAgentStatus('http://hub.test/', 'tok', async (url) => {
     seen.push(String(url));
@@ -187,6 +190,7 @@ test('时间轴「Agent 建议」：加载、接受写入、拒绝、同步失�
         today_run: { day: date, kind: 'auto_day_plan', trigger: 'schedule', ran_at: `${date}T06:30:00+08:00`,
           created: 2, deduped: 0, limited: false, proposal_ids: ['prop_aaa111', 'prop_bbb222'] },
         pending_proposals: server.filter((p) => p.status === 'pending').length,
+        profile: { available: true, documents: 2, updated_at: `${date}T06:31:00+08:00` },
         server_time: `${date}T10:00:00+08:00`,
       });
     }
@@ -224,6 +228,7 @@ test('时间轴「Agent 建议」：加载、接受写入、拒绝、同步失�
     assert.equal(root.querySelector('[data-role="tl-agent-count"]').textContent, '4');
     assert.match(root.querySelector('[data-role="tl-agent-schedule"]').textContent, /每天 06:30 自动生成今日安排/);
     assert.match(root.querySelector('[data-role="tl-agent-schedule"]').textContent, /今日已自动生成 2 条/);
+    assert.match(root.querySelector('[data-role="tl-agent-schedule"]').textContent, /画像 2 篇/);
     assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 4);
     assert.match(panel.textContent, /计划日期：未设置 → /);
     assert.match(panel.textContent, /新建任务：整理周报模板/);

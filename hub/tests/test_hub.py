@@ -566,6 +566,8 @@ class HubApiTests(unittest.TestCase):
                 ("GET", f"/api/v1/map/{day}", None),
                 ("GET", f"/api/v1/reminders", None),
                 ("GET", "/api/v1/plan-context", None),
+                ("GET", "/api/v1/profile-context", None),
+                ("PUT", "/api/v1/profile-context", {"documents": []}),
                 ("GET", "/api/v1/status", None),
                 ("GET", "/api/v1/devices", None),
                 ("GET", "/api/v1/audit", None),
@@ -890,6 +892,241 @@ class HubApiTests(unittest.TestCase):
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+
+    def test_25_profile_context_and_personalized_day_plan(self):
+        """画像同步：白名单清洗/大小限制/权限；上下文含画像与决策反馈；规则计划用近 3 天睡眠、近 7 天完成率与画像重点。"""
+        today_date = datetime.now().date()
+        day = today_date.isoformat()
+        recent_dates = [(today_date - timedelta(days=1)).isoformat(), (today_date - timedelta(days=2)).isoformat()]
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        with self.hub._connect() as conn:
+            for table in ("agent_proposals", "plan_context", "profile_context", "agent_runs"):
+                conn.execute(f"DELETE FROM {table}")
+            for d in [day] + recent_dates:
+                conn.execute("DELETE FROM timeline_days WHERE date=?", (d,))
+
+        def insert_day_timeline(d, summary):
+            payload = {
+                "date": d,
+                "generated_at": now_iso,
+                "next_refresh_at": (datetime.now().astimezone() + timedelta(hours=1)).isoformat(timespec="seconds"),
+                "summary": {"aggregation_version": pfc_hub.TIMELINE_AGG_VERSION, **summary},
+                "items": [],
+                "gaps": [],
+            }
+            with self.hub._connect() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO timeline_days(date, generated_at, payload_json, stale, error) VALUES (?,?,?,0,NULL)",
+                    (d, now_iso, json.dumps(payload, ensure_ascii=False)),
+                )
+
+        insert_day_timeline(day, {"sleep_minutes": 340, "tasks_total": 2, "tasks_done": 0})
+        insert_day_timeline(recent_dates[0], {"sleep_minutes": 300, "tasks_total": 3, "tasks_done": 1})
+        insert_day_timeline(recent_dates[1], {"sleep_minutes": 330, "tasks_total": 3, "tasks_done": 1})
+
+        st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+        self.assertEqual(st, 200, code_body)
+        st, agent_dev = self.req("POST", "/api/v1/pair/redeem", {
+            "code": code_body["code"], "device_name": "画像测试 Agent", "source": "agent"})
+        self.assertEqual(st, 200, agent_dev)
+        agent = agent_dev["device_token"]
+        st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+        self.assertEqual(st, 200, code_body)
+        st, obs_dev = self.req("POST", "/api/v1/pair/redeem", {
+            "code": code_body["code"], "device_name": "画像测试 Obsidian", "source": "obsidian"})
+        self.assertEqual(st, 200, obs_dev)
+        obs = obs_dev["device_token"]
+        try:
+            # 1) 空画像读取 + 画像权限边界
+            st, empty = self.req("GET", "/api/v1/profile-context", token=obs)
+            self.assertEqual(st, 200, empty)
+            self.assertIsNone(empty["profile_context"])
+            st, err = self.req("GET", "/api/v1/profile-context", token=agent)
+            self.assertEqual(st, 403, err)
+            self.assertEqual(err["error"]["code"], "agent_scope_limited")
+            st, err = self.req("PUT", "/api/v1/profile-context", {"documents": []}, agent)
+            self.assertEqual(st, 403, err)
+            self.assertEqual(err["error"]["code"], "agent_scope_limited")
+            st, _ = self.req("DELETE", "/api/v1/profile-context", token=obs)
+            self.assertEqual(st, 403, "DELETE 仅 admin 可用")
+
+            # 2) 白名单校验：未知字段/非法结构拒绝
+            st, err = self.req("PUT", "/api/v1/profile-context", {
+                "schema_version": 1, "source": "obsidian-plugin", "documents": [], "body": "秘密"}, obs)
+            self.assertEqual(st, 400, err)
+            st, err = self.req("PUT", "/api/v1/profile-context", {
+                "documents": [{"id": "goals", "title": "目标", "updated": day,
+                               "sections": [{"heading": "当前重点", "items": ["PFC"], "body": "秘密"}]}]}, obs)
+            self.assertEqual(st, 400, err)
+            st, err = self.req("PUT", "/api/v1/profile-context", {
+                "documents": [{"id": "goals", "title": "目标", "sections": "bad"}]}, obs)
+            self.assertEqual(st, 400, err)
+            too_many_docs = [{"id": f"d{i}", "title": f"文档{i}", "sections": []} for i in range(pfc_hub.PROFILE_MAX_DOCS + 1)]
+            st, err = self.req("PUT", "/api/v1/profile-context", {"documents": too_many_docs}, obs)
+            self.assertEqual(st, 400, err)
+            # 清洗后超过 24KB：10 篇 × 1 节 × 20 条 × 150 字 ≈ 30KB（原始 < 64KB）
+            big_docs = [
+                {
+                    "id": f"d{i}", "title": f"文档{i}", "updated": day,
+                    "sections": [{
+                        "heading": "当前重点",
+                        "items": [f"{i:02d}-{j:02d}-" + "a" * 144 for j in range(20)],
+                    }],
+                }
+                for i in range(10)
+            ]
+            st, err = self.req("PUT", "/api/v1/profile-context", {"documents": big_docs}, obs)
+            self.assertEqual(st, 413, err)
+            self.assertEqual(err["error"]["code"], "payload_too_large")
+
+            # 3) 正常写入：清洗空白、删空小节、屏蔽长数字、截断超长条目
+            profile_payload = {
+                "schema_version": 1,
+                "generated_at": day + "T06:00:00+08:00",
+                "source": "obsidian-plugin",
+                "documents": [
+                    {
+                        "id": "goals", "title": "目标与优先级", "updated": day,
+                        "sections": [
+                            {"heading": "当前重点", "items": ["  PFC Agent 接入 ", "整理读书笔记", "手机号 13800138000 不应泄露"]},
+                            {"heading": "暂不安排", "items": ["   ", "长期搁置"]},
+                        ],
+                    },
+                    {
+                        "id": "preferences", "title": "偏好与协作", "updated": day,
+                        "sections": [
+                            {"heading": "提醒与节奏", "items": []},
+                            {"heading": "沟通方式", "items": ["简洁直接"]},
+                        ],
+                    },
+                ],
+            }
+            st, saved = self.req("PUT", "/api/v1/profile-context", profile_payload, obs)
+            self.assertEqual(st, 200, saved)
+            self.assertTrue(saved["ok"])
+            self.assertEqual(saved["documents"], 2)
+            st, got = self.req("GET", "/api/v1/profile-context", token=obs)
+            self.assertEqual(st, 200, got)
+            stored_profile = got["profile_context"]
+            self.assertEqual(stored_profile["schema_version"], 1)
+            self.assertEqual(len(stored_profile["documents"]), 2)
+            goals = stored_profile["documents"][0]
+            self.assertEqual([s["heading"] for s in goals["sections"]], ["当前重点", "暂不安排"])
+            self.assertEqual(goals["sections"][0]["items"][0], "PFC Agent 接入")
+            self.assertNotIn("13800138000", json.dumps(stored_profile, ensure_ascii=False))
+            self.assertIn("[已脱敏]", goals["sections"][0]["items"][2])
+            prefs = stored_profile["documents"][1]
+            self.assertEqual([s["heading"] for s in prefs["sections"]], ["沟通方式"], "空小节应被丢弃")
+            with self.hub._connect() as conn:
+                actions = [r["action"] for r in conn.execute("SELECT action FROM audit").fetchall()]
+            self.assertIn("profile_context.update", actions)
+
+            # 4) 决策反馈样本：agent 提交，obs 分别接受/拒绝
+            st, p_app = self.req("POST", "/api/v1/agent/proposals", {
+                "kind": "advice", "title": "反馈样本 A", "rationale": "用于反馈统计 A。", "evidence": ["test:fb"]}, agent)
+            self.assertEqual(st, 200, p_app)
+            st, p_rej = self.req("POST", "/api/v1/agent/proposals", {
+                "kind": "advice", "title": "反馈样本 B", "rationale": "用于反馈统计 B。", "evidence": ["test:fb"]}, agent)
+            self.assertEqual(st, 200, p_rej)
+            st, _ = self.req("POST", f"/api/v1/agent/proposals/{p_app['proposal']['id']}/decision", {"decision": "applied"}, obs)
+            self.assertEqual(st, 200)
+            st, _ = self.req("POST", f"/api/v1/agent/proposals/{p_rej['proposal']['id']}/decision", {"decision": "rejected"}, obs)
+            self.assertEqual(st, 200)
+
+            # 5) Agent 上下文包含画像与反馈，且不泄露原始敏感内容
+            st, ctx = self.req("GET", f"/api/v1/agent/context?date={day}", token=agent)
+            self.assertEqual(st, 200, ctx)
+            self.assertEqual(len(ctx["profile_context"]["documents"]), 2)
+            ctx_blob = json.dumps(ctx, ensure_ascii=False)
+            self.assertNotIn("13800138000", ctx_blob)
+            self.assertNotIn("body", ctx["profile_context"])
+            self.assertEqual(ctx["feedback"]["window_days"], 14)
+            self.assertEqual(ctx["feedback"]["applied"], 1, ctx["feedback"])
+            self.assertEqual(ctx["feedback"]["rejected"], 1, ctx["feedback"])
+            self.assertEqual(ctx["feedback"]["acceptance_rate"], 0.5)
+            self.assertEqual(ctx["feedback"]["by_kind"]["advice"], {"applied": 1, "rejected": 1})
+            self.assertGreaterEqual(len(ctx["feedback"]["recent"]), 2)
+            self.assertIn("画像摘要", ctx["privacy_note"])
+
+            # 6) 规则 day-plan：近 3 天睡眠 + 近 7 天完成率 33% + 画像重点匹配
+            overdue_due = (today_date - timedelta(days=2)).isoformat()
+            st, _ = self.req("PUT", "/api/v1/plan-context", {
+                "generated_at": day + "T06:00:00+08:00", "source": "obsidian-plugin",
+                "summary": {"total": 7, "open": 7, "done": 0, "overdue": 3, "today": 0, "upcoming_7d": 0, "high_priority_open": 1},
+                "tasks": [
+                    {"id": "t_ov_1", "title": "逾期A", "project": None, "priority": "high", "scheduled": None,
+                     "due": overdue_due, "tags": [], "done": False, "overdue": True},
+                    {"id": "t_ov_2", "title": "逾期B", "project": None, "priority": "medium", "scheduled": None,
+                     "due": overdue_due, "tags": [], "done": False, "overdue": True},
+                    {"id": "t_ov_3", "title": "逾期C", "project": None, "priority": "medium", "scheduled": None,
+                     "due": overdue_due, "tags": [], "done": False, "overdue": True},
+                    {"id": "t_focus_1", "title": "完善 PFC Agent 接入", "project": "PFC", "priority": "medium",
+                     "scheduled": None, "due": None, "tags": ["AI"], "done": False, "overdue": False},
+                    {"id": "t_focus_2", "title": "整理读书笔记", "project": None, "priority": "low",
+                     "scheduled": None, "due": None, "tags": ["阅读"], "done": False, "overdue": False},
+                    {"id": "t_other", "title": "买牛奶", "project": "生活", "priority": "high",
+                     "scheduled": None, "due": None, "tags": [], "done": False, "overdue": False},
+                ],
+                "projects": ["PFC", "生活"], "tags": ["AI", "阅读"],
+            }, obs)
+            self.assertEqual(st, 200)
+            st, plan = self.req("POST", "/api/v1/agent/day-plan", {"date": day}, agent)
+            self.assertEqual(st, 200, plan)
+            self.assertEqual(plan["created"], 6, plan)
+            props = plan["proposals"]
+            reschedules = [p for p in props if p["kind"] == "reschedule"]
+            advices = [p for p in props if p["kind"] == "advice"]
+            overdue_ids = {p["task_id"] for p in reschedules if str(p["task_id"]).startswith("t_ov_")}
+            self.assertEqual(overdue_ids, {"t_ov_1", "t_ov_2"}, "低完成率下逾期改期上限收紧为 2 条")
+            self.assertEqual({p["task_id"] for p in reschedules if str(p["task_id"]).startswith("t_focus_")},
+                             {"t_focus_1", "t_focus_2"})
+            self.assertNotIn("t_other", {p["task_id"] for p in reschedules}, "画像当前重点命中的任务应优先")
+            focus_props = [p for p in reschedules if str(p["task_id"]).startswith("t_focus_")]
+            for p in focus_props:
+                self.assertIn("profile:goals", p["evidence"], p)
+                self.assertIn("画像当前重点", p["rationale"], p)
+            sleep_advice = next((p for p in advices if "睡眠" in p["title"]), None)
+            self.assertIsNotNone(sleep_advice, advices)
+            self.assertIn("近 3 天平均睡眠", sleep_advice["rationale"])
+            self.assertIn("recent_days:sleep_avg_3d", sleep_advice["evidence"])
+            completion_advice = next((p for p in advices if "完成率" in p["title"]), None)
+            self.assertIsNotNone(completion_advice, advices)
+            self.assertIn("6 项任务", completion_advice["rationale"])
+            self.assertIn("33%", completion_advice["rationale"])
+            self.assertIn("recent_days:task_completion", completion_advice["evidence"])
+            for p in reschedules:
+                if str(p["task_id"]).startswith("t_ov_"):
+                    self.assertIn("近 7 天完成率", p["rationale"])
+            st, again = self.req("POST", "/api/v1/agent/day-plan", {"date": day}, agent)
+            self.assertEqual(st, 200)
+            self.assertEqual(again["created"], 0)
+            self.assertEqual(again["deduped"], 6)
+
+            # 7) /agent/status 暴露画像同步元数据
+            st, status = self.req("GET", f"/api/v1/agent/status?date={day}", token=agent)
+            self.assertEqual(st, 200, status)
+            self.assertEqual(status["profile"]["available"], True)
+            self.assertEqual(status["profile"]["documents"], 2)
+            self.assertTrue(status["profile"]["updated_at"])
+
+            # 8) 删除仅 admin 可用；云端重置清理 profile_context
+            st, cleared = self.req("DELETE", "/api/v1/profile-context", token=self.admin)
+            self.assertEqual(st, 200, cleared)
+            st, empty2 = self.req("GET", "/api/v1/profile-context", token=obs)
+            self.assertIsNone(empty2["profile_context"])
+            self.req("PUT", "/api/v1/profile-context", profile_payload, obs)
+            st, reset = self.req("POST", "/api/v1/admin/reset", {"scope": "data"}, self.admin)
+            self.assertEqual(st, 200, reset)
+            self.assertGreaterEqual(reset["removed"]["profile_context"], 1)
+            st, status_after = self.req("GET", f"/api/v1/agent/status?date={day}", token=agent)
+            self.assertEqual(st, 200)
+            self.assertEqual(status_after["profile"], {"available": False, "documents": 0, "updated_at": None})
+        finally:
+            with self.hub._connect() as conn:
+                for d in [day] + recent_dates:
+                    conn.execute("DELETE FROM timeline_days WHERE date=?", (d,))
+                for table in ("agent_proposals", "plan_context", "profile_context", "agent_runs"):
+                    conn.execute(f"DELETE FROM {table}")
 
 class MifitAdapterTests(unittest.TestCase):
     """非 demo 模式下，用假 mifit 桥验证二维码登录状态机与导出入库。"""

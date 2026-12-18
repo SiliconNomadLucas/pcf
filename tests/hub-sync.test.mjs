@@ -93,6 +93,61 @@ test('buildPlanContextPayload：白名单字段、汇总统计、不含备注/�
   assert.ok(new TextEncoder().encode(JSON.stringify(big)).length < 64 * 1024);
 });
 
+test('pushHubPlanSync：带画像摘要时按 reminders → plan-context → profile-context 推送，失败抛错', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), method: init.method, auth: init.headers.Authorization, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  const now = new Date(2026, 11, 19, 10, 0, 0);
+  const tasks = [task({ pfcId: 't1', title: '任务1', scheduled: '2026-12-19', scheduledTime: '11:00' })];
+  const profileContext = {
+    schema_version: 1,
+    generated_at: now.toISOString(),
+    source: 'obsidian-plugin',
+    documents: [{ id: 'goals', title: '目标与优先级', updated: '2026-12-19', sections: [{ heading: '当前重点', items: ['PFC Agent 接入'] }] }],
+  };
+  try {
+    const res = await sync.pushHubPlanSync('http://hub.test/', 'pfc_dev_x', {
+      reminders: sync.buildRemindersPayload(tasks, now),
+      planContext: sync.buildPlanContextPayload(tasks, { now }),
+      profileContext,
+    });
+    assert.deepEqual(res, { reminders: 1, plan_context_tasks: 1, profile_documents: 1 });
+    assert.deepEqual(calls.map((c) => c.url), [
+      'http://hub.test/api/v1/reminders',
+      'http://hub.test/api/v1/plan-context',
+      'http://hub.test/api/v1/profile-context',
+    ]);
+    assert.equal(calls[2].method, 'PUT');
+    assert.equal(calls[2].auth, 'Bearer pfc_dev_x');
+    assert.equal(calls[2].body.documents[0].sections[0].items[0], 'PFC Agent 接入');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/api/v1/profile-context')) {
+      return { ok: false, status: 413, json: async () => ({ error: { code: 'payload_too_large', message: '画像过大' } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  try {
+    const now = new Date(2026, 11, 19, 10, 0, 0);
+    await assert.rejects(
+      () => sync.pushHubPlanSync('http://hub.test', 'pfc_dev_x', {
+        reminders: sync.buildRemindersPayload([], now),
+        planContext: sync.buildPlanContextPayload([], { now }),
+        profileContext,
+      }),
+      /画像过大/,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('pushHubPlanSync：PUT reminders + plan-context 带 Bearer，失败抛错', async () => {
   const originalFetch = globalThis.fetch;
   const calls = [];

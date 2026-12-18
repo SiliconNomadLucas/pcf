@@ -1,10 +1,12 @@
 import type { Task } from '../domain/task';
+import type { HubProfileContextPayload } from './profile-context';
 
 /**
  * 插件 -> PFC Hub 的计划同步（纯构建 + 轻量推送）。
  * - PUT /api/v1/reminders：未来 14 天的开始/截止/提醒计划（全量替换）；
- * - PUT /api/v1/plan-context：白名单摘要（任务标题/日期/项目/标签），不含备注、坐标、转写、通知正文。
- * 两者失败不会影响本地 Markdown 写入；下次任务变更或插件启动时会重试。
+ * - PUT /api/v1/plan-context：白名单摘要（任务标题/日期/项目/标签），不含备注、坐标、转写、通知正文；
+ * - PUT /api/v1/profile-context：可选，PFC/user 画像安全摘要（由 buildProfileContextPayload 生成）。
+ * 失败不会影响本地 Markdown 写入；下次任务/画像变更或插件启动时会重试。
  */
 
 export const HUB_REMINDER_WINDOW_DAYS = 14;
@@ -200,6 +202,7 @@ export function buildPlanContextPayload(
 export interface HubSyncResult {
   reminders: number;
   plan_context_tasks: number;
+  profile_documents?: number;
 }
 
 async function putJson(baseUrl: string, token: string, path: string, body: unknown, timeoutMs: number): Promise<unknown> {
@@ -229,17 +232,26 @@ async function putJson(baseUrl: string, token: string, path: string, body: unkno
   }
 }
 
-/** 推送提醒计划与计划摘要到 Hub；任一失败抛错，由调用方决定重试时机。 */
+/** 推送提醒计划、计划摘要与可选画像摘要到 Hub；任一失败抛错，由调用方决定重试时机。 */
 export async function pushHubPlanSync(
   baseUrl: string,
   token: string,
-  payloads: { reminders: HubRemindersPayload; planContext: HubPlanContextPayload },
+  payloads: {
+    reminders: HubRemindersPayload;
+    planContext: HubPlanContextPayload;
+    profileContext?: HubProfileContextPayload;
+  },
   timeoutMs = 6000,
 ): Promise<HubSyncResult> {
   await putJson(baseUrl, token, '/api/v1/reminders', payloads.reminders, timeoutMs);
   await putJson(baseUrl, token, '/api/v1/plan-context', payloads.planContext, timeoutMs);
-  return {
+  const result: HubSyncResult = {
     reminders: payloads.reminders.items.length,
     plan_context_tasks: payloads.planContext.tasks.length,
   };
+  if (payloads.profileContext) {
+    await putJson(baseUrl, token, '/api/v1/profile-context', payloads.profileContext, timeoutMs);
+    result.profile_documents = payloads.profileContext.documents.length;
+  }
+  return result;
 }

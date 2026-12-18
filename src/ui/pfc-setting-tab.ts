@@ -236,8 +236,8 @@ export class PfcSettingTab extends PluginSettingTab {
     hubSection.appendChild(
       this.createCheckboxField(doc, {
         key: 'hubAutoSync',
-        label: '自动同步提醒与计划摘要',
-        description: '任务或设置变化后 2 秒内推送 /reminders 与 /plan-context（仅任务标题/日期/项目/标签，不含备注、坐标或转写）；失败不影响本地写入。',
+        label: '自动同步提醒、计划摘要与画像',
+        description: '任务、设置或 PFC/user 变化后推送 /reminders、/plan-context 与 /profile-context（画像只发送小节摘要，屏蔽长数字，不含备注、坐标或转写）；失败不影响本地写入。',
         checked: settings.hubAutoSync,
       }),
     );

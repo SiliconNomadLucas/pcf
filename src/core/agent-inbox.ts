@@ -66,6 +66,12 @@ export interface AgentSchedule {
   timezone: string;
 }
 
+export interface AgentProfileStatus {
+  available: boolean;
+  documents: number;
+  updated_at: string | null;
+}
+
 export interface AgentStatusResponse {
   date: string;
   enabled: boolean;
@@ -73,6 +79,7 @@ export interface AgentStatusResponse {
   next_run_at: string | null;
   today_run: AgentRunInfo | null;
   pending_proposals: number;
+  profile: AgentProfileStatus;
   server_time: string;
 }
 
@@ -326,6 +333,12 @@ export function parseAgentStatus(data: unknown): AgentStatusResponse | null {
   const pending = typeof src.pending_proposals === 'number' && Number.isFinite(src.pending_proposals)
     ? Math.max(0, Math.round(src.pending_proposals))
     : 0;
+  const rawProfile = src.profile && typeof src.profile === 'object' && !Array.isArray(src.profile)
+    ? (src.profile as Record<string, unknown>)
+    : {};
+  const profileDocs = typeof rawProfile.documents === 'number' && Number.isFinite(rawProfile.documents)
+    ? Math.max(0, Math.round(rawProfile.documents))
+    : 0;
   return {
     date: asString(src.date, 20),
     enabled,
@@ -339,6 +352,13 @@ export function parseAgentStatus(data: unknown): AgentStatusResponse | null {
     next_run_at: typeof src.next_run_at === 'string' && src.next_run_at.trim() ? asString(src.next_run_at, 40) : null,
     today_run: parseAgentRunInfo(src.today_run),
     pending_proposals: pending,
+    profile: {
+      available: rawProfile.available === true,
+      documents: profileDocs,
+      updated_at: typeof rawProfile.updated_at === 'string' && rawProfile.updated_at.trim()
+        ? asString(rawProfile.updated_at, 40)
+        : null,
+    },
     server_time: asString(src.server_time, 40),
   };
 }

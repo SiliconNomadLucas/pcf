@@ -327,6 +327,29 @@ paths:
       security: [{ bearerAuth: [] }]
       responses:
         '200': { description: cleared }
+  /api/v1/profile-context:
+    get:
+      summary: 读取 PFC/user 画像安全摘要（清洗后结构；无画像时 profile_context=null；agent 令牌不可直接访问）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: '{profile_context:{schema_version,source,generated_at,updated_at,documents:[{id,title,updated,sections:[{heading,items}]}]}|null}' }
+        '401': { description: unauthorized }
+        '403': { description: agent_scope_limited（source=agent 令牌） }
+    put:
+      summary: 保存 PFC/user 画像安全摘要（字段白名单，≤10 篇/12 节/20 条，条目 200 字，长数字脱敏，≤24KB；写审计 profile_context.update）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: '{ok, updated_at, documents}' }
+        '400': { description: invalid_request }
+        '401': { description: unauthorized }
+        '403': { description: forbidden / agent_scope_limited }
+        '413': { description: payload_too_large（>64KB 原始请求或清洗后 >24KB） }
+    delete:
+      summary: 清除画像摘要（admin）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: cleared }
+        '403': { description: forbidden（仅 admin） }
   /api/v1/sources:
     get:
       summary: 数据源适配器状态（xiaomi/weread configured 与状态，不返回密钥）
@@ -420,7 +443,7 @@ paths:
         '200': { description: pruned }
   /api/v1/admin/reset:
     post:
-      summary: 重置云端数据（不可撤销；admin 或 source=obsidian 的设备令牌可调。scope=data 清空事件/时间轴/快照/草稿/提醒/计划摘要/数据源状态与归档文件；scope=full 额外吊销其它设备、网页登录会话并退出小米健康；保留调用方设备令牌。写审计 admin.reset）
+      summary: 重置云端数据（不可撤销；admin 或 source=obsidian 的设备令牌可调。scope=data 清空事件/时间轴/快照/草稿/提醒/计划摘要/画像摘要/数据源状态/提案/自动计划运行与归档文件；scope=full 额外吊销其它设备、网页登录会话并退出小米健康；保留调用方设备令牌。写审计 admin.reset）
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -437,7 +460,7 @@ paths:
         '403': { description: forbidden（仅 admin 或 source=obsidian 设备令牌） }
   /api/v1/agent/context:
     get:
-      summary: Agent 上下文（计划摘要 + 提醒 + 当天时间轴摘要/要点 + 近 7 天统计；不含坐标、录音转写、通知正文、任务备注）
+      summary: Agent 上下文（计划摘要 + PFC/user 画像安全摘要 + 近 14 天提案决策反馈 + 提醒 + 当天时间轴摘要/要点 + 近 7 天统计；不含坐标、录音转写、通知正文、任务备注与决策备注）
       security: [{ bearerAuth: [] }]
       parameters:
         - in: query
@@ -449,7 +472,7 @@ paths:
         '401': { description: unauthorized }
   /api/v1/agent/status:
     get:
-      summary: Agent 运行状态（每日自动计划开关/时间/下次运行、今日运行记录、待确认提案数）
+      summary: Agent 运行状态（每日自动计划开关/时间/下次运行、今日运行记录、待确认提案数、画像同步元数据）
       security: [{ bearerAuth: [] }]
       parameters:
         - in: query
@@ -457,7 +480,7 @@ paths:
           required: false
           schema: { type: string, description: YYYY-MM-DD，缺省为服务器本地今天 }
       responses:
-        '200': { description: '{date, enabled, schedule:{enabled,hour,minute,label,timezone}, next_run_at, today_run, pending_proposals, server_time}' }
+        '200': { description: '{date, enabled, schedule:{enabled,hour,minute,label,timezone}, next_run_at, today_run, pending_proposals, profile:{available,documents,updated_at}, server_time}' }
         '400': { description: invalid_request }
         '401': { description: unauthorized }
   /api/v1/agent/proposals:
@@ -532,7 +555,7 @@ paths:
         '409': { description: already_decided / proposal_expired }
   /api/v1/agent/day-plan:
     post:
-      summary: 规则兜底生成当日安排草案（逾期改期/今日空档/睡眠不足建议；走同一提案箱并幂等去重）
+      summary: 规则生成当日安排草案（逾期改期/今日空档/睡眠趋势建议/低完成率聚焦建议；使用近 7 天节律与画像当前重点；走同一提案箱并幂等去重）
       security: [{ bearerAuth: [] }]
       requestBody:
         required: false

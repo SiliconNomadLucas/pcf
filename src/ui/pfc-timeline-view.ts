@@ -1377,12 +1377,17 @@ export class PfcTimelinePanel {
       const info = agent.statusInfo;
       if (!hubReady || !info) {
         scheduleEl.textContent = '';
-      } else if (!info.enabled || !info.schedule.enabled) {
-        scheduleEl.textContent = '自动生成今日安排已关闭（仍可手动生成）';
-      } else if (info.today_run) {
-        scheduleEl.textContent = `每天 ${info.schedule.label} 自动生成今日安排 · 今日已自动生成 ${info.today_run.created} 条`;
       } else {
-        scheduleEl.textContent = `每天 ${info.schedule.label} 自动生成今日安排 · 今日尚未生成`;
+        let statusText = '';
+        if (!info.enabled || !info.schedule.enabled) {
+          statusText = '自动生成今日安排已关闭（仍可手动生成）';
+        } else if (info.today_run) {
+          statusText = `每天 ${info.schedule.label} 自动生成今日安排 · 今日已自动生成 ${info.today_run.created} 条`;
+        } else {
+          statusText = `每天 ${info.schedule.label} 自动生成今日安排 · 今日尚未生成`;
+        }
+        const profileText = info.profile.documents > 0 ? `画像 ${info.profile.documents} 篇` : '画像未同步';
+        scheduleEl.textContent = `${statusText} · ${profileText}`;
       }
     }
     clearNode(body);

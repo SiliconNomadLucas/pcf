@@ -2,6 +2,8 @@ import { Plugin, type WorkspaceLeaf } from 'obsidian';
 import { COMMAND_OPEN_TIMELINE, COMMAND_OPEN_TODO, PLUGIN_ID, VIEW_TYPE_TIMELINE, VIEW_TYPE_TODO } from './core/constants';
 import { normalizeVaultPath, resolvePfcPaths } from './core/paths';
 import { buildPlanContextPayload, buildRemindersPayload, pushHubPlanSync } from './core/hub-sync';
+import { buildProfileContextPayload, type HubProfileContextPayload } from './core/profile-context';
+import { loadUserProfileDocuments } from './core/user-profile';
 import { resetCloudData as resetHubCloudData } from './core/data-source';
 import type { AttachmentPort, BackupPort, PluginServices, TaskStorePort } from './core/ports';
 import {
@@ -709,9 +711,10 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       this.scheduleNotesMirrorSync(norm);
       return;
     }
-    // 用户画像 Markdown：外部编辑 / 同步 / Agent 写入后刷新「关于我」面板
+    // 用户画像 Markdown：外部编辑 / 同步 / Agent 写入后刷新「关于我」面板并重新同步到 Hub
     if (paths.userDir && norm.startsWith(`${paths.userDir}/`)) {
       this.scheduleProfileRefresh();
+      this.scheduleHubSync(1200);
     }
   }
 
@@ -968,6 +971,15 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       if (!settings.hubAutoSync || !settings.hubUrl || !settings.hubToken) return;
       const snapshot = await this.services.taskStore.load();
       const now = new Date();
+      const pfcPaths = resolvePfcPaths(settings.taskFilePath);
+      let profileContext: HubProfileContextPayload | undefined;
+      try {
+        const profileDocs = await loadUserProfileDocuments(this.vaultFiles, pfcPaths.userDir);
+        profileContext = buildProfileContextPayload(profileDocs, { now });
+      } catch {
+        // 读取画像失败时跳过画像同步，不阻断任务计划同步，也不清空服务器已有画像。
+        profileContext = undefined;
+      }
       await pushHubPlanSync(settings.hubUrl, settings.hubToken, {
         reminders: buildRemindersPayload(snapshot.tasks, now),
         planContext: buildPlanContextPayload(snapshot.tasks, {
@@ -975,6 +987,7 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
           tags: (settings.tagEntities ?? []).map((t) => t.name),
           now,
         }),
+        profileContext,
       });
       this.hubSyncFailures = 0;
     })().catch((err) => {

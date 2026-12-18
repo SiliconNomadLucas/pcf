@@ -56,6 +56,10 @@ AGENT_PLAN_DEFAULT_HOUR = 6
 AGENT_PLAN_DEFAULT_MINUTE = 30
 AGENT_AUTO_PLAN_KIND = "auto_day_plan"
 AGENT_FORBIDDEN_RAW = ("\"lat\"", "\"lon\"", "\"transcript\"", "\"coordinates\"", "\"body\"", "\"audio\"")
+PROFILE_MAX_DOCS = 10
+PROFILE_MAX_SECTIONS = 12
+PROFILE_MAX_ITEMS_PER_SECTION = 20
+PROFILE_CONTEXT_MAX_BYTES = 24 * 1024
 AGENT_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,120}$")
 AGENT_PROPOSAL_ID_RE = re.compile(r"^prop_[a-f0-9]{6,24}$")
 
@@ -525,6 +529,11 @@ class PfcHub:
                   payload_json TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS plan_context (
+                  id INTEGER PRIMARY KEY CHECK (id = 1),
+                  updated_at TEXT NOT NULL,
+                  payload_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS profile_context (
                   id INTEGER PRIMARY KEY CHECK (id = 1),
                   updated_at TEXT NOT NULL,
                   payload_json TEXT NOT NULL
@@ -1901,6 +1910,114 @@ class PfcHub:
             conn.execute("DELETE FROM plan_context")
         return {"ok": True}
 
+    def put_profile_context(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """保存 PFC/user 画像安全摘要（白名单结构 + 长度限制，独立于计划摘要）。"""
+        if not isinstance(payload, dict):
+            raise HttpError(400, "invalid_request", "请求体必须为 JSON 对象")
+        raw_payload = json.dumps(payload, ensure_ascii=False)
+        if len(raw_payload.encode("utf-8")) > 64 * 1024:
+            raise HttpError(413, "payload_too_large", "profile_context 原始请求超过 64KB")
+        allowed_top = {"schema_version", "generated_at", "source", "documents"}
+        unknown = sorted(set(payload.keys()) - allowed_top)
+        if unknown:
+            raise HttpError(400, "invalid_request", f"profile_context 含不支持的字段：{', '.join(unknown)}")
+        schema_version = payload.get("schema_version", 1)
+        if schema_version != 1:
+            raise HttpError(400, "invalid_request", "profile_context.schema_version 仅支持 1")
+        source = str(payload.get("source") or "obsidian-plugin").strip().lower()
+        if source != "obsidian-plugin":
+            raise HttpError(400, "invalid_request", "profile_context.source 仅支持 obsidian-plugin")
+        raw_docs = payload.get("documents")
+        if not isinstance(raw_docs, list):
+            raise HttpError(400, "invalid_request", "profile_context.documents 必须为数组")
+        if len(raw_docs) > PROFILE_MAX_DOCS:
+            raise HttpError(400, "invalid_request", f"profile_context 最多 {PROFILE_MAX_DOCS} 篇文档")
+        clean_docs: list[dict[str, Any]] = []
+        for raw_doc in raw_docs:
+            if not isinstance(raw_doc, dict):
+                raise HttpError(400, "invalid_request", "profile_context 文档必须为对象")
+            unknown_doc = sorted(set(raw_doc.keys()) - {"id", "title", "updated", "sections"})
+            if unknown_doc:
+                raise HttpError(400, "invalid_request", f"profile_context 文档含不支持的字段：{', '.join(unknown_doc)}")
+            doc_id = re.sub(r"[^a-z0-9_-]", "", str(raw_doc.get("id") or "").strip().lower())[:40]
+            if not doc_id:
+                raise HttpError(400, "invalid_request", "profile_context 文档 id 不能为空")
+            title = agent_text(raw_doc.get("title"), 80)
+            if not title:
+                raise HttpError(400, "invalid_request", "profile_context 文档 title 不能为空")
+            updated = agent_text(raw_doc.get("updated"), 20)
+            raw_sections = raw_doc.get("sections", [])
+            if not isinstance(raw_sections, list):
+                raise HttpError(400, "invalid_request", "profile_context 文档 sections 必须为数组")
+            sections: list[dict[str, Any]] = []
+            for raw_sec in raw_sections[:PROFILE_MAX_SECTIONS]:
+                if not isinstance(raw_sec, dict):
+                    raise HttpError(400, "invalid_request", "profile_context 小节必须为对象")
+                unknown_sec = sorted(set(raw_sec.keys()) - {"heading", "items"})
+                if unknown_sec:
+                    raise HttpError(400, "invalid_request", f"profile_context 小节含不支持的字段：{', '.join(unknown_sec)}")
+                heading = agent_text(raw_sec.get("heading"), 60)
+                raw_items = raw_sec.get("items", [])
+                if not isinstance(raw_items, list):
+                    raise HttpError(400, "invalid_request", "profile_context 小节 items 必须为数组")
+                items: list[str] = []
+                for raw_item in raw_items[:PROFILE_MAX_ITEMS_PER_SECTION]:
+                    if not isinstance(raw_item, str):
+                        continue
+                    clean_item = agent_text(raw_item, 200)
+                    if clean_item and clean_item not in items:
+                        items.append(clean_item)
+                if heading and items:
+                    sections.append({"heading": heading, "items": items})
+            clean_docs.append({
+                "id": doc_id,
+                "title": title,
+                "updated": updated,
+                "sections": sections,
+            })
+        generated_raw = payload.get("generated_at")
+        try:
+            generated_at = parse_dt(str(generated_raw)).isoformat(timespec="seconds") if generated_raw else now_iso()
+        except Exception:
+            generated_at = now_iso()
+        updated_at = now_iso()
+        stored = {
+            "schema_version": 1,
+            "generated_at": generated_at,
+            "source": "obsidian-plugin",
+            "updated_at": updated_at,
+            "documents": clean_docs,
+        }
+        blob = json.dumps(stored, ensure_ascii=False)
+        if len(blob.encode("utf-8")) > PROFILE_CONTEXT_MAX_BYTES:
+            raise HttpError(413, "payload_too_large", "profile_context 清洗后仍超过 24KB")
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO profile_context(id, updated_at, payload_json) VALUES (1,?,?)",
+                (updated_at, blob),
+            )
+        return {"ok": True, "updated_at": updated_at, "documents": len(clean_docs)}
+
+    def get_profile_context(self) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT payload_json FROM profile_context WHERE id=1").fetchone()
+        return json.loads(row["payload_json"]) if row else None
+
+    def profile_context_status(self) -> dict[str, Any]:
+        ctx = self.get_profile_context()
+        docs = ctx.get("documents") if isinstance(ctx, dict) else None
+        count = len(docs) if isinstance(docs, list) else 0
+        return {
+            "available": count > 0,
+            "documents": count,
+            "updated_at": ctx.get("updated_at") if isinstance(ctx, dict) else None,
+        }
+
+    def clear_profile_context(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM profile_context")
+        return {"ok": True}
+
     def reset_cloud_data(self, scope: str = "data", actor: str = "admin", keep_device_id: str | None = None) -> dict[str, Any]:
         """重置云端数据（不可撤销）。
 
@@ -1925,7 +2042,8 @@ class PfcHub:
                     if row[col]:
                         touched_days.add(str(row[col]))
             for table in ("events", "timeline_days", "daily_snapshots", "drafts",
-                          "reminders", "plan_context", "source_status", "agent_proposals", "agent_runs"):
+                          "reminders", "plan_context", "profile_context", "source_status",
+                          "agent_proposals", "agent_runs"):
                 cur = conn.execute(f"DELETE FROM {table}")
                 counts[table] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
             if scope == "full":
@@ -2299,9 +2417,60 @@ class PfcHub:
             self.audit(actor, f"agent.proposal.{decision}", proposal_id)
         return result or {"proposal": None}
 
+    def _agent_decision_feedback(self, window_days: int = 14) -> dict[str, Any]:
+        """最近 N 天提案决策反馈摘要，供 Agent 了解用户接受/拒绝偏好（不含决策备注）。"""
+        cutoff = (datetime.now(local_tz()) - timedelta(days=window_days)).isoformat(timespec="seconds")
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT kind, status, COUNT(*) AS n FROM agent_proposals"
+                " WHERE status IN ('applied','rejected') AND decided_at IS NOT NULL AND decided_at>=?"
+                " GROUP BY kind, status",
+                (cutoff,),
+            ).fetchall()
+            recent_rows = conn.execute(
+                "SELECT id, kind, task_id, title, source, status, decided_at FROM agent_proposals"
+                " WHERE status IN ('applied','rejected') AND decided_at IS NOT NULL"
+                " ORDER BY decided_at DESC, id DESC LIMIT 10"
+            ).fetchall()
+        applied = 0
+        rejected = 0
+        by_kind: dict[str, dict[str, int]] = {}
+        for row in rows:
+            kind = str(row["kind"] or "")
+            n = int(row["n"] or 0)
+            entry = by_kind.setdefault(kind, {"applied": 0, "rejected": 0})
+            if row["status"] == "applied":
+                applied += n
+                entry["applied"] += n
+            elif row["status"] == "rejected":
+                rejected += n
+                entry["rejected"] += n
+        total = applied + rejected
+        return {
+            "window_days": window_days,
+            "applied": applied,
+            "rejected": rejected,
+            "acceptance_rate": round(applied / total, 2) if total else None,
+            "by_kind": by_kind,
+            "recent": [
+                {
+                    "id": str(r["id"]),
+                    "kind": str(r["kind"] or ""),
+                    "task_id": r["task_id"],
+                    "title": agent_text(r["title"], 80),
+                    "source": str(r["source"] or ""),
+                    "status": str(r["status"] or ""),
+                    "decided_at": r["decided_at"],
+                }
+                for r in recent_rows
+            ],
+        }
+
     def get_agent_context(self, day: str) -> dict[str, Any]:
         validate_date(day)
         plan_context = self.get_plan_context()
+        profile_context = self.get_profile_context()
+        feedback = self._agent_decision_feedback()
         reminders = self.get_reminders()
         tl = self.get_timeline(day)
         raw_summary = tl.get("summary") or {}
@@ -2368,6 +2537,14 @@ class PfcHub:
             "generated_at": now_iso(),
             "timezone": str(local_tz()),
             "plan_context": plan_context,
+            "profile_context": profile_context or {
+                "schema_version": 1,
+                "source": "obsidian-plugin",
+                "generated_at": None,
+                "updated_at": None,
+                "documents": [],
+            },
+            "feedback": feedback,
             "reminders": reminders,
             "timeline": {
                 "date": tl.get("date", day),
@@ -2379,8 +2556,55 @@ class PfcHub:
             },
             "recent_days": recent_days,
             "pending_proposals": pending,
-            "privacy_note": "仅提供计划摘要、提醒、时间轴摘要与统计；不含坐标、录音转写、通知正文与任务备注。Agent 只能提交提案，由用户在插件确认后写入 Markdown。",
+            "privacy_note": "仅提供计划摘要、提醒、时间轴摘要与统计、PFC/user 画像摘要与提案决策反馈；不含坐标、录音转写、通知正文与任务备注。Agent 只能提交提案，由用户在插件确认后写入 Markdown。",
         }
+
+    @staticmethod
+    def _profile_focus_items(profile_context: dict[str, Any] | None) -> list[str]:
+        """从画像 goals 文档提取「当前重点 / 正在推进」条目，用于规则计划的任务匹配。"""
+        if not isinstance(profile_context, dict):
+            return []
+        docs = profile_context.get("documents")
+        if not isinstance(docs, list):
+            return []
+        out: list[str] = []
+        for doc in docs:
+            if not isinstance(doc, dict) or str(doc.get("id") or "") != "goals":
+                continue
+            for sec in doc.get("sections") or []:
+                if not isinstance(sec, dict):
+                    continue
+                heading = str(sec.get("heading") or "")
+                if not any(key in heading for key in ("当前重点", "正在推进")):
+                    continue
+                for item in sec.get("items") or []:
+                    if not isinstance(item, str):
+                        continue
+                    text = agent_text(item, 60)
+                    if text and text not in out:
+                        out.append(text)
+        return out[:8]
+
+    @staticmethod
+    def _focus_keywords(item: str) -> list[str]:
+        stop = {
+            "完成", "推进", "今天", "本周", "本月", "这个", "继续", "坚持", "每天",
+            "安排", "处理", "重点", "当前", "进行", "做好", "保持", "开始", "一下",
+        }
+        text = str(item or "").lower()
+        keys: list[str] = []
+        for token in re.findall(r"[a-z0-9_]{2,}|[\u4e00-\u9fff]+", text):
+            if re.fullmatch(r"[a-z0-9_]{2,}", token):
+                if token not in stop and token not in keys:
+                    keys.append(token)
+                continue
+            if 2 <= len(token) <= 6 and token not in stop and token not in keys:
+                keys.append(token)
+            for i in range(len(token) - 1):
+                bigram = token[i:i + 2]
+                if bigram not in stop and bigram not in keys:
+                    keys.append(bigram)
+        return keys[:12]
 
     def generate_rule_day_plan(self, day: str, actor: str = "rule") -> dict[str, Any]:
         validate_date(day)
@@ -2390,17 +2614,86 @@ class PfcHub:
         tasks = [t for t in (raw_tasks or []) if isinstance(t, dict) and not t.get("done") and t.get("id") and t.get("title")]
         prio_rank = {"high": 0, "medium": 1, "low": 2}
 
-        def task_key(t: dict[str, Any]) -> tuple[Any, ...]:
-            return (
-                prio_rank.get(str(t.get("priority") or ""), 3),
-                str(t.get("due") or t.get("scheduled") or "9999-99-99"),
-                str(t.get("title") or ""),
-            )
+        profile_focus = self._profile_focus_items(context.get("profile_context"))
+        focus_keywords = [(item, self._focus_keywords(item)) for item in profile_focus]
+        focus_hits: dict[str, str] = {}
+
+        def focus_hit(task: dict[str, Any]) -> str | None:
+            tid = str(task.get("id") or "")
+            if tid in focus_hits:
+                return focus_hits[tid] or None
+            raw_tags = task.get("tags")
+            tags = " ".join(str(x) for x in raw_tags) if isinstance(raw_tags, list) else ""
+            haystack = f"{task.get('title') or ''} {task.get('project') or ''} {tags}".lower()
+            hit = ""
+            for item, keys in focus_keywords:
+                if keys and any(key in haystack for key in keys):
+                    hit = item
+                    break
+            focus_hits[tid] = hit
+            return hit or None
+
+        def with_focus(spec: dict[str, Any], task: dict[str, Any]) -> dict[str, Any]:
+            hit = focus_hit(task)
+            if hit:
+                rationale = str(spec.get("rationale") or "").rstrip("。")
+                spec["rationale"] = f"{rationale}；与你画像当前重点「{agent_text(hit, 28)}」一致。"
+                evidence = spec.get("evidence")
+                if isinstance(evidence, list) and "profile:goals" not in evidence:
+                    evidence.append("profile:goals")
+            return spec
+
+        def task_key(t: dict[str, Any], use_focus_first: bool = False) -> tuple[Any, ...]:
+            prio = prio_rank.get(str(t.get("priority") or ""), 3)
+            focus_rank = 0 if focus_hit(t) else 1
+            due = str(t.get("due") or t.get("scheduled") or "9999-99-99")
+            title = str(t.get("title") or "")
+            return (focus_rank, prio, due, title) if use_focus_first else (prio, focus_rank, due, title)
+
+        summary = context.get("timeline", {}).get("summary", {})
+        recent_days = [d for d in (context.get("recent_days") or []) if isinstance(d, dict)]
+
+        # 近 3 天睡眠趋势：结合当天时间轴与 recent_days，避免只看单日。
+        sleep_values: list[float] = []
+        for entry in recent_days[-3:]:
+            val: Any = entry.get("sleep_minutes")
+            if entry.get("date") == day:
+                val = summary.get("sleep_minutes", val)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                sleep_values.append(float(val))
+        sleep_last = summary.get("sleep_minutes")
+        if not isinstance(sleep_last, (int, float)) or isinstance(sleep_last, bool):
+            sleep_last = None
+        sleep_n = len(sleep_values)
+        sleep_avg = (sum(sleep_values) / sleep_n) if sleep_n else None
+        low_sleep = (
+            (sleep_last is not None and sleep_last < 360)
+            or (sleep_n >= 2 and sleep_avg is not None and sleep_avg < 360)
+        )
+
+        # 近 7 天（前 6 天）任务完成率：低完成率时收紧逾期改期上限并只给聚焦建议。
+        history_total = 0
+        history_done = 0
+        for entry in recent_days:
+            if entry.get("date") == day or not entry.get("available"):
+                continue
+            total_val = entry.get("tasks_total")
+            if isinstance(total_val, (int, float)) and not isinstance(total_val, bool) and total_val > 0:
+                history_total += int(total_val)
+                done_val = entry.get("tasks_done")
+                if isinstance(done_val, (int, float)) and not isinstance(done_val, bool):
+                    history_done += int(done_val)
+        history_done = min(history_done, history_total)
+        completion_rate = (history_done / history_total) if history_total > 0 else None
+        low_completion = history_total >= 4 and completion_rate is not None and completion_rate < 0.5
+        completion_pct = int(round((completion_rate or 0) * 100))
+        overdue_limit = 2 if low_completion else 3
 
         specs: list[dict[str, Any]] = []
         picked: set[str] = set()
         overdue = [t for t in tasks if (t.get("due") and str(t.get("due")) < day) or bool(t.get("overdue"))]
-        for task in sorted(overdue, key=task_key)[:3]:
+        overdue_ids = {str(t.get("id")) for t in overdue}
+        for task in sorted(overdue, key=task_key)[:overdue_limit]:
             tid = str(task["id"])
             picked.add(tid)
             patch: dict[str, Any] = {"scheduled": day}
@@ -2413,39 +2706,71 @@ class PfcHub:
                 reason_bits.append("高优先级")
             if due:
                 reason_bits.append(f"原截止 {due}")
-            specs.append({
+            if low_completion:
+                rationale = (
+                    f"该任务{'、'.join(reason_bits) or '仍未完成'}，已逾期；"
+                    f"近 7 天完成率约 {completion_pct}%，今天先保留最关键的任务并安排到今天处理。"
+                )
+            else:
+                rationale = f"该任务{'、'.join(reason_bits) or '仍未完成'}，已逾期；结合今天的计划，建议优先安排到今天处理。"
+            spec = {
                 "kind": "reschedule",
                 "task_id": tid,
                 "title": f"把逾期任务「{short_title}」安排到今天",
-                "rationale": f"该任务{'、'.join(reason_bits) or '仍未完成'}，已逾期；结合今天的计划，建议优先安排到今天处理。",
+                "rationale": rationale,
                 "evidence": [f"task:{tid}"] + ([f"due:{due}"] if due else []),
                 "patch": patch,
-            })
+            }
+            specs.append(with_focus(spec, task))
         scheduled_today = any(str(t.get("scheduled") or "") == day or str(t.get("due") or "") == day for t in tasks)
         if tasks and not scheduled_today:
-            candidates = [t for t in tasks if str(t["id"]) not in picked]
-            for task in sorted(candidates, key=task_key)[:2]:
+            candidates = [t for t in tasks if str(t["id"]) not in picked and str(t["id"]) not in overdue_ids]
+            for task in sorted(candidates, key=lambda t: task_key(t, use_focus_first=True))[:2]:
                 tid = str(task["id"])
                 picked.add(tid)
                 short_title = agent_text(task.get("title"), 40)
                 due = str(task.get("due") or "")
                 why = "高优先级" if task.get("priority") == "high" else ("有明确截止日期" if due else "尚未安排日期")
-                specs.append({
+                spec = {
                     "kind": "reschedule",
                     "task_id": tid,
                     "title": f"今天还没有安排任务：建议先做「{short_title}」",
                     "rationale": f"今天的计划里还没有任务；该任务{why}，建议安排到今天推进。",
                     "evidence": [f"task:{tid}"] + ([f"due:{due}"] if due else []),
                     "patch": {"scheduled": day},
-                })
-        summary = context.get("timeline", {}).get("summary", {})
-        sleep_minutes = summary.get("sleep_minutes")
-        if isinstance(sleep_minutes, (int, float)) and sleep_minutes < 360:
+                }
+                specs.append(with_focus(spec, task))
+        if low_sleep:
+            if sleep_n >= 2 and sleep_avg is not None:
+                last_bits = f"，昨晚约 {fmt_minutes(sleep_last)}" if sleep_last is not None else ""
+                sleep_title = "近期睡眠不足，上午先安排轻量任务"
+                sleep_rationale = (
+                    f"近 {sleep_n} 天平均睡眠约 {fmt_minutes(sleep_avg)}{last_bits}，低于 6 小时；"
+                    "建议上午处理轻量任务，把高专注任务放到午后。"
+                )
+                sleep_evidence = ["timeline:sleep_minutes", f"recent_days:sleep_avg_{sleep_n}d"]
+            else:
+                sleep_title = "昨晚睡眠不足，上午先安排轻量任务"
+                sleep_rationale = (
+                    f"昨晚睡眠约 {fmt_minutes(sleep_last)}，低于 6 小时；"
+                    "建议上午处理轻量任务，把高专注任务放到午后。"
+                )
+                sleep_evidence = ["timeline:sleep_minutes"]
             specs.append({
                 "kind": "advice",
-                "title": "昨晚睡眠不足，上午先安排轻量任务",
-                "rationale": f"昨晚睡眠约 {fmt_minutes(sleep_minutes)}，低于 6 小时；建议上午处理轻量任务，把高专注任务放到午后。",
-                "evidence": ["timeline:sleep_minutes"],
+                "title": sleep_title,
+                "rationale": sleep_rationale,
+                "evidence": sleep_evidence,
+            })
+        if low_completion and completion_rate is not None:
+            specs.append({
+                "kind": "advice",
+                "title": "最近 7 天完成率偏低，今天聚焦 1–2 件关键任务",
+                "rationale": (
+                    f"过去 7 天共记录 {history_total} 项任务，完成 {history_done} 项（{completion_pct}%）；"
+                    "今天建议只安排 1–2 件最重要的事，避免继续堆积。"
+                ),
+                "evidence": ["recent_days:task_completion"],
             })
         results: list[dict[str, Any]] = []
         created = 0
@@ -2547,6 +2872,7 @@ class PfcHub:
             "next_run_at": next_run_at,
             "today_run": self._agent_run_from_row(row) if row else None,
             "pending_proposals": int(pending or 0),
+            "profile": self.profile_context_status(),
             "server_time": now_iso(),
         }
 
@@ -2837,6 +3163,9 @@ class HubHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/plan-context":
                 self._auth()
                 return self._json(200, {"plan_context": self.hub.get_plan_context()})
+            if path == "/api/v1/profile-context":
+                self._auth()
+                return self._json(200, {"profile_context": self.hub.get_profile_context()})
             if path == "/api/v1/agent/context":
                 self._auth(allow_agent=True)
                 day = (qs.get("date") or [datetime.now(local_tz()).date().isoformat()])[0]
@@ -3014,6 +3343,13 @@ class HubHandler(BaseHTTPRequestHandler):
                 self.hub.audit(str(auth.get("device_id") or auth.get("actor") or ""), "plan_context.update",
                                f"tasks={len(body.get('tasks') or [])}")
                 return self._json(200, stored)
+            if path == "/api/v1/profile-context":
+                auth = self._auth(write=True)
+                stored = self.hub.put_profile_context(body)
+                doc_count = int(stored.get("documents") or 0)
+                self.hub.audit(str(auth.get("device_id") or auth.get("actor") or ""), "profile_context.update",
+                               f"documents={doc_count}")
+                return self._json(200, stored)
             if path == "/api/v1/sources/weread/key":
                 auth = self._auth(write=True)
                 actor = str(auth.get("device_id") or auth.get("actor") or "")
@@ -3036,6 +3372,9 @@ class HubHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/plan-context":
                 self._auth(admin=True)
                 return self._json(200, self.hub.clear_plan_context())
+            if path == "/api/v1/profile-context":
+                self._auth(admin=True)
+                return self._json(200, self.hub.clear_profile_context())
             m = re.fullmatch(r"/api/v1/devices/([A-Za-z0-9_\-]+)", path)
             if m:
                 auth = self._auth(admin=True)
