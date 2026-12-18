@@ -1,7 +1,7 @@
 // 服务端 Agent 提案收件箱：解析/校验、diff、时间轴「Agent 建议」面板接受/拒绝/重试/规则生成。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { click, flush, openPlugin } from './helpers/plugin-harness.mjs';
+import { click, flush, openPlugin, setInputValue } from './helpers/plugin-harness.mjs';
 import { loadTsModule } from './helpers/load-ts.mjs';
 
 const inbox = loadTsModule('src/core/agent-inbox.ts');
@@ -754,6 +754,136 @@ test('侧栏行程时间轴入口：待确认 Agent 提案徽标显示、实时�
     assert.equal(badge(), null, '待确认清零后徽标立即移除');
   } finally {
     globalThis.fetch = originalFetch;
+    if (env) await env.cleanup();
+  }
+});
+
+test('时间轴「外部 Agent 接入」：生成专用令牌、复制定时任务指令、撤销后旧令牌随界面移除且不写入设置', async () => {
+  const date = localDate();
+  const timeline = {
+    date, schema_version: 1, generated_at: `${date}T10:00:00+08:00`, refresh_interval_minutes: 15,
+    next_refresh_at: FUTURE, stale: false, summary: { sources: {} }, items: [], gaps: [],
+  };
+  const serverClients = [];
+  const createCalls = [];
+  const revokeCalls = [];
+  const originalFetch = globalThis.fetch;
+  const ok = (body) => ({ ok: true, status: 200, json: async () => body });
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = String(init.method || 'GET').toUpperCase();
+    if (u.includes('/api/v1/agent/clients')) {
+      if (method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}'));
+        const client = {
+          id: 'dev_test001', name: body.name, source: 'agent',
+          created_at: `${date}T10:05:00+08:00`, last_seen_at: null,
+        };
+        createCalls.push({ auth: init.headers?.Authorization, body });
+        serverClients.push(client);
+        return ok({ client, token: 'pfc_dev_e2e_fake_token', notice: '专用 Agent 令牌只显示这一次，请立即复制定时任务指令。' });
+      }
+      if (method === 'DELETE') {
+        const id = decodeURIComponent(u.split('/agent/clients/')[1] || '');
+        revokeCalls.push({ id, auth: init.headers?.Authorization });
+        const idx = serverClients.findIndex((c) => c.id === id);
+        if (idx >= 0) serverClients.splice(idx, 1);
+        return ok({ ok: true, client_id: id, revoked: true });
+      }
+      return ok({ clients: serverClients.map((c) => ({ ...c })), count: serverClients.length, server_time: `${date}T10:05:00+08:00` });
+    }
+    if (u.includes('/api/v1/timeline/')) return ok(timeline);
+    if (u.includes('/api/v1/days')) return ok({ days: [] });
+    if (u.includes('/api/v1/sources')) return ok({ sources: [], adapters: {} });
+    if (u.includes('/api/v1/map/')) return ok({ date, points: [], segments: [] });
+    if (u.includes('/api/v1/agent/status')) {
+      return ok({
+        date, enabled: true,
+        schedule: { enabled: true, hour: 6, minute: 30, label: '06:30', timezone: 'UTC+08:00' },
+        next_run_at: FUTURE, today_run: null, pending_proposals: 0,
+        profile: { available: false, documents: 0, updated_at: null }, server_time: `${date}T10:00:00+08:00`,
+      });
+    }
+    if (u.includes('/api/v1/agent/proposals')) {
+      return ok({ proposals: [], counts: { pending: 0, applied: 0, rejected: 0, expired: 0, undone: 0 }, server_time: `${date}T10:00:00+08:00` });
+    }
+    if (u.includes('/api/v1/status')) return ok({ server: { status: 'online' }, devices: [] });
+    return ok({});
+  };
+  let view = null;
+  let env = null;
+  try {
+    env = await openPlugin({
+      files: { 'PFC/Todo.md': '' },
+      pluginData: { hubUrl: 'http://hub.test', hubToken: 'pfc_test_obs_token', hubAutoSync: false, hubAutoArchive: false },
+    });
+    const factory = env.plugin._views.get('pfc-timeline-view');
+    view = factory(env.app.workspace.getLeaf('tab'));
+    await view.onOpen();
+    await flush(10);
+    const root = view.contentEl;
+    let details = root.querySelector('[data-role="tl-agent-external"]');
+    assert.ok(details, '时间轴 Agent 面板底部出现外部 Agent 接入区');
+    assert.match(details.querySelector('summary').textContent, /外部 Agent 接入（豆包工作 \/ WorkBuddy）/);
+    assert.match(details.querySelector('[data-role="tl-agent-clients"]').textContent, /尚未接入外部 Agent/);
+    assert.equal(details.open, false, '没有客户端与令牌时默认折叠');
+
+    details.open = true;
+    const nameInput = details.querySelector('[data-role="tl-agent-client-name"]');
+    assert.ok(nameInput);
+    setInputValue(nameInput, '豆包工作', env.win);
+    click(details.querySelector('[data-action="tl-agent-client-create"]'), env.win);
+    await flush(14);
+
+    assert.equal(createCalls.length, 1);
+    assert.deepEqual(createCalls[0], { auth: 'Bearer pfc_test_obs_token', body: { name: '豆包工作' } });
+    details = root.querySelector('[data-role="tl-agent-external"]');
+    assert.equal(details.open, true, '生成令牌后自动展开');
+    const notice = details.querySelector('[data-role="tl-agent-token-notice"]');
+    assert.match(notice.textContent, /只显示这一次/);
+    const promptBox = details.querySelector('[data-role="tl-agent-prompt"]');
+    assert.ok(promptBox, '显示可复制的定时任务指令文本框');
+    assert.match(promptBox.value, /http:\/\/hub\.test\/api\/v1\/agent\/guide\?format=markdown/);
+    assert.match(promptBox.value, /pfc_dev_e2e_fake_token/);
+    assert.match(promptBox.value, /day_budget\.remaining_minutes/);
+    assert.match(promptBox.value, /最多提交 5 条/);
+    assert.match(promptBox.value, /不要调用 decision 接口/);
+    assert.match(promptBox.value, /直接改 Vault/);
+    const clientRow = details.querySelector('[data-agent-client-id="dev_test001"]');
+    assert.ok(clientRow);
+    assert.match(clientRow.textContent, /豆包工作/);
+    assert.ok(clientRow.querySelector('[data-action="tl-agent-client-revoke"]'));
+
+    let copied = '';
+    env.win.document.execCommand = (cmd) => {
+      if (cmd === 'copy') {
+        copied = env.win.document.querySelector('[data-role="tl-agent-prompt"]').value;
+        return true;
+      }
+      return false;
+    };
+    click(details.querySelector('[data-action="tl-agent-prompt-copy"]'), env.win);
+    await flush(10);
+    assert.equal(copied, promptBox.value, '复制按钮写入完整指令');
+    details = root.querySelector('[data-role="tl-agent-external"]');
+    assert.match(root.querySelector('.pfc-tl-ai-notice').textContent, /已复制定时任务指令/);
+
+    const saved = JSON.stringify(await env.plugin.loadData());
+    assert.doesNotMatch(saved, /pfc_dev_e2e_fake_token/, '专用令牌不持久化到插件设置');
+    assert.doesNotMatch(saved, /externalToken/, '外部 Agent 令牌只存在面板内存');
+
+    click(details.querySelector('[data-agent-client-id="dev_test001"] [data-action="tl-agent-client-revoke"]'), env.win);
+    await flush(14);
+    assert.equal(revokeCalls.length, 1);
+    assert.deepEqual(revokeCalls[0], { id: 'dev_test001', auth: 'Bearer pfc_test_obs_token' });
+    details = root.querySelector('[data-role="tl-agent-external"]');
+    assert.equal(details.querySelector('[data-role="tl-agent-prompt"]'), null, '撤销当前令牌后指令文本框移除');
+    assert.equal(details.querySelector('[data-agent-client-id="dev_test001"]'), null);
+    assert.match(details.querySelector('[data-role="tl-agent-clients"]').textContent, /尚未接入外部 Agent/);
+    assert.match(root.querySelector('.pfc-tl-ai-notice').textContent, /已撤销外部 Agent「豆包工作」的令牌/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (view) await view.onClose();
     if (env) await env.cleanup();
   }
 });

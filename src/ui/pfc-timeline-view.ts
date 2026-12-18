@@ -39,6 +39,13 @@ import {
   type AgentProposal,
   type AgentStatusResponse,
 } from '../core/agent-inbox';
+import {
+  buildExternalAgentPrompt,
+  createExternalAgentClient,
+  fetchExternalAgentClients,
+  revokeExternalAgentClient,
+  type ExternalAgentClient,
+} from '../core/external-agent';
 import type { NewTaskInput, Task, TaskPatch } from '../domain/task';
 import {
   getSources,
@@ -143,6 +150,13 @@ interface AgentUiState {
   generating: boolean;
   error: string;
   notice: string;
+  externalClients: ExternalAgentClient[];
+  externalToken: string | null;
+  externalClientId: string | null;
+  externalClientName: string | null;
+  externalNotice: string;
+  externalDraftName: string;
+  externalBusy: boolean;
 }
 
 function initialAgentState(): AgentUiState {
@@ -158,6 +172,13 @@ function initialAgentState(): AgentUiState {
     generating: false,
     error: '',
     notice: '',
+    externalClients: [],
+    externalToken: null,
+    externalClientId: null,
+    externalClientName: null,
+    externalNotice: '',
+    externalDraftName: '',
+    externalBusy: false,
   };
 }
 
@@ -788,6 +809,9 @@ export class PfcTimelinePanel {
     if (target && target.dataset && target.dataset.role === 'tl-ai-input') {
       this.state.ai.userInput = (target as HTMLTextAreaElement).value;
     }
+    if (target && target.dataset && target.dataset.role === 'tl-agent-client-name') {
+      this.state.agent.externalDraftName = (target as HTMLInputElement).value.slice(0, 60);
+    }
   }
 
   private handleClick(ev: MouseEvent): void {
@@ -887,6 +911,19 @@ export class PfcTimelinePanel {
     }
     if (action === 'tl-agent-undo') {
       void this.undoAgent(actionEl.dataset.proposalId || '');
+      return;
+    }
+    if (action === 'tl-agent-client-create') {
+      void this.createExternalAgent();
+      return;
+    }
+    if (action === 'tl-agent-prompt-copy') {
+      void this.copyExternalAgentPrompt();
+      return;
+    }
+    if (action === 'tl-agent-client-revoke') {
+      void this.revokeExternalAgent(actionEl.dataset.clientId || '');
+      return;
     }
   }
 
@@ -1162,10 +1199,11 @@ export class PfcTimelinePanel {
       this.renderAgentPanel();
     }
     try {
-      const [inbox, statusInfo, appliedInbox] = await Promise.all([
+      const [inbox, statusInfo, appliedInbox, externalClients] = await Promise.all([
         fetchAgentProposals(settings.hubUrl, settings.hubToken),
         fetchAgentStatus(settings.hubUrl, settings.hubToken),
         fetchAppliedAgentProposals(settings.hubUrl, settings.hubToken, 5).catch(() => null),
+        fetchExternalAgentClients(settings.hubUrl, settings.hubToken).catch(() => null),
       ]);
       if (this.state.disposed) return;
       const decisions = this.state.agent.decisions;
@@ -1194,6 +1232,7 @@ export class PfcTimelinePanel {
         recentApplied,
         counts: inbox.counts,
         statusInfo: statusInfo ?? this.state.agent.statusInfo,
+        externalClients: externalClients ?? this.state.agent.externalClients,
         error: '',
         notice: manual ? '已刷新 Agent 建议' : this.state.agent.notice,
       };
@@ -1456,6 +1495,232 @@ export class PfcTimelinePanel {
     this.renderAgentPanel();
   }
 
+  private async createExternalAgent(): Promise<void> {
+    const settings = this.settings();
+    const active = this.state.agent;
+    if (!settings.hubUrl || !settings.hubToken || active.externalBusy) return;
+    const name = (active.externalDraftName || '').trim().slice(0, 60) || '外部 Agent';
+    this.state.agent = { ...active, externalBusy: true, error: '', notice: '' };
+    this.renderAgentPanel();
+    try {
+      const created = await createExternalAgentClient(settings.hubUrl, settings.hubToken, name);
+      if (this.state.disposed) return;
+      const clients = await fetchExternalAgentClients(settings.hubUrl, settings.hubToken).catch(() => null);
+      const cur = this.state.agent;
+      const merged = clients ?? [
+        created.client,
+        ...cur.externalClients.filter((c) => c.id !== created.client.id),
+      ];
+      this.state.agent = {
+        ...cur,
+        externalBusy: false,
+        externalToken: created.token,
+        externalClientId: created.client.id,
+        externalClientName: created.client.name,
+        externalNotice: created.notice,
+        externalDraftName: '',
+        externalClients: merged,
+        error: '',
+        notice: `已为「${created.client.name}」生成专用 Agent 令牌，请复制下方定时任务指令（令牌只显示这一次）`,
+      };
+      this.renderAgentPanel();
+    } catch (err) {
+      if (this.state.disposed) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.state.agent = {
+        ...this.state.agent,
+        externalBusy: false,
+        error: `生成外部 Agent 令牌失败：${message}`,
+        notice: '',
+      };
+      this.renderAgentPanel();
+    }
+  }
+
+  private async copyExternalAgentPrompt(): Promise<void> {
+    const ta = this.q('tl-agent-prompt') as HTMLTextAreaElement | null;
+    if (!ta || !ta.value) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(ta.value);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        ta.focus();
+        ta.select();
+        copied = Boolean(ta.ownerDocument.execCommand('copy'));
+      } catch {
+        copied = false;
+      }
+    }
+    if (this.state.disposed) return;
+    this.state.agent = copied
+      ? { ...this.state.agent, notice: '已复制定时任务指令（含专用令牌，请勿发到公开群聊）', error: '' }
+      : { ...this.state.agent, error: '复制失败：请手动选中命令文本框内容复制。', notice: '' };
+    this.renderAgentPanel();
+  }
+
+  private async revokeExternalAgent(clientId: string): Promise<void> {
+    const settings = this.settings();
+    const active = this.state.agent;
+    if (!clientId || !settings.hubUrl || !settings.hubToken || active.externalBusy) return;
+    const target = active.externalClients.find((c) => c.id === clientId);
+    this.state.agent = { ...active, externalBusy: true, error: '', notice: '' };
+    this.renderAgentPanel();
+    try {
+      await revokeExternalAgentClient(settings.hubUrl, settings.hubToken, clientId);
+      if (this.state.disposed) return;
+      const clients = await fetchExternalAgentClients(settings.hubUrl, settings.hubToken).catch(() => null);
+      const cur = this.state.agent;
+      const same = cur.externalClientId === clientId;
+      this.state.agent = {
+        ...cur,
+        externalBusy: false,
+        externalClients: clients ?? cur.externalClients.filter((c) => c.id !== clientId),
+        externalToken: same ? null : cur.externalToken,
+        externalClientId: same ? null : cur.externalClientId,
+        externalClientName: same ? null : cur.externalClientName,
+        externalNotice: same ? '' : cur.externalNotice,
+        error: '',
+        notice: `已撤销外部 Agent「${target?.name || clientId}」的令牌，旧令牌立即失效`,
+      };
+      this.renderAgentPanel();
+    } catch (err) {
+      if (this.state.disposed) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.state.agent = {
+        ...this.state.agent,
+        externalBusy: false,
+        error: `撤销外部 Agent 失败：${message}`,
+        notice: '',
+      };
+      this.renderAgentPanel();
+    }
+  }
+
+  private buildExternalAgentSection(doc: Document): HTMLElement {
+    const agent = this.state.agent;
+    const settings = this.settings();
+    const details = createEl(doc, 'details', {
+      cls: 'pfc-tl-agent-external',
+      attrs: { 'data-role': 'tl-agent-external' },
+    }) as HTMLDetailsElement;
+    details.open = Boolean(agent.externalToken) || agent.externalClients.length > 0 || Boolean(agent.error && agent.error.includes('外部 Agent'));
+    details.appendChild(createEl(doc, 'summary', {
+      cls: 'pfc-tl-agent-external-summary',
+      text: `外部 Agent 接入（豆包工作 / WorkBuddy）${agent.externalClients.length > 0 ? ` · ${agent.externalClients.length}` : ''}`,
+    }));
+    details.appendChild(createEl(doc, 'div', {
+      cls: 'pfc-tl-muted pfc-tl-agent-external-hint',
+      text: '签发专用 Agent 令牌并复制定时任务指令，豆包工作 / WorkBuddy 等即可读取 PFC 上下文并提交待办提案；它们不能替你决策，也不能直接写 Vault。',
+    }));
+    const createRow = createEl(doc, 'div', { cls: 'pfc-tl-agent-external-row' });
+    const nameInput = createEl(doc, 'input', {
+      cls: 'pfc-tl-agent-external-name',
+      attrs: {
+        type: 'text',
+        'data-role': 'tl-agent-client-name',
+        placeholder: '如：豆包工作 / WorkBuddy',
+        maxlength: '60',
+      },
+    }) as HTMLInputElement;
+    nameInput.value = agent.externalDraftName || '';
+    createRow.appendChild(nameInput);
+    const createBtn = createEl(doc, 'button', {
+      cls: 'pfc-tl-btn pfc-tl-btn--sm pfc-tl-btn--primary',
+      text: agent.externalBusy ? '处理中…' : '生成接入令牌',
+      attrs: { type: 'button', 'data-action': 'tl-agent-client-create' },
+    }) as HTMLButtonElement;
+    createBtn.disabled = agent.externalBusy;
+    createRow.appendChild(createBtn);
+    details.appendChild(createRow);
+
+    if (agent.externalToken) {
+      const notice = createEl(doc, 'div', {
+        cls: 'pfc-tl-ai-notice',
+        attrs: { 'data-role': 'tl-agent-token-notice' },
+        text: agent.externalNotice || '专用 Agent 令牌只显示这一次，请立即复制定时任务指令；刷新面板后不会回显。',
+      });
+      details.appendChild(notice);
+      const prompt = buildExternalAgentPrompt({
+        hubUrl: settings.hubUrl,
+        token: agent.externalToken,
+        agentName: agent.externalClientName || '外部 Agent',
+      });
+      const promptBox = createEl(doc, 'textarea', {
+        cls: 'pfc-tl-agent-prompt',
+        attrs: {
+          readonly: 'readonly',
+          rows: '10',
+          'data-role': 'tl-agent-prompt',
+          'aria-label': '外部 Agent 定时任务指令',
+        },
+      }) as HTMLTextAreaElement;
+      promptBox.value = prompt;
+      details.appendChild(promptBox);
+      const copyRow = createEl(doc, 'div', { cls: 'pfc-tl-ai-actions' });
+      const copyBtn = createEl(doc, 'button', {
+        cls: 'pfc-tl-btn pfc-tl-btn--sm pfc-tl-btn--primary',
+        text: '复制指令',
+        attrs: { type: 'button', 'data-action': 'tl-agent-prompt-copy' },
+      }) as HTMLButtonElement;
+      copyBtn.disabled = agent.externalBusy;
+      copyRow.appendChild(copyBtn);
+      copyRow.appendChild(createEl(doc, 'span', {
+        cls: 'pfc-tl-muted pfc-tl-agent-external-hint',
+        text: '粘贴到豆包工作 / WorkBuddy 的定时任务提示词中（建议每天 06:30）。',
+      }));
+      details.appendChild(copyRow);
+    }
+
+    const list = createEl(doc, 'div', {
+      cls: 'pfc-tl-agent-clients',
+      attrs: { 'data-role': 'tl-agent-clients' },
+    });
+    if (agent.externalClients.length === 0) {
+      list.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted', text: '尚未接入外部 Agent' }));
+    } else {
+      const fmtClientTime = (iso: string | null): string => {
+        if (!iso) return '尚未使用';
+        const dt = new Date(iso);
+        if (Number.isNaN(dt.getTime())) return iso;
+        return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+      };
+      for (const client of agent.externalClients) {
+        const row = createEl(doc, 'div', {
+          cls: 'pfc-tl-agent-client',
+          attrs: { 'data-agent-client-id': client.id },
+        });
+        const info = createEl(doc, 'div', { cls: 'pfc-tl-agent-client-info' });
+        info.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-agent-client-name', text: client.name }));
+        info.appendChild(createEl(doc, 'div', {
+          cls: 'pfc-tl-muted pfc-tl-agent-client-meta',
+          text: `专用 Agent 令牌 · 最近活跃：${fmtClientTime(client.last_seen_at)}`,
+        }));
+        row.appendChild(info);
+        const revokeBtn = createEl(doc, 'button', {
+          cls: 'pfc-tl-btn pfc-tl-btn--sm',
+          text: agent.externalBusy ? '处理中…' : '撤销',
+          attrs: {
+            type: 'button',
+            'data-action': 'tl-agent-client-revoke',
+            'data-client-id': client.id,
+          },
+        }) as HTMLButtonElement;
+        revokeBtn.disabled = agent.externalBusy;
+        row.appendChild(revokeBtn);
+        list.appendChild(row);
+      }
+    }
+    details.appendChild(list);
+    return details;
+  }
+
   private notifyAgentPending(count: number): void {
     try {
       this.onAgentPendingChange?.(count);
@@ -1698,6 +1963,7 @@ export class PfcTimelinePanel {
       cls: 'pfc-tl-muted pfc-tl-ai-hint',
       text: 'Agent 只提交提案；接受后由插件写入 Markdown，若任务在提案生成后已被修改会先拦截并让你确认；最近已应用的改期/优先级可在任务未被再次修改时一键撤销。',
     }));
+    body.appendChild(this.buildExternalAgentSection(doc));
   }
 
   private renderAiPanel(): void {
