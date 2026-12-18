@@ -23,6 +23,13 @@ import {
   type AiRequestKind,
 } from '../core/ai';
 import type { NewTaskInput, Task, TaskPatch } from '../domain/task';
+import {
+  getSources,
+  pollXiaomiLogin,
+  startXiaomiLogin,
+  syncXiaomi,
+  type XiaomiSourceInfo,
+} from '../core/data-source';
 import { createEl, createIcon } from './view-helpers';
 
 const FILTER_DEFS: { id: string; label: string }[] = [
@@ -99,6 +106,36 @@ function initialAiState(): AiUiState {
 
 const AI_PROPOSAL_TTL_MS = 30 * 60 * 1000;
 
+interface HealthUiState {
+  loaded: boolean;
+  configured: boolean;
+  adapter: string;
+  available: boolean;
+  lastSyncAt: string | null;
+  detail: string;
+  error: string;
+  notice: string;
+  busy: boolean;
+  qr: { loginId: string; png: string; expiresAt: string } | null;
+  pollTimer: ReturnType<typeof setInterval> | null;
+}
+
+function initialHealthState(): HealthUiState {
+  return {
+    loaded: false,
+    configured: false,
+    adapter: '',
+    available: false,
+    lastSyncAt: null,
+    detail: '',
+    error: '',
+    notice: '',
+    busy: false,
+    qr: null,
+    pollTimer: null,
+  };
+}
+
 interface TimelineState {
   date: string;
   timeline: TimelineData | null;
@@ -112,6 +149,7 @@ interface TimelineState {
   privacy: boolean;
   archiveText: string;
   ai: AiUiState;
+  health: HealthUiState;
   autoTimer: ReturnType<typeof setTimeout> | null;
   disposed: boolean;
 }
@@ -197,6 +235,7 @@ export class PfcTimelinePanel {
       privacy: false,
       archiveText: '',
       ai: initialAiState(),
+      health: initialHealthState(),
       autoTimer: null,
       disposed: false,
     };
@@ -218,6 +257,7 @@ export class PfcTimelinePanel {
   destroy(): void {
     this.state.disposed = true;
     this.clearAutoTimer();
+    this.clearHealthTimer();
     this.docEl?.removeEventListener('visibilitychange', this.onVisibilityBound);
     this.winEl?.removeEventListener('focus', this.onFocusBound);
     this.root?.removeEventListener('click', this.onClickBound);
@@ -349,6 +389,8 @@ export class PfcTimelinePanel {
 
     root.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-banner', attrs: { 'data-role': 'tl-banner' } }));
 
+    root.appendChild(createEl(doc, 'section', { cls: 'pfc-tl-health', attrs: { 'data-role': 'tl-health' } }));
+
     const summary = createEl(doc, 'section', { cls: 'pfc-tl-summary', attrs: { 'data-role': 'tl-summary' } });
     root.appendChild(summary);
 
@@ -466,6 +508,7 @@ export class PfcTimelinePanel {
     }
     const today = localDateStr();
     await this.loadDate(today, true);
+    void this.refreshHealthSource();
   }
 
   private async latestArchiveDate(): Promise<string | null> {
@@ -695,6 +738,18 @@ export class PfcTimelinePanel {
     if (action === 'tl-filter') {
       this.state.filter = actionEl.dataset.filter || 'all';
       this.render();
+      return;
+    }
+    if (action === 'tl-health-connect') {
+      void this.connectXiaomi();
+      return;
+    }
+    if (action === 'tl-health-sync') {
+      void this.syncHealthNow();
+      return;
+    }
+    if (action === 'tl-health-cancel') {
+      this.cancelXiaomi();
       return;
     }
     if (action === 'tl-ai-kind') {
@@ -1267,6 +1322,7 @@ export class PfcTimelinePanel {
     }
 
     this.updateBanner();
+    this.renderHealthBar();
 
     this.renderSummary(tl);
     this.renderTimeline(tl, doc);
@@ -1275,6 +1331,235 @@ export class PfcTimelinePanel {
     this.renderGaps(tl, doc);
     this.renderAiPanel();
     this.renderArchiveInfo();
+  }
+
+  private renderHealthBar(): void {
+    const box = this.q('tl-health');
+    if (!box) return;
+    const doc = box.ownerDocument;
+    const h = this.state.health;
+    clearNode(box);
+    const row = createEl(doc, 'div', { cls: 'pfc-tl-health__row' });
+
+    const icon = createEl(doc, 'div', { cls: 'pfc-tl-health__icon' });
+    icon.appendChild(createIcon(doc, 'heart-pulse'));
+    row.appendChild(icon);
+
+    const text = createEl(doc, 'div', { cls: 'pfc-tl-health__text' });
+    const titleLine = createEl(doc, 'div', { cls: 'pfc-tl-health__title-line' });
+    titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-health__title', text: '小米健康' }));
+    let tone = 'unknown';
+    let badge = '检查中';
+    if (h.error) {
+      tone = 'warn';
+      badge = '不可用';
+    } else if (h.loaded && h.configured) {
+      tone = 'ok';
+      badge = '已连接';
+    } else if (h.loaded && h.available) {
+      tone = 'off';
+      badge = '未连接';
+    } else if (h.loaded) {
+      tone = 'warn';
+      badge = '服务器未启用';
+    }
+    titleLine.appendChild(createEl(doc, 'span', { cls: `pfc-tl-health__badge is-${tone}`, text: badge }));
+    text.appendChild(titleLine);
+
+    let sub = '';
+    if (h.error) sub = h.error;
+    else if (!h.loaded) sub = '正在从 Hub 读取数据源状态…';
+    else if (h.configured) sub = `睡眠与运动同步自小米云端${h.lastSyncAt ? ` · 上次同步 ${hhmm(h.lastSyncAt)}` : ''}${h.detail ? ` · ${h.detail}` : ''}`;
+    else if (h.available) sub = '扫码一次即可自动同步睡眠/步数/运动（服务器每天 05:30 拉取）';
+    else sub = 'Hub 未安装 mifit 适配器，健康数据暂不可用';
+    if (h.notice) sub = h.notice;
+    text.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health__sub', text: sub }));
+    row.appendChild(text);
+
+    const actions = createEl(doc, 'div', { cls: 'pfc-tl-health__actions' });
+    if (h.loaded && h.configured) {
+      actions.appendChild(
+        createEl(doc, 'button', {
+          cls: 'pfc-tl-btn pfc-tl-btn--sm',
+          text: h.busy ? '同步中…' : '立即同步',
+          attrs: { type: 'button', 'data-action': 'tl-health-sync', title: '立即拉取最近 3 天睡眠与运动' },
+        }),
+      );
+      actions.appendChild(
+        createEl(doc, 'button', {
+          cls: 'pfc-tl-btn pfc-tl-btn--sm',
+          text: '重新连接',
+          attrs: { type: 'button', 'data-action': 'tl-health-connect', title: '重新扫码登录小米账号' },
+        }),
+      );
+    } else if (h.loaded && h.available) {
+      actions.appendChild(
+        createEl(doc, 'button', {
+          cls: 'pfc-tl-btn pfc-tl-btn--primary pfc-tl-btn--sm',
+          text: h.busy ? '正在生成二维码…' : '连接小米健康',
+          attrs: { type: 'button', 'data-action': 'tl-health-connect' },
+        }),
+      );
+    }
+    row.appendChild(actions);
+    box.appendChild(row);
+
+    if (h.qr) {
+      const qrRow = createEl(doc, 'div', { cls: 'pfc-tl-health__qr' });
+      const img = createEl(doc, 'img', {
+        cls: 'pfc-tl-health__qr-img',
+        attrs: {
+          src: `data:image/png;base64,${h.qr.png}`,
+          alt: '小米账号登录二维码',
+          width: '164',
+          height: '164',
+        },
+      });
+      qrRow.appendChild(img);
+      const side = createEl(doc, 'div', { cls: 'pfc-tl-health__qr-side' });
+      side.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health__qr-title', text: '用手机扫码登录' }));
+      side.appendChild(
+        createEl(doc, 'div', {
+          cls: 'pfc-tl-health__hint',
+          text: '打开「小米运动健康」或「小米账号」App 扫一扫并确认；二维码 5 分钟内有效。',
+        }),
+      );
+      side.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health__hint', text: `有效期至 ${hhmm(h.qr.expiresAt)}` }));
+      side.appendChild(
+        createEl(doc, 'button', {
+          cls: 'pfc-tl-btn pfc-tl-btn--sm',
+          text: '取消',
+          attrs: { type: 'button', 'data-action': 'tl-health-cancel' },
+        }),
+      );
+      qrRow.appendChild(side);
+      box.appendChild(qrRow);
+    }
+    box.classList.toggle('is-connected', Boolean(h.loaded && h.configured));
+  }
+
+  private async refreshHealthSource(): Promise<void> {
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) return;
+    try {
+      const data = await getSources(settings.hubUrl, settings.hubToken);
+      const xiaomi: XiaomiSourceInfo | undefined = data.adapters?.xiaomi;
+      const mifit = xiaomi?.mifit;
+      const health: HealthUiState = {
+        ...this.state.health,
+        loaded: true,
+        configured: Boolean(xiaomi?.configured || mifit?.logged_in),
+        adapter: xiaomi?.adapter || '',
+        available: Boolean(mifit?.available),
+        lastSyncAt: xiaomi?.last_sync_at || null,
+        detail: xiaomi?.last_sync_detail || '',
+        error: '',
+      };
+      this.state.health = health;
+    } catch (err) {
+      this.state.health = {
+        ...this.state.health,
+        loaded: true,
+        error: `读取数据源失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    this.renderHealthBar();
+  }
+
+  private clearHealthTimer(): void {
+    if (this.state.health.pollTimer) {
+      clearInterval(this.state.health.pollTimer);
+      this.state.health.pollTimer = null;
+    }
+  }
+
+  private async connectXiaomi(): Promise<void> {
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      this.state.health = { ...this.state.health, error: '未配置 Hub 地址或设备 Token' };
+      this.renderHealthBar();
+      return;
+    }
+    this.state.health = { ...this.state.health, busy: true, error: '', notice: '' };
+    this.renderHealthBar();
+    try {
+      const session = await startXiaomiLogin(settings.hubUrl, settings.hubToken);
+      if (!session.qr_png_base64) throw new Error('Hub 没有返回二维码');
+      this.clearHealthTimer();
+      this.state.health = {
+        ...this.state.health,
+        busy: false,
+        error: '',
+        qr: { loginId: session.login_id, png: session.qr_png_base64, expiresAt: session.expires_at },
+        pollTimer: setInterval(() => void this.pollXiaomi(session.login_id), 3000),
+      };
+      this.renderHealthBar();
+    } catch (err) {
+      this.state.health = {
+        ...this.state.health,
+        busy: false,
+        error: `发起登录失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+      this.renderHealthBar();
+    }
+  }
+
+  private async pollXiaomi(loginId: string): Promise<void> {
+    if (this.state.disposed) return;
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) return;
+    try {
+      const session = await pollXiaomiLogin(settings.hubUrl, settings.hubToken, loginId);
+      if (session.status === 'pending') return;
+      this.clearHealthTimer();
+      if (session.status === 'success') {
+        this.state.health = { ...this.state.health, qr: null, notice: '登录成功，正在拉取最近 3 天数据…' };
+        this.renderHealthBar();
+        await this.refreshHealthSource();
+        await this.syncHealthNow();
+        return;
+      }
+      const reason = session.status === 'expired' ? '二维码已过期，请重新生成' : '登录未完成，请重试';
+      this.state.health = { ...this.state.health, qr: null, error: reason };
+      this.renderHealthBar();
+    } catch (err) {
+      this.state.health = {
+        ...this.state.health,
+        error: `查询登录状态失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+      this.renderHealthBar();
+    }
+  }
+
+  private async syncHealthNow(): Promise<void> {
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) return;
+    this.state.health = { ...this.state.health, busy: true, error: '', notice: '' };
+    this.renderHealthBar();
+    try {
+      const result = await syncXiaomi(settings.hubUrl, settings.hubToken, 3);
+      this.state.health = {
+        ...this.state.health,
+        busy: false,
+        notice: `已同步最近 ${result.days} 天：睡眠/步数 ${result.events} 条事件`,
+        lastSyncAt: new Date().toISOString(),
+      };
+      await this.refreshHealthSource();
+      if (this.state.date === localDateStr()) await this.loadDate(this.state.date, false, true);
+    } catch (err) {
+      this.state.health = {
+        ...this.state.health,
+        busy: false,
+        error: `同步失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+      this.renderHealthBar();
+    }
+  }
+
+  private cancelXiaomi(): void {
+    this.clearHealthTimer();
+    this.state.health = { ...this.state.health, qr: null, notice: '已取消扫码登录' };
+    this.renderHealthBar();
   }
 
   private updateBanner(): void {

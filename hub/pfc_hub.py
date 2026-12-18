@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import sqlite3
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -43,6 +44,8 @@ EVENT_TYPES = {
 FORBIDDEN_PAYLOAD_KEYS = {"audio", "audio_bytes", "audio_base64", "audio_path", "audioData"}
 NOTIFICATION_WHITELIST = {"微信", "飞书", "短信"}
 MAX_BODY = 1024 * 1024
+MIFIT_BRIDGE = Path(__file__).with_name("mifit_bridge.py")
+MIFIT_PYTHON_DEFAULT = "/opt/pfc/venv-mifit/bin/python"
 
 
 def local_tz() -> timezone:
@@ -387,11 +390,14 @@ class PfcHub:
         self.files_dir = self.data_dir / "files" / "timeline"
         self.backups_dir = self.data_dir / "backups"
         self.secrets_dir = self.data_dir / "secrets"
-        for folder in (self.data_dir, self.files_dir, self.backups_dir, self.secrets_dir):
+        self.mifit_dir = self.secrets_dir / "mifit"
+        for folder in (self.data_dir, self.files_dir, self.backups_dir, self.secrets_dir, self.mifit_dir):
             folder.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "pfc.sqlite"
         self.setup_secret = setup_secret or os.environ.get("PFC_SETUP_SECRET") or "pfc-demo-setup"
         self.demo_mode = demo_mode
+        self._mifit_threads: dict[str, threading.Thread] = {}
+        self._mifit_failed_day: str | None = None
         try:
             self.retention_days = max(7, int(os.environ.get("PFC_RETENTION_DAYS") or 90))
         except ValueError:
@@ -1168,12 +1174,21 @@ class PfcHub:
             latest = conn.execute(
                 "SELECT * FROM source_sessions WHERE kind='xiaomi' ORDER BY created_at DESC LIMIT 1"
             ).fetchone()
+            health_row = conn.execute("SELECT * FROM source_status WHERE source='health'").fetchone()
+        mifit = {"available": False, "logged_in": False, "adapter": "demo" if self.demo_mode else "unavailable"}
+        if not self.demo_mode:
+            mifit = self.mifit_status()
+            if xiaomi_session.exists() and not mifit.get("logged_in"):
+                mifit["logged_in"] = True  # 兼容旧标记文件
         return {
             "xiaomi": {
-                "configured": xiaomi_session.exists(),
-                "status": "ok" if xiaomi_session.exists() else "missing",
-                "adapter": "demo" if self.demo_mode else "unavailable",
+                "configured": xiaomi_session.exists() or bool(mifit.get("logged_in")),
+                "status": "ok" if (xiaomi_session.exists() or mifit.get("logged_in")) else "missing",
+                "adapter": "demo" if self.demo_mode else ("mifit" if mifit.get("available") else "unavailable"),
                 "latest_login": self._session_dict(latest) if latest else None,
+                "mifit": mifit,
+                "last_sync_at": dict(health_row)["updated_at"] if health_row else None,
+                "last_sync_detail": (dict(health_row)["detail"] if health_row else "") or "",
             },
             "weread": {
                 "configured": weread_key.exists(),
@@ -1192,37 +1207,7 @@ class PfcHub:
             "created_at": row["created_at"],
             "detail": row["detail"] or "",
         }
-        if data["status"] == "pending" and data["expires_at"] < now_iso():
-            data["status"] = "expired"
         return data
-
-    def start_xiaomi_login(self, actor: str) -> dict[str, Any]:
-        if not self.demo_mode:
-            raise HttpError(501, "adapter_unavailable", "当前构建尚未集成真实 mifit 适配器；请使用 demo 模式验证登录流程")
-        login_id = "xlog_" + uuid.uuid4().hex[:16]
-        created = now_iso()
-        expires = (datetime.now(local_tz()) + timedelta(minutes=10)).isoformat(timespec="seconds")
-        detail = "等待扫码（demo 适配器：不连接小米云端，不发起真实登录）"
-        with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO source_sessions(id, kind, status, expires_at, created_at, updated_at, detail) VALUES (?,?,?,?,?,?,?)",
-                (login_id, "xiaomi", "pending", expires, created, created, detail),
-            )
-            row = conn.execute("SELECT * FROM source_sessions WHERE id=?", (login_id,)).fetchone()
-        self.audit(actor, "sources.xiaomi.login.start", f"login_id={login_id}")
-        out = self._session_dict(row)
-        out["qr_text"] = f"pfc-demo://xiaomi-login/{login_id}"
-        out["guidance"] = "此二维码仅为 demo 流程占位；正式版由 Hub 内置 mifit 适配器生成真实登录链接。"
-        return out
-
-    def get_xiaomi_login(self, login_id: str) -> dict[str, Any]:
-        if not login_id:
-            raise HttpError(400, "invalid_request", "缺少 login_id")
-        with self._connect() as conn:
-            row = conn.execute("SELECT * FROM source_sessions WHERE id=? AND kind='xiaomi'", (login_id,)).fetchone()
-        if not row:
-            raise HttpError(404, "not_found", "登录会话不存在")
-        return self._session_dict(row)
 
     def confirm_xiaomi_login(self, login_id: str, actor: str) -> dict[str, Any]:
         if not self.demo_mode:
@@ -1254,6 +1239,255 @@ class PfcHub:
         self._upsert_source_status("health", "ok", "demo session")
         self.audit(actor, "sources.xiaomi.login.confirm", f"login_id={login_id}")
         return self._session_dict(row)
+
+    # ---------------- mifit adapter (Xiaomi Mi Fitness cloud) ----------------
+    def mifit_python(self) -> str:
+        return os.environ.get("PFC_MIFIT_PYTHON") or MIFIT_PYTHON_DEFAULT
+
+    def mifit_available(self) -> bool:
+        return MIFIT_BRIDGE.exists() and Path(self.mifit_python()).exists()
+
+    def _mifit_run(self, args: list[str], timeout: int = 90) -> dict[str, Any]:
+        """调用 hub/mifit_bridge.py（独立解释器），只返回它的一行 JSON。"""
+        if not MIFIT_BRIDGE.exists():
+            raise HttpError(503, "adapter_unavailable", "缺少 hub/mifit_bridge.py")
+        python = self.mifit_python()
+        if not Path(python).exists():
+            raise HttpError(503, "adapter_unavailable", "服务器未安装 mifit 运行环境（venv-mifit）")
+        try:
+            proc = subprocess.run(
+                [python, str(MIFIT_BRIDGE), *args],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                cwd=str(MIFIT_BRIDGE.parent),
+            )
+        except subprocess.TimeoutExpired:
+            raise HttpError(504, "adapter_timeout", "mifit 调用超时，请稍后重试")
+        raw = (proc.stdout or "").strip().splitlines()
+        if not raw:
+            raise HttpError(502, "adapter_error", f"mifit 无输出（exit {proc.returncode}）")
+        try:
+            data = json.loads(raw[-1])
+        except ValueError:
+            raise HttpError(502, "adapter_error", "mifit 返回了无法解析的结果")
+        if not isinstance(data, dict):
+            raise HttpError(502, "adapter_error", "mifit 返回格式不正确")
+        return data
+
+    def mifit_status(self) -> dict[str, Any]:
+        if not self.mifit_available():
+            return {"available": False, "logged_in": False, "adapter": "unavailable"}
+        try:
+            data = self._mifit_run(["login-status", "--state", str(self.mifit_dir)], timeout=20)
+        except HttpError as exc:
+            return {"available": True, "logged_in": False, "adapter": "mifit", "error": exc.message}
+        return {
+            "available": True,
+            "adapter": "mifit",
+            "logged_in": bool(data.get("logged_in")),
+            "region": data.get("region") or "",
+            "pending": bool(data.get("pending")),
+            "pending_expires_at": data.get("pending_expires_at"),
+        }
+
+    def _mifit_events(self, export: dict[str, Any]) -> list[dict[str, Any]]:
+        """把 mifit 导出结果转成 Hub 事件：每天一条 health（睡眠 + 步数）、每次运动一条 workout。"""
+        events: list[dict[str, Any]] = []
+        for row in export.get("sleep") or []:
+            if not isinstance(row, dict):
+                continue
+            minutes = int(row.get("asleep_min") or 0)
+            if minutes <= 0:
+                continue
+            sessions = [s for s in (row.get("sessions") or []) if isinstance(s, dict) and s.get("end")]
+            wake = sessions[-1]["end"] if sessions else f"{row.get('date')}T08:00:00+08:00"
+            payload: dict[str, Any] = {
+                "hours": round(minutes / 60, 2),
+                "minutes": minutes,
+                "source": "mifit",
+            }
+            for key in ("deep_min", "light_min", "rem_min", "awake_min", "avg_hr_bpm", "steps"):
+                if row.get(key) is not None:
+                    payload[key] = row[key]
+            if len(sessions) > 1:
+                payload["sessions"] = len(sessions)
+            events.append(
+                {
+                    "event_id": f"mifit-sleep-{row.get('date')}",
+                    "type": "health",
+                    "ts": wake,
+                    "end_ts": wake,
+                    "source": "mifit",
+                    "payload": payload,
+                }
+            )
+        for workout in export.get("workouts") or []:
+            if not isinstance(workout, dict) or not workout.get("start") or not workout.get("end"):
+                continue
+            minutes = int(workout.get("minutes") or 0)
+            if minutes <= 0:
+                continue
+            try:
+                stamp = int(parse_dt(workout["start"]).timestamp())
+            except Exception:
+                continue
+            events.append(
+                {
+                    "event_id": f"mifit-workout-{stamp}",
+                    "type": "workout",
+                    "ts": workout["start"],
+                    "end_ts": workout["end"],
+                    "source": "mifit",
+                    "payload": {"minutes_workout": minutes, "sport": workout.get("sport") or "运动"},
+                }
+            )
+        return events
+
+    def mifit_sync(self, actor: str, days: int = 3) -> dict[str, Any]:
+        """拉取最近 N 天睡眠/运动并写入事件库；失败只标 stale，不影响其他数据源。"""
+        days = max(1, min(14, int(days)))
+        data = self._mifit_run(["export", "--state", str(self.mifit_dir), "--days", str(days)], timeout=240)
+        if not data.get("ok"):
+            status = str(data.get("status") or "failed")
+            message = str(data.get("message") or "导出失败")[:200]
+            if status == "auth_required":
+                self._upsert_source_status("health", "stale", "mifit 会话失效，请在插件重新扫码")
+                raise HttpError(409, "auth_required", "小米健康会话已失效，请重新扫码登录")
+            self._upsert_source_status("health", "partial", message)
+            raise HttpError(502, "adapter_error", message)
+        events = self._mifit_events(data)
+        accepted = 0
+        if events:
+            result = self.ingest_batch({"role": "admin", "device_id": "hub-mifit", "source": "mifit"}, {"events": events})
+            accepted = int(result.get("accepted") or 0)
+        days_touched = sorted({str(e["ts"])[:10] for e in events})
+        for day in days_touched:
+            try:
+                self.rebuild_day(day)
+            except Exception as exc:  # pragma: no cover - best effort
+                self.audit("mifit", "aggregate.error", f"{day}:{exc}")
+        detail = f"mifit {days} 天 · 睡眠 {len([e for e in events if e['type'] == 'health'])} 天 · 运动 {len([e for e in events if e['type'] == 'workout'])} 次"
+        self._upsert_source_status("health", "ok" if events else "partial", detail)
+        self.audit(actor, "sources.mifit.sync", detail)
+        return {
+            "ok": True,
+            "days": days,
+            "events": len(events),
+            "accepted": accepted,
+            "range": data.get("range"),
+            "notes": (data.get("notes") or [])[:5],
+        }
+
+    def _mifit_login_worker(self, login_id: str) -> None:
+        """后台长轮询扫码结果；成功后落会话标记并立即同步一次。"""
+        key = "login:" + login_id
+        with self._connect() as conn:
+            row = conn.execute("SELECT status FROM source_sessions WHERE id=? AND kind='xiaomi'", (login_id,)).fetchone()
+        if not row or row["status"] != "pending":
+            return
+        try:
+            data = self._mifit_run(["login-wait", "--state", str(self.mifit_dir), "--timeout", "175"], timeout=200)
+        except HttpError as exc:
+            data = {"ok": False, "status": "failed", "message": exc.message}
+        status = str(data.get("status") or "failed")
+        mapped = {"success": "success", "expired": "expired", "confirmation_required": "failed", "failed": "failed"}.get(status, "failed")
+        detail = str(data.get("message") or ("登录成功" if status == "success" else "登录失败"))[:180]
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE source_sessions SET status=?, updated_at=?, detail=? WHERE id=? AND status='pending'",
+                (mapped, now_iso(), detail, login_id),
+            )
+        self._mifit_threads.pop(key, None)
+        if status == "success":
+            marker = {
+                "adapter": "mifit",
+                "saved_at": data.get("saved_at") or now_iso(),
+                "region": data.get("region") or "",
+                "note": "会话文件在 secrets/mifit/session.json（600），此处仅占位标记",
+            }
+            target = self.secrets_dir / "xiaomi_session.json"
+            target.write_text(json.dumps(marker, ensure_ascii=False, indent=2), encoding="utf-8")
+            try:
+                os.chmod(target, 0o600)
+            except OSError:
+                pass
+            self._upsert_source_status("health", "ok", "mifit 已登录，等待首次同步")
+            try:
+                self.mifit_sync("mifit-login", 3)
+            except HttpError as exc:
+                self.audit("mifit-login", "sync.error", exc.message)
+
+    def start_xiaomi_login(self, actor: str) -> dict[str, Any]:
+        if self.demo_mode:
+            login_id = "xlog_" + uuid.uuid4().hex[:16]
+            created = now_iso()
+            expires = (datetime.now(local_tz()) + timedelta(minutes=10)).isoformat(timespec="seconds")
+            detail = "等待扫码（demo 适配器：不连接小米云端，不发起真实登录）"
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO source_sessions(id, kind, status, expires_at, created_at, updated_at, detail) VALUES (?,?,?,?,?,?,?)",
+                    (login_id, "xiaomi", "pending", expires, created, created, detail),
+                )
+                row = conn.execute("SELECT * FROM source_sessions WHERE id=?", (login_id,)).fetchone()
+            self.audit(actor, "sources.xiaomi.login.start", f"login_id={login_id}")
+            out = self._session_dict(row)
+            out["qr_text"] = f"pfc-demo://xiaomi-login/{login_id}"
+            out["guidance"] = "demo 流程占位：不发起真实登录"
+            return out
+        if not self.mifit_available():
+            raise HttpError(503, "adapter_unavailable", "服务器未安装 mifit 运行环境，无法发起小米登录")
+        data = self._mifit_run(["login-start", "--state", str(self.mifit_dir)], timeout=40)
+        if not data.get("ok"):
+            raise HttpError(502, "adapter_error", str(data.get("message") or "生成二维码失败")[:200])
+        login_id = "xlog_" + uuid.uuid4().hex[:16]
+        created = now_iso()
+        expires = str(data.get("expires_at") or (datetime.now(local_tz()) + timedelta(minutes=5)).isoformat(timespec="seconds"))
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO source_sessions(id, kind, status, expires_at, created_at, updated_at, detail) VALUES (?,?,?,?,?,?,?)",
+                (login_id, "xiaomi", "pending", expires, created, created, "等待扫码（mifit）"),
+            )
+            row = conn.execute("SELECT * FROM source_sessions WHERE id=?", (login_id,)).fetchone()
+        thread = threading.Thread(target=self._mifit_login_worker, args=(login_id,), name="pfc-mifit-login", daemon=True)
+        self._mifit_threads["login:" + login_id] = thread
+        thread.start()
+        self.audit(actor, "sources.xiaomi.login.start", f"login_id={login_id} adapter=mifit")
+        out = self._session_dict(row)
+        out["adapter"] = "mifit"
+        out["qr_png_base64"] = data.get("qr_png_base64") or ""
+        out["login_url"] = data.get("login_url") or ""
+        out["guidance"] = "用小米运动健康 / 小米账号 App 扫描二维码并确认登录"
+        return out
+
+    def get_xiaomi_login(self, login_id: str) -> dict[str, Any]:
+        if not login_id:
+            raise HttpError(400, "invalid_request", "缺少 login_id")
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM source_sessions WHERE id=? AND kind='xiaomi'", (login_id,)).fetchone()
+        if not row:
+            raise HttpError(404, "not_found", "登录会话不存在")
+        if self.demo_mode:
+            return self._session_dict(row)
+        out = self._session_dict(row)
+        out["adapter"] = "mifit"
+        if out["status"] == "pending":
+            key = "login:" + login_id
+            thread = self._mifit_threads.get(key)
+            if thread is None or not thread.is_alive():
+                try:
+                    still_valid = parse_dt(out["expires_at"]) > datetime.now(local_tz())
+                except Exception:
+                    still_valid = True
+                if still_valid:
+                    restarted = threading.Thread(target=self._mifit_login_worker, args=(login_id,), name="pfc-mifit-login", daemon=True)
+                    self._mifit_threads[key] = restarted
+                    restarted.start()
+                else:
+                    with self._connect() as conn:
+                        conn.execute("UPDATE source_sessions SET status='expired', updated_at=?, detail=? WHERE id=?", (now_iso(), "二维码已过期，请重新生成", login_id))
+                    out["status"] = "expired"
+        return out
 
     def put_weread_key(self, api_key: Any, actor: str) -> dict[str, Any]:
         key = str(api_key or "").strip()
@@ -1447,6 +1681,29 @@ class PfcHub:
                 self.prune_old_data(self.retention_days)
             except Exception as exc:  # pragma: no cover
                 self.audit("scheduler", "retention.error", str(exc)[:200])
+        self._maybe_mifit_sync()
+
+    def _maybe_mifit_sync(self) -> None:
+        """每天 05:30 后补拉一次 mifit（最多每天一次；失败当天不反复重试）。"""
+        if self.demo_mode or not self.mifit_available():
+            return
+        now = datetime.now(local_tz())
+        if now.hour < 5:
+            return
+        today = now.date().isoformat()
+        if self._mifit_failed_day == today:
+            return
+        if not (self.mifit_dir / "session.json").exists():
+            return
+        with self._connect() as conn:
+            row = conn.execute("SELECT updated_at, detail FROM source_status WHERE source='health'").fetchone()
+        if row and str(row["detail"] or "").startswith("mifit") and str(row["updated_at"] or "") >= f"{today}T05:30":
+            return
+        try:
+            self.mifit_sync("scheduler", 3)
+        except Exception as exc:
+            self._mifit_failed_day = today
+            self.audit("scheduler", "mifit.error", str(exc)[:200])
 
     def start_scheduler(self) -> threading.Thread:
         def loop() -> None:
@@ -1681,6 +1938,12 @@ class HubHandler(BaseHTTPRequestHandler):
                 auth = self._auth()
                 actor = str(auth.get("device_id") or auth.get("actor") or "")
                 return self._json(200, self.hub.confirm_xiaomi_login(str(body.get("login_id") or ""), actor))
+            if path == "/api/v1/sources/xiaomi/sync":
+                auth = self._auth()
+                actor = str(auth.get("device_id") or auth.get("actor") or "")
+                self.hub.check_rate("mifit-sync:" + actor, 30)
+                days = body.get("days")
+                return self._json(200, self.hub.mifit_sync(actor, int(days) if isinstance(days, int) else 3))
             if path == "/api/v1/sources/weread/test":
                 auth = self._auth()
                 actor = str(auth.get("device_id") or auth.get("actor") or "")

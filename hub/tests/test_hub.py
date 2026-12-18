@@ -509,5 +509,156 @@ class HubApiTests(unittest.TestCase):
         self.assertIn("提醒 1", noti[0]["summary"])
 
 
+class MifitAdapterTests(unittest.TestCase):
+    """非 demo 模式下，用假 mifit 桥验证二维码登录状态机与导出入库。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.fake = Path(cls.tmp.name) / "fake_bridge.py"
+        cls.fake.write_text(FAKE_BRIDGE, encoding="utf-8")
+        cls.orig_bridge = pfc_hub.MIFIT_BRIDGE
+        pfc_hub.MIFIT_BRIDGE = cls.fake
+        os.environ["PFC_MIFIT_PYTHON"] = sys.executable
+        cls.httpd, cls.hub = pfc_hub.create_server(
+            "127.0.0.1", 0, str(Path(cls.tmp.name) / "data"), "mifit-secret", False
+        )
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        status, body = cls.req("POST", "/api/v1/bootstrap", {"setup_secret": "mifit-secret"})
+        assert status == 200, body
+        cls.admin = body["admin_token"]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        pfc_hub.MIFIT_BRIDGE = cls.orig_bridge
+        cls.tmp.cleanup()
+
+    @classmethod
+    def req(cls, method, path, body=None, token=None):
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(cls.base + path, data=data, method=method)
+        req.add_header("Content-Type", "application/json")
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read().decode("utf-8"))
+
+    def test_15_mifit_login_state_machine(self):
+        st, body = self.req("GET", "/api/v1/sources", token=self.admin)
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["adapters"]["xiaomi"]["adapter"], "mifit")
+        self.assertTrue(body["adapters"]["xiaomi"]["mifit"]["available"])
+        self.assertFalse(body["adapters"]["xiaomi"]["mifit"]["logged_in"])
+
+        st, start = self.req("POST", "/api/v1/sources/xiaomi/login/start", {}, self.admin)
+        self.assertEqual(st, 200, start)
+        login_id = start["login_id"]
+        self.assertTrue(start["qr_png_base64"].startswith("iVBOR"))
+        self.assertNotIn("lp_url", json.dumps(start))
+
+        session = {}
+        for _ in range(60):
+            st, session = self.req("GET", f"/api/v1/sources/xiaomi/login/status?login_id={login_id}", token=self.admin)
+            self.assertEqual(st, 200, session)
+            if session["status"] != "pending":
+                break
+            threading.Event().wait(0.1)
+        self.assertEqual(session["status"], "success", session)
+        self.assertTrue((self.hub.secrets_dir / "xiaomi_session.json").exists())
+        marker = json.loads((self.hub.secrets_dir / "xiaomi_session.json").read_text(encoding="utf-8"))
+        self.assertEqual(marker["adapter"], "mifit")
+        self.assertEqual(marker["region"], "CN")
+        self.assertNotIn("passToken", json.dumps(marker))
+
+        st, body = self.req("GET", "/api/v1/sources", token=self.admin)
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body["adapters"]["xiaomi"]["mifit"]["logged_in"])
+        health = [row for row in body["sources"] if row["source"] == "health"]
+        self.assertTrue(health and health[0]["status"] == "ok", body["sources"])
+
+    def test_16_mifit_export_ingests_sleep_and_workout(self):
+        (self.hub.mifit_dir / "session.json").write_text("{}", encoding="utf-8")
+        day = (datetime.now() - timedelta(days=1)).date().isoformat()
+        st, res = self.req("POST", "/api/v1/sources/xiaomi/sync", {"days": 3}, self.admin)
+        self.assertEqual(st, 200, res)
+        self.assertGreaterEqual(res["events"], 2, res)
+        with self.hub._connect() as conn:
+            rows = [dict(r) for r in conn.execute("SELECT * FROM events WHERE source='mifit'").fetchall()]
+        types = {r["type"] for r in rows}
+        self.assertEqual(types, {"health", "workout"})
+        health = [r for r in rows if r["type"] == "health"][0]
+        payload = json.loads(health["payload_json"])
+        self.assertEqual(payload["hours"], 7.5)
+        self.assertEqual(payload["steps"], 8123)
+        st, tl = self.req("GET", f"/api/v1/timeline/{day}", token=self.admin)
+        self.assertEqual(st, 200, tl)
+        sleep = [i for i in tl["items"] if i["kind"] == "sleep"]
+        self.assertTrue(sleep, tl["items"])
+        self.assertIn("7 小时 30 分", sleep[0]["summary"])
+        self.assertIn("步数 8123", sleep[0]["summary"])
+        workout = [i for i in tl["items"] if i["kind"] == "workout"]
+        self.assertTrue(workout, tl["items"])
+
+    def test_17_mifit_auth_required_marks_stale(self):
+        session_file = self.hub.mifit_dir / "session.json"
+        session_file.unlink(missing_ok=True)
+        st, res = self.req("POST", "/api/v1/sources/xiaomi/sync", {"days": 2}, self.admin)
+        self.assertEqual(st, 409, res)
+        self.assertEqual(res["error"]["code"], "auth_required")
+        st, body = self.req("GET", "/api/v1/sources", token=self.admin)
+        health = [row for row in body["sources"] if row["source"] == "health"][0]
+        self.assertEqual(health["status"], "stale")
+
+    def test_18_mifit_pending_expiry_uses_absolute_time(self):
+        login_id = "xlog_expired_utc"
+        with self.hub._connect() as conn:
+            conn.execute(
+                "INSERT INTO source_sessions(id, kind, status, expires_at, created_at, updated_at, detail) VALUES (?,?,?,?,?,?,?)",
+                (login_id, "xiaomi", "pending", "2020-01-01T00:00:00+00:00", "2020-01-01T00:00:00+00:00", "2020-01-01T00:00:00+00:00", "test"),
+            )
+        out = self.hub.get_xiaomi_login(login_id)
+        self.assertEqual(out["status"], "expired")
+        with self.hub._connect() as conn:
+            row = conn.execute("SELECT status FROM source_sessions WHERE id=?", (login_id,)).fetchone()
+        self.assertEqual(row["status"], "expired")
+
+
+FAKE_BRIDGE = r'''
+import argparse, json, sys
+from datetime import date, timedelta
+from pathlib import Path
+p = argparse.ArgumentParser(); sub = p.add_subparsers(dest="cmd", required=True)
+s = sub.add_parser("login-start"); s.add_argument("--state", required=True)
+w = sub.add_parser("login-wait"); w.add_argument("--state", required=True); w.add_argument("--timeout", default="170")
+q = sub.add_parser("login-status"); q.add_argument("--state", required=True)
+e = sub.add_parser("export"); e.add_argument("--state", required=True); e.add_argument("--days", default="3")
+a = p.parse_args(); state = Path(getattr(a, "state", "."))
+if a.cmd == "login-start":
+    (state / "login.json").write_text(json.dumps({"lp_url": "https://example.invalid/lp", "expires_at": "2099-01-01T00:00:00+00:00"}), encoding="utf-8")
+    print(json.dumps({"ok": True, "status": "pending", "login_url": "https://example.invalid/qr", "qr_png_base64": "iVBORw0KGgoAAAANSUhEUg==", "expires_at": "2099-01-01T00:00:00+08:00"}))
+elif a.cmd == "login-wait":
+    (state / "session.json").write_text("{}", encoding="utf-8")
+    print(json.dumps({"ok": True, "status": "success", "region": "CN", "saved_at": "2026-12-18T20:00:00+08:00"}))
+elif a.cmd == "login-status":
+    print(json.dumps({"ok": True, "logged_in": (state / "session.json").exists(), "region": "CN", "pending": False}))
+elif a.cmd == "export":
+    if not (state / "session.json").exists():
+        print(json.dumps({"ok": False, "status": "auth_required", "message": "尚未登录"})); sys.exit(1)
+    day = (date.today() - timedelta(days=1)).isoformat()
+    print(json.dumps({"ok": True, "status": "ok", "range": {"from": day, "to": day},
+        "sleep": [{"date": day, "asleep_min": 450, "deep_min": 90, "light_min": 300, "rem_min": 60, "awake_min": 20,
+                   "avg_hr_bpm": 58, "steps": 8123,
+                   "sessions": [{"start": day + "T00:30:00+08:00", "end": day + "T07:30:00+08:00", "asleep_min": 450}]}],
+        "workouts": [{"start": day + "T18:00:00+08:00", "end": day + "T18:40:00+08:00", "sport": "running", "minutes": 40}],
+        "notes": []}))
+'''
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

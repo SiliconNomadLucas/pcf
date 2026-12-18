@@ -146,6 +146,14 @@
 
 ## 6. 提醒与计划摘要
 
+### 6.1 小米健康（服务端 mifit）
+
+- Hub 不依赖小米凭据做展示：`GET /api/v1/sources` 的 `adapters.xiaomi` 返回 `adapter=mifit|unavailable|demo`、`mifit.available/logged_in/region`、`last_sync_at/detail`，永不返回 token。
+- `POST /api/v1/sources/xiaomi/login/start` 非 demo 时由服务器 `hub/mifit_bridge.py`（独立 venv 解释器）真实请求小米账号，返回 `qr_png_base64`（二维码 PNG，内容是 `login_url`）与 5 分钟 `expires_at`；`lp_url`/passToken/serviceToken/ssecurity 只落在 `secrets/mifit/login.json|session.json`（600），不出服务器。
+- Hub 后台线程长轮询扫码结果；成功后写 `secrets/xiaomi_session.json` 占位标记（不含凭据）、`health` 数据源置 `ok`，并立即同步一次。会话失效时导出返回 `auth_required`，数据源置 `stale` 并提示重新扫码，不自动重试登录。
+- `POST /api/v1/sources/xiaomi/sync {"days":3}` 拉取最近 N 天（1–14）睡眠/步数/运动：睡眠每天一条 `health` 事件（`payload.hours/minutes/deep_min/light_min/rem_min/awake_min/avg_hr_bpm/steps`），运动每次一条 `workout`（`payload.minutes_workout`），事件 `source=mifit`、`event_id` 幂等；随后重建涉及日期的时间轴。
+- 定时：每天 05:30 后由调度器补拉一次（当天已同步则跳过；失败当天不反复重试）。mifit 为第三方非官方项目（MIT），Hub 仅以库/子进程方式内嵌。
+
 - `PUT /api/v1/reminders` 请求：`{"window_start":"...","window_end":"...","items":[{"id":"taskid:start","task_id":"...","kind":"start|due|alarm","at":"ISO8601","title":"..."}]}`，全量覆盖；`GET /api/v1/reminders` 返回最新计划。
 - `PUT /api/v1/plan-context` 请求：白名单摘要 JSON（不含坐标、通知正文、语音转写），任意已认证设备可写（插件自动推送，单个请求 64KB 上限）；`GET /api/v1/plan-context` 任意已认证设备可读（用于 Agent 上下文）；设置里关闭“自动同步”即停止推送，`DELETE`（admin）可清除服务端副本。
 - `POST /api/v1/agent/brief/{date}` 返回规则/模型建议草稿（`kind` 可选 `rule|morning|weekly|verify`），必须带 `evidence` 数组（时间轴 item id 或 task id），`no_auto_write=true`，永不自动写回。

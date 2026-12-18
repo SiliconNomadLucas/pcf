@@ -230,11 +230,12 @@ paths:
         '200': { description: sources_and_adapters }
   /api/v1/sources/xiaomi/login/start:
     post:
-      summary: 开始小米登录会话（demo 返回 login_id/qr_text，10 分钟过期）
+      summary: 开始小米登录会话（生产返回真实 mifit 二维码 PNG base64，5 分钟过期；demo 返回 login_id/qr_text）
       security: [{ bearerAuth: [] }]
       responses:
-        '200': { description: login_session }
-        '501': { description: adapter_unavailable（非 demo） }
+        '200': { description: login_session（login_id/status/expires_at/qr_png_base64/login_url/guidance） }
+        '501': { description: adapter_unavailable（demo） }
+        '503': { description: 服务器未安装 mifit 运行环境 }
   /api/v1/sources/xiaomi/login/status:
     get:
       summary: 查询小米登录会话状态
@@ -261,6 +262,22 @@ paths:
                 login_id: { type: string }
       responses:
         '200': { description: login_success }
+  /api/v1/sources/xiaomi/sync:
+    post:
+      summary: 立即拉取最近 N 天小米睡眠/步数/运动并写入事件库（服务端 mifit）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                days: { type: integer, minimum: 1, maximum: 14, default: 3 }
+      responses:
+        '200': { description: '同步结果 {ok,days,events,accepted,range,notes}' }
+        '409': { description: auth_required（会话失效，需重新扫码） }
+        '502': { description: adapter_error（小米接口失败） }
   /api/v1/sources/weread/key:
     put:
       summary: 保存 WeRead API Key（只进不出，响应仅返回 ***last4；chmod 600）
