@@ -54,7 +54,7 @@ paths:
         '200': { description: ok }
   /api/v1/web/password:
     put:
-      summary: 设置/修改网页端登录账号密码（仅 admin；改密后吊销所有旧网页会话）
+      summary: 新增/修改一个网页端登录账号（仅 admin；可配置多个账号并存，用户名不区分大小写；改密只吊销该账号的旧网页会话）
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -67,8 +67,20 @@ paths:
                 username: { type: string, description: '1-32 位字母/数字/._-@' }
                 password: { type: string, format: password, description: '8-128 位' }
       responses:
-        '200': { description: '{ok, configured: true, username, updated_at}' }
+        '200': { description: '{ok, configured: true, username, usernames[], updated_at}' }
         '400': { description: invalid_request }
+        '403': { description: forbidden }
+    delete:
+      summary: 删除一个网页端登录账号并吊销其会话（仅 admin；query username=xxx）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: username
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: '{ok, configured, usernames[], updated_at}' }
+        '404': { description: not_found（账号不存在） }
         '403': { description: forbidden }
   /api/v1/auth/me:
     get:

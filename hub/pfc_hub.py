@@ -670,6 +670,38 @@ class PfcHub:
     def _web_auth_file(self) -> Path:
         return self.secrets_dir / "web_auth.json"
 
+    @staticmethod
+    def _normalize_web_accounts(data: Any) -> list[dict[str, Any]]:
+        """兼容旧版单账号 ``{username, salt, iterations, hash}`` 与新版 ``{accounts: [...]}``。"""
+        if not isinstance(data, dict):
+            return []
+        raw = data.get("accounts")
+        if not isinstance(raw, list):
+            if data.get("username") and data.get("hash") and data.get("salt"):
+                raw = [{"username": data.get("username"), "salt": data.get("salt"),
+                        "iterations": data.get("iterations") or 240_000,
+                        "hash": data.get("hash"), "updated_at": data.get("updated_at")}]
+            else:
+                raw = []
+        accounts: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("username") or "").strip()
+            key = name.lower()
+            if not name or key in seen or not item.get("hash") or not item.get("salt"):
+                continue
+            seen.add(key)
+            accounts.append({
+                "username": name,
+                "salt": str(item.get("salt")),
+                "iterations": int(item.get("iterations") or 240_000),
+                "hash": str(item.get("hash")),
+                "updated_at": item.get("updated_at"),
+            })
+        return accounts
+
     def _load_web_auth(self) -> dict[str, Any] | None:
         f = self._web_auth_file()
         if not f.exists():
@@ -678,9 +710,25 @@ class PfcHub:
             data = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
-        if not isinstance(data, dict) or not data.get("username") or not data.get("hash") or not data.get("salt"):
+        accounts = self._normalize_web_accounts(data)
+        if not accounts:
             return None
-        return data
+        updated = (data.get("updated_at") if isinstance(data, dict) else None) or max(
+            (a.get("updated_at") or "" for a in accounts), default="")
+        return {"accounts": accounts, "updated_at": updated}
+
+    def _save_web_accounts(self, accounts: list[dict[str, Any]]) -> str:
+        updated_at = now_iso()
+        record = {"accounts": accounts, "updated_at": updated_at}
+        f = self._web_auth_file()
+        tmp = f.with_name(f.name + ".tmp")
+        tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, f)
+        return updated_at
 
     def _web_session_by_token(self, token: str) -> dict[str, Any] | None:
         with self._connect() as conn:
@@ -704,14 +752,18 @@ class PfcHub:
 
     def web_auth_status(self) -> dict[str, Any]:
         stored = self._load_web_auth()
+        accounts = (stored or {}).get("accounts") or []
+        names = [a["username"] for a in accounts]
         return {
-            "configured": bool(stored),
-            "username": (stored or {}).get("username"),
+            "configured": bool(accounts),
+            "username": names[0] if names else None,
+            "usernames": names,
             "updated_at": (stored or {}).get("updated_at"),
             "login_url": "/m",
         }
 
     def set_web_password(self, username: str, password: str, actor: str = "admin") -> dict[str, Any]:
+        """新增或修改一个网页端账号（可多个账号并存，用户名不区分大小写）。"""
         username = str(username or "").strip()
         password = str(password or "")
         if not re.fullmatch(r"[A-Za-z0-9_.@\-]{1,32}", username):
@@ -727,44 +779,66 @@ class PfcHub:
             "hash": self._hash_web_password(password, salt, iterations),
             "updated_at": now_iso(),
         }
-        f = self._web_auth_file()
-        tmp = f.with_name(f.name + ".tmp")
-        tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp, f)
-        # 改密后吊销其它账号/旧会话，只保留本次之后新签发的会话
+        stored = self._load_web_auth()
+        accounts = [a for a in ((stored or {}).get("accounts") or []) if a["username"].lower() != username.lower()]
+        accounts.append(record)
+        accounts.sort(key=lambda a: a["username"].lower())
+        updated_at = self._save_web_accounts(accounts)
+        # 改密只吊销该账号的旧会话，其它账号不受影响
         with self._connect() as conn:
-            conn.execute("UPDATE web_sessions SET revoked_at=? WHERE revoked_at IS NULL", (now_iso(),))
+            conn.execute("UPDATE web_sessions SET revoked_at=? WHERE revoked_at IS NULL AND lower(username)=lower(?)",
+                         (now_iso(), username))
         self.audit(actor, "web.password.set", f"username={username}")
-        return {"ok": True, "configured": True, "username": username, "updated_at": record["updated_at"]}
+        return {"ok": True, "configured": True, "username": username,
+                "usernames": [a["username"] for a in accounts], "updated_at": updated_at}
+
+    def remove_web_account(self, username: str, actor: str = "admin") -> dict[str, Any]:
+        """删除一个网页端账号并吊销其会话（至少保留一个账号可直接再 PUT 设置）。"""
+        username = str(username or "").strip()
+        if not username:
+            raise HttpError(400, "invalid_request", "缺少 username")
+        stored = self._load_web_auth()
+        accounts = (stored or {}).get("accounts") or []
+        remaining = [a for a in accounts if a["username"].lower() != username.lower()]
+        if len(remaining) == len(accounts):
+            raise HttpError(404, "not_found", "账号不存在")
+        updated_at = self._save_web_accounts(remaining)
+        with self._connect() as conn:
+            conn.execute("UPDATE web_sessions SET revoked_at=? WHERE revoked_at IS NULL AND lower(username)=lower(?)",
+                         (now_iso(), username))
+        self.audit(actor, "web.account.remove", f"username={username}")
+        return {"ok": True, "configured": bool(remaining), "usernames": [a["username"] for a in remaining],
+                "updated_at": updated_at}
 
     def web_login(self, username: str, password: str, client_ip: str = "") -> dict[str, Any]:
         self.check_rate("web-login:" + (client_ip or "unknown"), 20)
         stored = self._load_web_auth()
-        if not stored:
+        accounts = (stored or {}).get("accounts") or []
+        if not accounts:
             raise HttpError(409, "web_login_not_configured", "服务器尚未设置网页登录账号密码，请先执行 pfc_hub.py --set-web-password 或调用 PUT /api/v1/web/password")
         username = str(username or "").strip()
         password = str(password or "")
-        iterations = int(stored.get("iterations") or 240_000)
-        candidate = self._hash_web_password(password, str(stored["salt"]), iterations)
-        user_ok = hmac.compare_digest(username.encode("utf-8"), str(stored["username"]).encode("utf-8")) if username else False
-        pass_ok = hmac.compare_digest(candidate, str(stored["hash"]))
+        matched = next((a for a in accounts if username and a["username"].lower() == username.lower()), None)
+        user_ok = matched is not None
+        pass_ok = False
+        if matched is not None:
+            iterations = int(matched.get("iterations") or 240_000)
+            candidate = self._hash_web_password(password, str(matched["salt"]), iterations)
+            pass_ok = hmac.compare_digest(candidate, str(matched["hash"]))
         if not (user_ok and pass_ok):
             self.audit("web", "web.login.fail", f"user={username[:32]}")
             raise HttpError(401, "invalid_credentials", "账号或密码不正确")
+        canonical = matched["username"]
         token = "pfc_web_" + secrets.token_hex(24)
         created = datetime.now(local_tz())
         expires = created + timedelta(days=30)
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO web_sessions(token_hash, username, created_at, expires_at, revoked_at) VALUES (?,?,?,?,NULL)",
-                (sha256_hex(token), username, created.isoformat(timespec="seconds"), expires.isoformat(timespec="seconds")),
+                (sha256_hex(token), canonical, created.isoformat(timespec="seconds"), expires.isoformat(timespec="seconds")),
             )
-        self.audit("web:" + username, "web.login.ok")
-        return {"ok": True, "token": token, "username": username, "role": "web",
+        self.audit("web:" + canonical, "web.login.ok")
+        return {"ok": True, "token": token, "username": canonical, "role": "web",
                 "expires_at": expires.isoformat(timespec="seconds")}
 
     def web_logout(self, token: str) -> dict[str, Any]:
@@ -2285,6 +2359,12 @@ class HubHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         try:
             path = urllib.parse.urlsplit(self.path).path
+            if path == "/api/v1/web/password":
+                auth = self._auth(admin=True)
+                actor = str(auth.get("device_id") or auth.get("actor") or "admin")
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                username = (q.get("username") or [""])[0]
+                return self._json(200, self.hub.remove_web_account(username, actor))
             if path == "/api/v1/plan-context":
                 self._auth(admin=True)
                 return self._json(200, self.hub.clear_plan_context())
@@ -2320,11 +2400,18 @@ def main() -> None:
     parser.add_argument("--no-demo-mode", action="store_true")
     parser.add_argument("--no-scheduler", action="store_true")
     parser.add_argument("--set-web-password", nargs=2, metavar=("USERNAME", "PASSWORD"),
-                        help="设置网页端登录账号密码后退出（写入 DATA/secrets/web_auth.json）")
+                        help="新增/修改一个网页端登录账号后退出（写入 DATA/secrets/web_auth.json，可多次执行配置多个账号）")
+    parser.add_argument("--remove-web-account", metavar="USERNAME",
+                        help="删除一个网页端登录账号并吊销其会话后退出")
     args = parser.parse_args()
     if args.set_web_password:
         hub = PfcHub(args.data, setup_secret=args.setup_secret, demo_mode=True)
         result = hub.set_web_password(args.set_web_password[0], args.set_web_password[1], actor="cli")
+        print(json.dumps(result, ensure_ascii=False))
+        return
+    if args.remove_web_account:
+        hub = PfcHub(args.data, setup_secret=args.setup_secret, demo_mode=True)
+        result = hub.remove_web_account(args.remove_web_account, actor="cli")
         print(json.dumps(result, ensure_ascii=False))
         return
     httpd, hub = create_server(args.host, args.port, args.data, args.setup_secret, not args.no_demo_mode)

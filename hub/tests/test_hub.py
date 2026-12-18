@@ -690,7 +690,7 @@ class MifitAdapterTests(unittest.TestCase):
         raw = auth_file.read_text(encoding="utf-8")
         self.assertNotIn("Pfc-Web-2026!", raw)
         stored = json.loads(raw)
-        self.assertGreaterEqual(stored["iterations"], 100000)
+        self.assertGreaterEqual(stored["accounts"][0]["iterations"], 100000)
         # 错误密码
         st, body = self.req("POST", "/api/v1/web/login", {"username": "lucas", "password": "wrong-password"})
         self.assertEqual(st, 401)
@@ -861,6 +861,63 @@ class MifitAdapterTests(unittest.TestCase):
             audits = conn.execute("SELECT action, detail FROM audit WHERE action='admin.reset' ORDER BY id DESC LIMIT 1").fetchone()
         self.assertIsNotNone(audits)
         self.assertIn('"scope": "data"', audits["detail"])
+
+    def test_22_web_multi_accounts(self):
+        """网页端支持多个账号（Nangua / Guoli 场景）：新增、各自登录、改密只吊销自己、删除即失效、兼容旧单账号文件。"""
+        for existing in ("lucas", "legacy"):
+            self.req("DELETE", f"/api/v1/web/password?username={existing}", None, self.admin)
+        st, body = self.req("PUT", "/api/v1/web/password", {"username": "Nangua", "password": "guaguaguoguo1998"}, self.admin)
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["usernames"], ["Nangua"])
+        st, body = self.req("PUT", "/api/v1/web/password", {"username": "Guoli", "password": "guaguaguoguo1998"}, self.admin)
+        self.assertEqual(st, 200, body)
+        self.assertEqual(sorted(body["usernames"]), ["Guoli", "Nangua"])
+        raw = (self.hub.secrets_dir / "web_auth.json").read_text(encoding="utf-8")
+        self.assertNotIn("guaguaguoguo1998", raw)
+        self.assertEqual(len(json.loads(raw)["accounts"]), 2)
+        st, status = self.req("GET", "/api/v1/web/auth")
+        self.assertTrue(status["configured"])
+        self.assertNotIn("Nangua", json.dumps(status, ensure_ascii=False))
+        # 两个账号都能登录（用户名大小写不敏感），各自会话独立
+        st, a = self.req("POST", "/api/v1/web/login", {"username": "Nangua", "password": "guaguaguoguo1998"})
+        self.assertEqual(st, 200, a)
+        self.assertEqual(a["username"], "Nangua")
+        st, b = self.req("POST", "/api/v1/web/login", {"username": "guoli", "password": "guaguaguoguo1998"})
+        self.assertEqual(st, 200, b)
+        self.assertEqual(b["username"], "Guoli")
+        self.assertNotEqual(a["token"], b["token"])
+        st, me = self.req("GET", "/api/v1/auth/me", token=b["token"])
+        self.assertEqual(me["auth"]["username"], "Guoli")
+        # 改 Nangua 密码：只吊销 Nangua 的旧会话，Guoli 仍有效
+        st, _ = self.req("PUT", "/api/v1/web/password", {"username": "Nangua", "password": "NewPass-2026!"}, self.admin)
+        self.assertEqual(st, 200)
+        st, _ = self.req("GET", "/api/v1/auth/me", token=a["token"])
+        self.assertEqual(st, 401)
+        st, _ = self.req("GET", "/api/v1/auth/me", token=b["token"])
+        self.assertEqual(st, 200)
+        st, _ = self.req("POST", "/api/v1/web/login", {"username": "Nangua", "password": "NewPass-2026!"})
+        self.assertEqual(st, 200)
+        # 删除 Guoli：其会话立即失效，无法再登录，Nangua 仍在
+        st, body = self.req("DELETE", "/api/v1/web/password?username=Guoli", None, self.admin)
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["usernames"], ["Nangua"])
+        st, _ = self.req("GET", "/api/v1/auth/me", token=b["token"])
+        self.assertEqual(st, 401)
+        st, _ = self.req("POST", "/api/v1/web/login", {"username": "Guoli", "password": "guaguaguoguo1998"})
+        self.assertEqual(st, 401)
+        st, _ = self.req("DELETE", "/api/v1/web/password?username=Guoli", None, self.admin)
+        self.assertEqual(st, 404)
+        st, _ = self.req("DELETE", "/api/v1/web/password?username=Nangua", None, None)
+        self.assertEqual(st, 401)
+        # 旧版单账号 web_auth.json 直接可用（自动兼容）
+        legacy_salt = "ab" * 16
+        legacy_hash = pfc_hub.PfcHub._hash_web_password("LegacyPass-1", legacy_salt, 1000)
+        (self.hub.secrets_dir / "web_auth.json").write_text(json.dumps(
+            {"username": "legacy", "salt": legacy_salt, "iterations": 1000, "hash": legacy_hash, "updated_at": "2026-12-18T00:00:00+08:00"}),
+            encoding="utf-8")
+        st, leg = self.req("POST", "/api/v1/web/login", {"username": "legacy", "password": "LegacyPass-1"})
+        self.assertEqual(st, 200, leg)
+        self.assertEqual(leg["username"], "legacy")
 
 
 FAKE_BRIDGE = r'''
