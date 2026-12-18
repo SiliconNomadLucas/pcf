@@ -149,7 +149,7 @@ paths:
         '409': { description: already_bootstrapped }
   /api/v1/pair/codes:
     post:
-      summary: 生成 6 位配对码（admin，10 分钟有效）
+      summary: 生成 6 位一次性配对码（admin 或已配对的 Obsidian 主人设备；10 分钟有效，新码使旧码失效）
       security: [{ bearerAuth: [] }]
       responses:
         '200': { description: code }

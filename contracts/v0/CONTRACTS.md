@@ -233,7 +233,7 @@
 ## 7. 安全与错误码
 
 - 首次 `POST /api/v1/bootstrap` 使用一次 `setup_secret`（env `PFC_SETUP_SECRET`）创建 owner 并返回 admin token，随后返回 `409 already_bootstrapped`。setup 接口关闭。
-- 配对码 6 位数字、10 分钟过期、5 次失败锁定；`POST /api/v1/pair/redeem` 换取设备 token（256-bit，仅存 SHA-256 哈希）；`DELETE /api/v1/devices/{id}` 立即生效。
+- 配对码 6 位数字、10 分钟过期、5 次失败锁定；`POST /api/v1/pair/codes` 允许 `admin` 或已配对的 `source=obsidian` 设备令牌调用（其它设备/网页令牌 `403 forbidden`，外部 Agent 令牌 `403 agent_scope_limited`），每次生成新码会自动使旧未使用码失效；`POST /api/v1/pair/redeem` 换取设备 token（256-bit，仅存 SHA-256 哈希）；`DELETE /api/v1/devices/{id}` 立即生效。
 - 除 `/health`、`/version`、`/web/auth`、`/web/login`、`/bootstrap`、`/pair/redeem`、静态前端与 `/openapi.json` 外，所有 `/api/v1/*` 需要 `Authorization: Bearer <token>`；支持设备令牌、admin 令牌与网页登录令牌。
 - 网页端账号密码登录（`/m` 与 `/`）：凭据存 `secrets/web_auth.json`（`{"accounts":[{username,salt,iterations,hash,updated_at}],updated_at}`，PBKDF2-HMAC-SHA256，16 字节随机盐，240000 次迭代，仅存哈希，600 权限；兼容旧版单账号 `{username,salt,iterations,hash}` 文件并自动识别），**支持多个账号并存**（如 `Nangua` 与 `Guoli`）：由 admin 通过 `PUT /api/v1/web/password {"username","password"}`（新增或修改该账号，用户名不区分大小写）或服务器命令 `python pfc_hub.py --set-web-password <账号> <密码>` 设置；`DELETE /api/v1/web/password?username=xxx`（admin）或 `--remove-web-account <账号>` 删除账号并吊销其会话；`GET /api/v1/web/auth` 公开接口只返回 `{configured}`（不暴露账号列表）。
 - `POST /api/v1/web/login {"username","password"}` 成功返回 `role=web` 的 `pfc_web_*` 会话令牌（30 天有效，库中只存 SHA-256），按 IP 20 次/分钟限流；错误返回 `401 invalid_credentials`，未设置凭据返回 `409 web_login_not_configured`。`POST /api/v1/web/logout` 吊销当前会话；修改某账号密码或删除账号只吊销该账号自己的旧会话，其它账号不受影响。
