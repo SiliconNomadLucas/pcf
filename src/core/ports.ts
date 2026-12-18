@@ -179,8 +179,10 @@ export interface PluginServices {
   readonly attachments?: AttachmentPort;
   /** 设置导出/导入备份（由 main.ts 注入）。 */
   readonly backup?: BackupPort;
-  /** 打开行程时间轴视图（由 main.ts 注入）。 */
+  /** 打开行程时间轴（由 main.ts 注入；主入口已改为在 Todo 视图主界面内切换）。 */
   readonly openTimeline?: () => void;
+  /** 在 Obsidian 中打开 Vault 内任意路径的 Markdown（如 PFC/user/README.md）。 */
+  readonly openVaultPath?: (path: string) => void | Promise<void>;
   /** 任务被时间轴/AI 提案写入后刷新已打开的 Todo 视图（由 main.ts 注入）。 */
   readonly refreshTaskViews?: () => void;
 }

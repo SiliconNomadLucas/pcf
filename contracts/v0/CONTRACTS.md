@@ -18,6 +18,7 @@
 | --- | --- | --- | --- |
 | 任务/项目/标签 | Obsidian 插件 | `PFC/Todo.md`、`PFC/items/*.md`、`PFC/projects/*.md`、`PFC/tags/*.md` | 既有 schema v2：`pfc_id` 稳定，Todo 任务行是结构权威，items `## 备注` 是备注权威 |
 | 行程时间轴日页 | Obsidian 插件 | `PFC/trace/YYYYMMDD.md` | 受管区块 `<!-- pfc:managed:start ... -->` 与用户区分离；哈希未变不重写；归档前脱敏（无坐标/通知正文/完整 URL/完整转写） |
+| AI 用户画像「关于我」 | Obsidian 插件 / 用户 / 经确认的 Agent（经 Vault 同步） | `PFC/user/README.md`、`10-profile.md`、`20-goals.md`、`30-preferences.md`、`40-routines.md`、`50-relationships.md`、`60-observations.md` | 固定 frontmatter `pfc_user / id / title / updated`；只写长期信息，事实与推测分开，观察带状态/日期/置信度/来源/依据；不记录密码/Key/证件等敏感信息；用户手改优先，外部更新冲突不覆盖 |
 | 原始事件/快照/时间轴/提醒/草稿 | Hub | `hub/data/pfc.sqlite` + `files/` | 事件 `event_id` 幂等；聚合失败保留上次成功并标 `stale`；不反写 Vault |
 | 提醒计划 | 插件生成并 `PUT /api/v1/reminders` | Hub | 全量替换指定设备/窗口未来 14 天计划；Android 只读；稍后提醒仅本地 |
 | Trace 归档输入 | 插件读 Hub `GET /timeline/{date}` | Vault | Hub 不可达时保留上次缓存并标 `stale`；历史日期优先读 Vault 归档 |
@@ -37,7 +38,16 @@
 - `## 用户备注`：用户可自由编辑；重写受管区块永不触碰该区。
 - 受管区块包裹为 `<!-- pfc:managed:start sha256=<hash> -->` … `<!-- pfc:managed:end -->`；hash 基于区块正文计算，未变化不重写。归档内容**脱敏**：地点只用标签、不含精确坐标；通知只留类别/条数/摘要；语音只留 120 字内摘要或截断转写；URL 去查询串。
 
-### 3.2 任务行
+### 3.2 `PFC/user/*.md`（AI 长期画像）
+
+- 目录：与任务文件同级的 `PFC/user/`（随自定义路径派生为 `<base>/user/`）；1 份 `README.md` 约定 + 6 份固定档案。
+- frontmatter：`pfc_user: 1`、`id`（`readme|profile|goals|preferences|routines|relationships|observations`）、`title`、`updated: YYYY-MM-DD`。
+- 正文小节固定骨架（如基本画像：身份与角色 / 当前阶段 / 长期方向 / 重要背景）；插件内编辑只改正文，保留 `pfc_user / id / title`，保存时更新 `updated`。
+- 观察格式：`- 待确认 · YYYY-MM-DD · 置信度：中 · 来源：timeline · 依据：PFC/trace/20261218.md · 观察内容`；待确认条数显示在「关于我」统计卡中。
+- 首开规则：目录内无任何画像文件时创建 README + 6 模板；已有任一文件时只读，不覆盖，不自动补回被删除的文件；文件监听防抖刷新，外部更新冲突保护。
+- 隐私：不记录密码、API Key、Token、证件号、银行卡、精确住址、完整聊天/录音原文。
+
+### 3.3 任务行
 
 保持 v0.1.0 schema v2 不变：标准 Markdown 复选框 + 行尾 `%% pfc: {...} %%`，备注在 `PFC/items/<id>.md` 的 `## 备注`。
 

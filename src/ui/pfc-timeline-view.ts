@@ -162,13 +162,15 @@ function clearNode(node: Element): void {
 }
 
 /**
- * 行程时间轴独立视图（v0.2）：
+ * 行程时间轴面板（可嵌入 PfcTodoView 右侧主区，也可由旧独立视图包装）：
  * - 从 PFC Hub 拉取 15 分钟聚合结果；成功后可按设置自动归档到 PFC/trace/YYYYMMDD.md；
  * - Hub 不可达时回退读取本地归档 Markdown；
  * - 只读视图，不修改任务文件；归档仅写受管区块，保留用户备注。
  */
-export class PfcTimelineView extends ItemView {
+export class PfcTimelinePanel {
   private services: PluginServices;
+  private embedded: boolean;
+  private hostEl: HTMLElement | null = null;
   private root: HTMLElement | null = null;
   private state: TimelineState;
   private onClickBound = (ev: MouseEvent): void => this.handleClick(ev);
@@ -179,9 +181,9 @@ export class PfcTimelineView extends ItemView {
   private winEl: Window | null = null;
   private aiCache = new Map<string, { proposals: AiProposal[]; generatedAt: number }>();
 
-  constructor(leaf: WorkspaceLeaf, services: PluginServices) {
-    super(leaf);
+  constructor(services: PluginServices, options: { embedded?: boolean } = {}) {
     this.services = services;
+    this.embedded = options.embedded === true;
     this.state = {
       date: localDateStr(),
       timeline: null,
@@ -200,22 +202,11 @@ export class PfcTimelineView extends ItemView {
     };
   }
 
-  override getViewType(): string {
-    return VIEW_TYPE_TIMELINE;
-  }
-
-  override getDisplayText(): string {
-    return '行程时间轴';
-  }
-
-  override getIcon(): string {
-    return 'activity';
-  }
-
-  override async onOpen(): Promise<void> {
+  async mount(host: HTMLElement): Promise<void> {
+    this.hostEl = host;
     this.state.disposed = false;
     this.buildShell();
-    const doc = this.contentEl.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+    const doc = host.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
     const win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : null);
     this.docEl = doc;
     this.winEl = win;
@@ -224,13 +215,15 @@ export class PfcTimelineView extends ItemView {
     await this.initialize();
   }
 
-  override async onClose(): Promise<void> {
+  destroy(): void {
     this.state.disposed = true;
     this.clearAutoTimer();
     this.docEl?.removeEventListener('visibilitychange', this.onVisibilityBound);
     this.winEl?.removeEventListener('focus', this.onFocusBound);
     this.root?.removeEventListener('click', this.onClickBound);
     this.root?.removeEventListener('input', this.onInputBound);
+    this.root = null;
+    this.hostEl = null;
     this.docEl = null;
     this.winEl = null;
   }
@@ -269,9 +262,14 @@ export class PfcTimelineView extends ItemView {
   }
 
   private buildShell(): void {
-    const doc = this.contentEl.ownerDocument ?? document;
-    this.contentEl.innerHTML = '';
-    const root = createEl(doc, 'div', { cls: 'pfc-timeline-view', attrs: { 'data-view': 'timeline' } });
+    const host = this.hostEl;
+    if (!host) return;
+    const doc = host.ownerDocument ?? document;
+    host.innerHTML = '';
+    const root = createEl(doc, 'div', {
+      cls: `pfc-timeline-view${this.embedded ? ' pfc-timeline-view--embedded' : ''}`,
+      attrs: { 'data-view': 'timeline' },
+    });
     this.root = root;
     root.addEventListener('click', this.onClickBound);
     root.addEventListener('input', this.onInputBound);
@@ -411,7 +409,7 @@ export class PfcTimelineView extends ItemView {
     footer.appendChild(apiText);
     root.appendChild(footer);
 
-    this.contentEl.appendChild(root);
+    host.appendChild(root);
   }
 
   private q<T extends HTMLElement = HTMLElement>(role: string): T | null {
@@ -1480,5 +1478,42 @@ export class PfcTimelineView extends ItemView {
     if (this.state.archiveText) {
       box.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-archive-status', text: this.state.archiveText }));
     }
+  }
+}
+
+/**
+ * 兼容旧工作区的独立时间轴视图包装：正常入口已改为嵌入 Todo 主界面，
+ * 不再主动创建此视图；保留注册仅用于读取旧布局与兼容既有测试。
+ */
+export class PfcTimelineView extends ItemView {
+  private services: PluginServices;
+  private panel: PfcTimelinePanel | null = null;
+
+  constructor(leaf: WorkspaceLeaf, services: PluginServices) {
+    super(leaf);
+    this.services = services;
+  }
+
+  override getViewType(): string {
+    return VIEW_TYPE_TIMELINE;
+  }
+
+  override getDisplayText(): string {
+    return '行程时间轴';
+  }
+
+  override getIcon(): string {
+    return 'activity';
+  }
+
+  override async onOpen(): Promise<void> {
+    this.contentEl.innerHTML = '';
+    this.panel = new PfcTimelinePanel(this.services, { embedded: false });
+    await this.panel.mount(this.contentEl);
+  }
+
+  override async onClose(): Promise<void> {
+    this.panel?.destroy();
+    this.panel = null;
   }
 }

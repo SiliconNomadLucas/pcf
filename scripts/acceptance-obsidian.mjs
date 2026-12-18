@@ -253,7 +253,7 @@ try {
     check('A2 空数据时显示空态说明与添加任务入口，且无已移除的 Shift+A 旧提示', prep.emptyText?.includes('今天没有任务') === true && prep.emptyText.includes('添加任务') && !prep.emptyText.includes('Shift+A'), prep.emptyText);
     check('A3 SP 布局骨架：侧栏 + 主区 + 绿色添加按钮，今日/收件箱/规划表/日程/全部等导航存在', prep.hasShell && prep.navLabels.includes('今天') && prep.navLabels.includes('收件箱') && prep.navLabels.includes('规划表') && prep.navLabels.includes('日程') && prep.navLabels.includes('全部'), JSON.stringify(prep.navLabels.slice(0, 12)));
     check('A4 顶栏仅保留加号/专注/计时/提醒/视图选项，无撤销/搜索/回收站，添加按钮提示无旧快捷键', JSON.stringify(prep.headerActions) === JSON.stringify(['open-add', 'open-focus', 'toggle-timer-selected', 'open-reminders', 'toggle-view-panel']) && !/Shift\+A/.test(`${prep.addButtonTitle}${prep.addButtonAria}`), JSON.stringify([prep.headerActions, prep.addButtonTitle, prep.addButtonAria]));
-    check('A5 侧栏页脚为搜索/回收站/设置，快捷键帮助旧入口不存在', JSON.stringify(prep.footerActions) === JSON.stringify(['open-search', 'open-recently-deleted', 'open-plugin-settings']) && !prep.hasShortcutHelp, JSON.stringify([prep.footerActions, prep.hasShortcutHelp]));
+    check('A5 侧栏页脚为搜索/回收站/关于我/设置，快捷键帮助旧入口不存在', JSON.stringify(prep.footerActions) === JSON.stringify(['open-search', 'open-recently-deleted', 'open-profile', 'open-plugin-settings']) && !prep.hasShortcutHelp, JSON.stringify([prep.footerActions, prep.hasShortcutHelp]));
     check('A6 默认标签已含高/中/低优先级且不含旧版「优先级」', ['高优先级', '中优先级', '低优先级', '重要', '紧急'].every((t) => prep.tagNames.includes(t)) && !prep.tagNames.includes('优先级'), prep.tagNames.join('|'));
     check('A7 初始夹具非任务内容未被插件改动，视图为活动叶子', prep.fileRaw === prep.fixture && prep.activeLeafIsView, JSON.stringify({ same: prep.fileRaw === prep.fixture, active: prep.activeLeafIsView }));
     check('A8 界面不显示“即将推出/未开发”占位功能与占位入口', prep.placeholders.length === 0 && prep.hasComingSoonText === false && prep.hasComingSoonSection === false, JSON.stringify({ placeholders: prep.placeholders, hasComingSoonText: prep.hasComingSoonText, hasComingSoonSection: prep.hasComingSoonSection }));
@@ -973,20 +973,25 @@ try {
       const a = window.__e2e;
       const app = window.app;
       const plugin = app.plugins.plugins['pfc-obsidian'];
+      const todoLeaf = app.workspace.getLeavesOfType('pfc-todo-view')[0];
+      if (todoLeaf) app.workspace.setActiveLeaf(todoLeaf, { focus: true });
       await plugin.services?.preferences?.updateSettings?.({ hubUrl: url, hubToken: token, hubAutoArchive: true });
       plugin.refreshForSettingsChange?.();
+      await a.sleep(250);
+      const todoLeavesBefore = app.workspace.getLeavesOfType('pfc-todo-view').length;
+      const allLeavesBefore = app.workspace.activeLeaf ? 1 : 0;
       await app.commands.executeCommandById('pfc-obsidian:open-timeline-view');
-      await a.sleep(600);
-      const leaf = app.workspace.getLeavesOfType('pfc-timeline-view')[0];
-      if (leaf) app.workspace.setActiveLeaf(leaf, { focus: true });
+      await a.sleep(500);
       const ok = await a.waitFor(() => {
-        const view = app.workspace.getLeavesOfType('pfc-timeline-view')[0]?.view;
-        const root = view?.contentEl;
-        return root && root.querySelector('[data-role="tl-status"]')?.textContent?.includes('Hub 在线') && root.querySelectorAll('.pfc-tl-row').length > 0;
+        const root = todoLeaf?.view?.contentEl;
+        return root && root.querySelector('.pfc-main[data-main-module="timeline"]') &&
+          root.querySelector('[data-role="tl-status"]')?.textContent?.includes('Hub 在线') &&
+          root.querySelectorAll('.pfc-tl-row').length > 0;
       }, 8000);
-      const view = app.workspace.getLeavesOfType('pfc-timeline-view')[0]?.view;
-      const root = view?.contentEl;
-      const selectedDate = view?.state?.date ?? null;
+      const root = todoLeaf?.view?.contentEl;
+      const main = root?.querySelector('.pfc-main');
+      const panel = todoLeaf?.view?.timelinePanel;
+      const selectedDate = panel?.state?.date ?? null;
       const rowCount = root?.querySelectorAll('.pfc-tl-row').length ?? 0;
       const summaryCards = root?.querySelectorAll('[data-role="tl-summary"] .pfc-tl-card').length ?? 0;
       const sourceRows = root?.querySelectorAll('[data-role="tl-sources"] .pfc-tl-source-row').length ?? 0;
@@ -995,19 +1000,23 @@ try {
       const archivePath = selectedDate ? `PFC/trace/${selectedDate.replace(/-/g, '')}.md` : '';
       const archiveRaw = archivePath ? await a.readFile(archivePath) : null;
       const archiveInfo = root?.querySelector('[data-role="tl-archive-info"]')?.textContent ?? '';
+      const timelineLeaves = app.workspace.getLeavesOfType('pfc-timeline-view').length;
+      const todoLeavesAfter = app.workspace.getLeavesOfType('pfc-todo-view').length;
+      const embeddedInMain = Boolean(main?.querySelector('.pfc-timeline-view.pfc-timeline-view--embedded'));
+      const taskToolbarHidden = !main?.querySelector('.pfc-toolbar');
       // 隐私模式
       root?.querySelector('[data-action="tl-privacy"]')?.click();
       await a.sleep(350);
-      const privacyText = view?.contentEl?.textContent ?? '';
-      const privacyActive = view?.contentEl?.querySelector('[data-action="tl-privacy"]')?.classList.contains('is-active') === true;
+      const privacyText = root?.textContent ?? '';
+      const privacyActive = root?.querySelector('[data-action="tl-privacy"]')?.classList.contains('is-active') === true;
       const privacyMasksLocation = privacyText.includes('地点已隐藏') && !privacyText.includes('深圳·家');
-      view?.contentEl?.querySelector('[data-action="tl-privacy"]')?.click();
+      root?.querySelector('[data-action="tl-privacy"]')?.click();
       await a.sleep(250);
       // 过滤：录音
-      view?.contentEl?.querySelector('[data-action="tl-filter"][data-filter="voice"]')?.click();
+      root?.querySelector('[data-action="tl-filter"][data-filter="voice"]')?.click();
       await a.sleep(300);
-      const voiceRows = view?.contentEl?.querySelectorAll('.pfc-tl-row[data-kind="voice"]').length ?? 0;
-      view?.contentEl?.querySelector('[data-action="tl-filter"][data-filter="all"]')?.click();
+      const voiceRows = root?.querySelectorAll('.pfc-tl-row[data-kind="voice"]').length ?? 0;
+      root?.querySelector('[data-action="tl-filter"][data-filter="all"]')?.click();
       await a.sleep(250);
       // 自动同步：新增任务后等待防抖推送（2s + 网络余量）
       const added = await plugin.services.taskStore.addTask({
@@ -1026,10 +1035,12 @@ try {
         archivePreservedNotes: typeof archiveRaw === 'string' && archiveRaw.includes('E2E 用户手写备注'),
         archiveInfo, privacyActive, privacyMasksLocation, voiceRows,
         syncTaskId: added.task.pfcId,
+        timelineLeaves, todoLeavesBefore, todoLeavesAfter, activeLeafIsTodo: app.workspace.activeLeaf === todoLeaf,
+        embeddedInMain, taskToolbarHidden, allLeavesBefore,
       };
     }, hubCreds.url, hubCreds.token, hubCreds.latestDate, tomorrow, due2));
     if (timelineFlow) {
-      check('J1 打开行程时间轴视图：从本地 Hub 拉取时间轴并展示摘要/时间轴/来源状态', timelineFlow.ok && timelineFlow.rowCount > 0 && timelineFlow.summaryCards === 6 && timelineFlow.sourceRows === 6 && /Hub 在线/.test(timelineFlow.statusText) && /数据截至/.test(timelineFlow.generatedText), JSON.stringify({ ok: timelineFlow.ok, rows: timelineFlow.rowCount, cards: timelineFlow.summaryCards, sources: timelineFlow.sourceRows, status: timelineFlow.statusText }));
+      check('J1 行程时间轴内嵌在 Todo 右侧主界面（同一标签页，不新建时间轴标签）：从本地 Hub 拉取并展示摘要/时间轴/来源状态', timelineFlow.ok && timelineFlow.embeddedInMain && timelineFlow.taskToolbarHidden && timelineFlow.timelineLeaves === 0 && timelineFlow.todoLeavesAfter === timelineFlow.todoLeavesBefore && timelineFlow.activeLeafIsTodo && timelineFlow.rowCount > 0 && timelineFlow.summaryCards === 6 && timelineFlow.sourceRows === 6 && /Hub 在线/.test(timelineFlow.statusText) && /数据截至/.test(timelineFlow.generatedText), JSON.stringify({ ok: timelineFlow.ok, embedded: timelineFlow.embeddedInMain, timelineLeaves: timelineFlow.timelineLeaves, todoLeaves: [timelineFlow.todoLeavesBefore, timelineFlow.todoLeavesAfter], activeTodo: timelineFlow.activeLeafIsTodo, rows: timelineFlow.rowCount, cards: timelineFlow.summaryCards, sources: timelineFlow.sourceRows, status: timelineFlow.statusText }));
       check('J2 自动归档到 PFC/trace/YYYYMMDD.md（受管区块 + 可读 Markdown），保留用户手写备注', timelineFlow.archiveHasManaged && timelineFlow.archiveHasHeading && timelineFlow.archivePreservedNotes && /已写入|无变化/.test(timelineFlow.archiveInfo), JSON.stringify({ date: timelineFlow.selectedDate, path: timelineFlow.archivePath, managed: timelineFlow.archiveHasManaged, heading: timelineFlow.archiveHasHeading, notes: timelineFlow.archivePreservedNotes, info: timelineFlow.archiveInfo }));
       check('J3 隐私模式隐藏地点/录音摘要，过滤芯片可筛选录音事件', timelineFlow.privacyActive && timelineFlow.privacyMasksLocation && timelineFlow.voiceRows >= 1, JSON.stringify({ active: timelineFlow.privacyActive, masked: timelineFlow.privacyMasksLocation, voiceRows: timelineFlow.voiceRows }));
       // J4：轮询 Hub 检查插件自动推送 reminders / plan-context（设备 token，白名单）
@@ -1062,6 +1073,74 @@ try {
     });
   }
 
+  // ============================================================ K. 关于我（PFC/user 用户画像）
+  const profileFlow = await attempt('K 关于我', async () => h.page(async (today) => {
+    const a = window.__e2e;
+    const app = window.app;
+    const leaf = app.workspace.getLeavesOfType('pfc-todo-view')[0];
+    if (leaf) app.workspace.setActiveLeaf(leaf, { focus: true });
+    await a.sleep(200);
+    const root = leaf?.view?.contentEl;
+    const todoLeavesBefore = app.workspace.getLeavesOfType('pfc-todo-view').length;
+    const timelineLeavesBefore = app.workspace.getLeavesOfType('pfc-timeline-view').length;
+    const footerOrder = Array.from(root.querySelectorAll('.pfc-sidebar__footer .pfc-sidebar__footer-item')).map(
+      (b) => b.querySelector('.pfc-nav-item__label')?.textContent ?? '',
+    );
+    root.querySelector('.pfc-sidebar__footer-item[data-action="open-profile"]')?.click();
+    const ready = await a.waitFor(() => {
+      const main = root?.querySelector('.pfc-main');
+      return main?.dataset.mainModule === 'profile' && root.querySelector('[data-role="profile-status"]')?.textContent?.includes('6 / 6');
+    }, 5000);
+    const main = root.querySelector('.pfc-main');
+    const profileView = main?.querySelector('.pfc-profile-view');
+    const initialized = await a.readFile('PFC/user/README.md') !== null &&
+      await a.readFile('PFC/user/10-profile.md') !== null &&
+      await a.readFile('PFC/user/60-observations.md') !== null;
+    const cardsAfterInit = root.querySelectorAll('.pfc-profile-card').length;
+    const initialBanner = root.querySelector('[data-role="profile-banner"]')?.textContent ?? '';
+    const sameLeaf = app.workspace.activeLeaf === leaf && app.workspace.getLeavesOfType('pfc-todo-view').length === todoLeavesBefore;
+    const noTimelineLeaf = app.workspace.getLeavesOfType('pfc-timeline-view').length === timelineLeavesBefore;
+    const footerProfileActive = root.querySelector('.pfc-sidebar__footer-item[data-action="open-profile"]')?.classList.contains('is-active') === true;
+    const toolbarHidden = !main?.querySelector('.pfc-toolbar');
+
+    // 外部写入（模拟同步/Agent 归档）：watcher 防抖刷新卡片与待确认统计
+    const profileRaw = `---\npfc_user: 1\nid: profile\ntitle: 基本画像\nupdated: ${today}\n---\n\n# 基本画像\n\n> 身份、角色、当前阶段与长期方向。\n\n## 身份与角色\n\n- 独立开发者，正在构建 PFC\n\n## 当前阶段\n\n- 打磨个人工作台\n`;
+    const obsRaw = `---\npfc_user: 1\nid: observations\ntitle: 观察与待确认\nupdated: ${today}\n---\n\n# 观察与待确认\n\n## 待确认\n\n- 待确认 · ${today} · 置信度：中 · 来源：timeline · 依据：PFC/trace/20261218.md · 上午精力通常更好\n`;
+    await app.vault.adapter.write('PFC/user/10-profile.md', profileRaw);
+    await app.vault.adapter.write('PFC/user/60-observations.md', obsRaw);
+    const externalSynced = await a.waitFor(() => {
+      const profileText = root.querySelector('[data-profile-id="profile"]')?.textContent ?? '';
+      const statsText = root.querySelector('[data-role="profile-stats"]')?.textContent ?? '';
+      return profileText.includes('独立开发者') && /1 条/.test(statsText);
+    }, 3000);
+
+    // UI 内联编辑保存
+    root.querySelector('.pfc-profile-card[data-profile-id="goals"] [data-action="profile-edit"]')?.click();
+    await a.sleep(300);
+    const editor = root.querySelector('[data-role="profile-editor"]');
+    a.setValue(editor, '## 长期目标\n\n- 建立稳定作息\n\n## 当前重点\n\n- 完成 PFC 用户画像模块');
+    root.querySelector('[data-action="profile-save"]')?.click();
+    const saved = await a.waitFor(() => (root.querySelector('[data-profile-id="goals"]')?.textContent ?? '').includes('建立稳定作息'), 4000);
+    const goalsRaw = await a.readFile('PFC/user/20-goals.md');
+    return {
+      ready, cardsAfterInit, initialized, initialBanner, footerOrder, sameLeaf, noTimelineLeaf, footerProfileActive,
+      toolbarHidden, externalSynced, saved, goalsRaw, today,
+      notice: root.querySelector('[data-role="profile-banner"]')?.textContent ?? '',
+    };
+  }, today));
+  if (profileFlow) {
+    check('K1 「关于我」入口位于回收站与设置之间，点击后在当前 Todo 标签页主区展示（不新建标签页）', profileFlow.ready && profileFlow.footerOrder.join(',') === '搜索,回收站,关于我,设置' && profileFlow.sameLeaf && profileFlow.noTimelineLeaf && profileFlow.footerProfileActive && profileFlow.toolbarHidden && profileFlow.cardsAfterInit === 6 && profileFlow.initialized && /已创建 PFC\/user 初始档案（7 个 Markdown 文件）/.test(profileFlow.initialBanner), JSON.stringify({ ready: profileFlow.ready, order: profileFlow.footerOrder, sameLeaf: profileFlow.sameLeaf, noTimelineLeaf: profileFlow.noTimelineLeaf, active: profileFlow.footerProfileActive, toolbarHidden: profileFlow.toolbarHidden, cards: profileFlow.cardsAfterInit, initialized: profileFlow.initialized, banner: profileFlow.initialBanner }));
+    check('K2 外部写入 PFC/user 后防抖刷新卡片与待确认统计；面板内编辑保存写回 Markdown 并保留 frontmatter', profileFlow.externalSynced && profileFlow.saved && /pfc_user: 1/.test(profileFlow.goalsRaw ?? '') && /id: goals/.test(profileFlow.goalsRaw ?? '') && new RegExp(`updated: ${profileFlow.today}`).test(profileFlow.goalsRaw ?? '') && /建立稳定作息/.test(profileFlow.goalsRaw ?? '') && /已保存到 PFC\/user\/20-goals\.md/.test(profileFlow.notice), JSON.stringify({ externalSynced: profileFlow.externalSynced, saved: profileFlow.saved, goalsHasFrontmatter: /id: goals/.test(profileFlow.goalsRaw ?? ''), notice: profileFlow.notice }));
+  }
+  await shot('current-09-profile.png');
+  await h.page(async () => {
+    const root = window.__e2e.root();
+    root?.querySelector('.pfc-nav-item[data-scope="today"]')?.click();
+    await new Promise((r) => setTimeout(r, 300));
+    const main = root?.querySelector('.pfc-main');
+    return main?.dataset.mainModule === 'tasks' && Boolean(main.querySelector('.pfc-toolbar'));
+  });
+
   // 卸载：停用后从临时 Vault 删除插件目录，确认 Markdown 仍完整
   const uninstall = await attempt('H 卸载', async () => {
     const rawBefore = h.page(() => window.__e2e.file());
@@ -1082,10 +1161,11 @@ try {
       if (!m) return false;
       try { return typeof JSON.parse(m[1]).pfc_id === 'string'; } catch { return false; }
     });
-    return { rawSame: rawAfter === rawWhileDisabled, rawChangedOnDisable: rawBefore !== rawWhileDisabled, taskCount: taskLines.length, metaValid, hasNotes: rawAfter.includes('# 验收备注') && rawAfter.includes('这是非任务手写行，不应被插件改动。'), hasSummary: rawAfter.includes(`## 完成一天 ${today}`) };
+    return { rawSame: rawAfter === rawWhileDisabled, rawChangedOnDisable: rawBefore !== rawWhileDisabled, taskCount: taskLines.length, metaValid, hasNotes: rawAfter.includes('# 验收备注') && rawAfter.includes('这是非任务手写行，不应被插件改动。'), hasSummary: rawAfter.includes(`## 完成一天 ${today}`), profileKept: fs.existsSync(path.join(h.vaultDir, 'PFC', 'user', '10-profile.md')) && fs.existsSync(path.join(h.vaultDir, 'PFC', 'user', 'README.md')) };
   });
   if (uninstall) {
     check('H6 删除插件目录（卸载）后任务文件未被删除/改写，仍为可读 Markdown 复选框清单', uninstall.rawSame && uninstall.taskCount >= 4 && uninstall.metaValid && uninstall.hasNotes && uninstall.hasSummary, JSON.stringify(uninstall));
+    check('H7 卸载插件后用户画像 PFC/user 下的 Markdown 仍完整保留', uninstall.profileKept, JSON.stringify({ profileKept: uninstall.profileKept }));
   }
 
   // ============================================================ I. 运行时错误 / 网络

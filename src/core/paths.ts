@@ -11,6 +11,8 @@ export interface PfcPaths {
   projectsDir: string;
   /** 标签实体文档目录 `PFC/tags`。 */
   tagsDir: string;
+  /** 用户画像目录 `PFC/user`（AI 对用户的长期认识）。 */
+  userDir: string;
 }
 
 export function normalizeVaultPath(input: string): string {
@@ -34,5 +36,6 @@ export function resolvePfcPaths(taskFilePath: string): PfcPaths {
     itemsDir: join('items'),
     projectsDir: join('projects'),
     tagsDir: join('tags'),
+    userDir: join('user'),
   };
 }

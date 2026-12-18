@@ -496,3 +496,10 @@ python desktop\pfc_desktop_agent.py --once --hub-url http://127.0.0.1:8765 --tok
 | Android APK | `0.2.0`；`release/PFC-Android-0.2.0.apk`（62,093 B，`ac691b73…`；versionCode 3） | 签名校验通过；UI 统一为浅色紫色主题（紫色主按钮/页签/Switch、四色统计、浅色状态栏、紫色脉冲启动图标）；模拟器 API 34 实测连接、权限 6/6、手动采集、提醒安排（到点通知）→清空 0 项无残留、无 FATAL |
 
 稳定版重点修复：远程看板子路径资源、Hub 每日备份与恢复、设备 ID 绑定、桌面配置/队列/状态/日志健壮性、Android 过期闹钟取消与版本统一。随后完成桌面与 Android UI 风格统一，对齐插件的浅色紫色卡片体系（详见验收记录第 4 节）。所有界面不显示“即将推出”占位；AI 仍默认关闭、零自动写入；Markdown 数据格式保持兼容。实体手机/国产 ROM 保活、Android 真实第三方通知正文采集、健康睡眠与自动录音仍为后续计划，详见验收记录第 4 节。
+
+## 2026-12-18 补充：AI 用户画像「关于我」与时间轴内嵌（版本仍为 0.2.0）
+
+- **关于我（`PFC/user`）**：新增长期画像模块，Markdown 固定为 `README.md`（Agent 更新约定）与 6 份档案：`10-profile.md` 基本画像、`20-goals.md` 目标与优先级、`30-preferences.md` 偏好与协作、`40-routines.md` 生活节律、`50-relationships.md` 关系与协作、`60-observations.md` 观察与待确认；frontmatter 固定 `pfc_user / id / title / updated`。首次打开且目录为空时创建模板；已有文件只读取不覆盖、不自动补回用户删除的文件；外部同步或 Agent 修改通过 Vault watcher 防抖刷新，编辑中不覆盖草稿，保存前检测外部更新冲突。
+- **入口与布局**：左侧栏页脚顺序为 搜索 → 回收站 → 关于我 → 设置；点击「关于我」停留在当前 Todo 标签页，由右侧主界面展示画像卡片（统计：已归档档案 x/6、最近更新、待确认观察），支持内联编辑保存与从磁盘刷新。
+- **行程时间轴内嵌**：点击侧栏「行程时间轴」不再新建 Obsidian 标签页，而是停在当前 Todo 标签页并切换右侧主界面；旧的独立时间轴标签会在布局就绪时自动关闭，兼容旧布局与既有测试的 `PfcTimelineView` 仅作薄包装保留。
+- **验证记录**：`npm run verify` **222/222** 通过 + 构建检查通过；真实 Obsidian 1.15.1 桌面端隔离 E2E **65/65、0 失败、0 运行/控制台错误**（K1–K2 覆盖关于我入口/同标签页/6 卡片/初始化/外部写入刷新/内联编辑写回；J1–J4 覆盖内嵌时间轴/归档/隐私/自动推送；H7 覆盖卸载后 `PFC/user` 仍保留）；截图 `acceptance/screenshots/current-08-timeline.png`（内嵌时间轴）与 `current-09-profile.png`（关于我）；详见 `acceptance/v0.2.0-stable-acceptance.md` 第 5 节。

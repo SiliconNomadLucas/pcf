@@ -52,6 +52,7 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
   private settingTab: PfcSettingTab | null = null;
   private fileRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private notesSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private profileRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingNotesSync = new Set<string>();
   private hubSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private hubSyncInFlight: Promise<void> | null = null;
@@ -180,6 +181,7 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       attachments,
       backup,
       openTaskItemFile: (pfcId: string) => this.openTaskItemFile(pfcId),
+      openVaultPath: (path: string) => this.openVaultPath(path, true),
       openTimeline: () => {
         void this.activateTimelineView();
       },
@@ -220,6 +222,8 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
     this.addSettingTab(this.settingTab);
 
     this.registerVaultEvents();
+    const ws = this.app.workspace as unknown as { onLayoutReady?: (cb: () => void) => void };
+    ws.onLayoutReady?.(() => this.closeLegacyTimelineLeaves());
     this.ready = true;
     this.scheduleHubSync(1200);
   }
@@ -238,6 +242,10 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       clearTimeout(this.notesSyncTimer);
       this.notesSyncTimer = null;
     }
+    if (this.profileRefreshTimer) {
+      clearTimeout(this.profileRefreshTimer);
+      this.profileRefreshTimer = null;
+    }
     this.pendingNotesSync.clear();
     // 视图随插件卸载由 Obsidian 回收；这里只清理本插件声明的叶子，避免残留空白页。
     this.app.workspace.detachLeavesOfType(VIEW_TYPE_TODO);
@@ -255,15 +263,34 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
     workspace.revealLeaf(leaf);
   }
 
-  /** 打开（或激活已有）行程时间轴视图。 */
+  /**
+   * 打开行程时间轴：停留在当前 Todo 标签页，用右侧主界面展示时间轴内容；
+   * 不再新建独立 Obsidian 标签页。旧版遗留的独立时间轴标签会被关闭。
+   */
   async activateTimelineView(): Promise<void> {
+    await this.activateView();
     const { workspace } = this.app;
-    let leaf: WorkspaceLeaf | null = workspace.getLeavesOfType(VIEW_TYPE_TIMELINE)[0] ?? null;
-    if (!leaf) {
-      leaf = workspace.getLeaf('tab');
-      await leaf.setViewState({ type: VIEW_TYPE_TIMELINE, active: true });
+    const leaf = workspace.getLeavesOfType(VIEW_TYPE_TODO)[0] ?? null;
+    const view = (leaf as unknown as { view?: PfcTodoView } | undefined)?.view;
+    if (view && typeof view.showModule === 'function') {
+      view.showModule('timeline');
     }
-    workspace.revealLeaf(leaf);
+    this.closeLegacyTimelineLeaves();
+  }
+
+  /** 关闭旧工作区可能残留的独立行程时间轴叶子，统一回收到 Todo 主界面。 */
+  private closeLegacyTimelineLeaves(): void {
+    const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_TIMELINE);
+    for (const leaf of leaves) {
+      const detach = (leaf as unknown as { detach?: () => void }).detach;
+      if (typeof detach === 'function') {
+        try {
+          detach.call(leaf);
+        } catch {
+          /* 旧叶子无法关闭时忽略 */
+        }
+      }
+    }
   }
 
   /**
@@ -445,7 +472,7 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
     await this.openVaultPath(path);
   }
 
-  private async openVaultPath(path: string): Promise<void> {
+  private async openVaultPath(path: string, newTab = false): Promise<void> {
     const vault = this.app.vault as unknown as { getAbstractFileByPath?: (p: string) => unknown };
     const file = vault.getAbstractFileByPath?.(path);
     if (!file) throw new Error(`文件不存在：${path}`);
@@ -453,13 +480,13 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       getLeaf?: (newLeaf?: boolean | 'tab' | 'split' | 'window') => unknown;
       openLinkText?: (linktext: string, sourcePath: string, newLeaf?: boolean) => Promise<void>;
     };
-    const leaf = workspace.getLeaf?.(false) as { openFile?: (f: unknown) => Promise<void> } | null | undefined;
+    const leaf = workspace.getLeaf?.(newTab ? 'tab' : false) as { openFile?: (f: unknown) => Promise<void> } | null | undefined;
     if (leaf && typeof leaf.openFile === 'function') {
       await leaf.openFile(file);
       return;
     }
     if (typeof workspace.openLinkText === 'function') {
-      await workspace.openLinkText(path, '', false);
+      await workspace.openLinkText(path, '', newTab);
     }
   }
 
@@ -604,6 +631,24 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       this.scheduleNotesMirrorSync(norm);
       return;
     }
+    // 用户画像 Markdown：外部编辑 / 同步 / Agent 写入后刷新「关于我」面板
+    if (paths.userDir && norm.startsWith(`${paths.userDir}/`)) {
+      this.scheduleProfileRefresh();
+    }
+  }
+
+  /** PFC/user 文件变化后防抖刷新已打开的「关于我」面板（编辑中不覆盖草稿）。 */
+  private scheduleProfileRefresh(): void {
+    if (this.profileRefreshTimer) clearTimeout(this.profileRefreshTimer);
+    this.profileRefreshTimer = setTimeout(() => {
+      this.profileRefreshTimer = null;
+      for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_TODO)) {
+        const view = (leaf as unknown as { view?: PfcTodoView } | undefined)?.view;
+        if (view && typeof view.refreshUserProfileIfOpen === 'function') {
+          void view.refreshUserProfileIfOpen();
+        }
+      }
+    }, 450);
   }
 
   private scheduleNotesMirrorSync(filePath: string): void {
@@ -775,6 +820,10 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
     if (oldNorm && isEntityPath(oldNorm)) {
       this.handleVaultPathEvent(oldNorm);
       return;
+    }
+    const userDir = paths.userDir;
+    if (userDir && ((newNorm && newNorm.startsWith(`${userDir}/`)) || (oldNorm && oldNorm.startsWith(`${userDir}/`)))) {
+      this.handleVaultPathEvent(newNorm || oldNorm);
     }
   }
 

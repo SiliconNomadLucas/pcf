@@ -187,6 +187,8 @@ import {
   type SnackbarState,
   type ViewSettingKey,
 } from './view-types';
+import { PfcTimelinePanel } from './pfc-timeline-view';
+import { PfcUserProfilePanel } from './pfc-user-profile-panel';
 import {
   ENTITY_ICON_LIBRARY,
   appendEntityIcon,
@@ -216,6 +218,12 @@ import { renderNotesMarkdown } from './notes-renderer';
 export class PfcTodoView extends ItemView {
   private rootEl: HTMLElement | null = null;
   private doc: Document | null = null;
+  /** 右侧主区当前模块：任务（默认）/ 行程时间轴 / 关于我；后两者都停留在原标签页内。 */
+  private mainModule: 'tasks' | 'timeline' | 'profile' = 'tasks';
+  private timelinePanel: PfcTimelinePanel | null = null;
+  private timelineHostEl: HTMLElement | null = null;
+  private profilePanel: PfcUserProfilePanel | null = null;
+  private profileHostEl: HTMLElement | null = null;
 
   private tasks: Task[] = [];
   private filter: ViewState = { scope: 'today', project: null, tag: null };
@@ -423,6 +431,82 @@ export class PfcTodoView extends ItemView {
   /** 切换任务文件后由插件更新服务注入（新路径 TaskFileStore）。 */
   setServices(services: PluginServices): void {
     this.services = services;
+    this.disposeTimelinePanel();
+    this.disposeProfilePanel();
+  }
+
+  /** 在当前标签页的右侧主区切换到指定模块（不新建 Obsidian 标签页）。 */
+  showModule(module: 'tasks' | 'timeline' | 'profile'): void {
+    if (this.mainModule === module) return;
+    if (module !== 'timeline') this.disposeTimelinePanel();
+    if (module !== 'profile') this.disposeProfilePanel();
+    this.mainModule = module;
+    this.mobileSidebarOpen = false;
+    this.contextMenu = null;
+    this.contextSubmenu = null;
+    this.boardMenu = null;
+    this.drawerId = null;
+    this.searchOpen = false;
+    this.viewPanelOpen = false;
+    this.addBarOpen = false;
+    this.addPanel = null;
+    this.finishDayOpen = false;
+    this.render();
+  }
+
+  private enterTasksModule(): void {
+    if (this.mainModule === 'tasks') return;
+    this.disposeTimelinePanel();
+    this.disposeProfilePanel();
+    this.mainModule = 'tasks';
+  }
+
+  private disposeTimelinePanel(): void {
+    this.timelinePanel?.destroy();
+    this.timelinePanel = null;
+    this.timelineHostEl?.remove();
+    this.timelineHostEl = null;
+  }
+
+  private disposeProfilePanel(): void {
+    this.profilePanel?.destroy();
+    this.profilePanel = null;
+    this.profileHostEl?.remove();
+    this.profileHostEl = null;
+  }
+
+  private ensureTimelineHost(doc: Document): HTMLElement {
+    if (!this.timelineHostEl) {
+      const host = createEl(doc, 'div', {
+        cls: 'pfc-module-host pfc-module-host--timeline',
+        attrs: { 'data-role': 'embedded-timeline', 'data-module': 'timeline' },
+      });
+      this.timelineHostEl = host;
+      const panel = new PfcTimelinePanel(this.services, { embedded: true });
+      this.timelinePanel = panel;
+      void panel.mount(host);
+    }
+    return this.timelineHostEl;
+  }
+
+  private ensureProfileHost(doc: Document): HTMLElement {
+    if (!this.profileHostEl) {
+      const host = createEl(doc, 'div', {
+        cls: 'pfc-module-host pfc-module-host--profile',
+        attrs: { 'data-role': 'embedded-profile', 'data-module': 'profile' },
+      });
+      this.profileHostEl = host;
+      const panel = new PfcUserProfilePanel(this.services);
+      this.profilePanel = panel;
+      void panel.mount(host);
+    }
+    return this.profileHostEl;
+  }
+
+  /** 文件监听触发：PFC/user 被同步或 Agent 更新时刷新「关于我」面板（编辑中保留草稿）。 */
+  async refreshUserProfileIfOpen(): Promise<void> {
+    if (this.mainModule !== 'profile' || !this.profilePanel) return;
+    await this.profilePanel.reloadFromDiskIfNotEditing();
   }
 
   /** 应用插件提供的最新任务快照并重绘（保留草稿/选中/抽屉等界面状态）。 */
@@ -529,6 +613,8 @@ export class PfcTodoView extends ItemView {
   }
 
   override async onClose(): Promise<void> {
+    this.disposeTimelinePanel();
+    this.disposeProfilePanel();
     const doc = this.doc;
     const root = this.rootEl;
     if (root) {
@@ -662,7 +748,18 @@ export class PfcTodoView extends ItemView {
     const shell = createEl(doc, 'div', { cls: 'pfc-shell' });
     shell.appendChild(this.renderSidebar(doc));
 
-    const main = createEl(doc, 'main', { cls: 'pfc-main' });
+    root.classList.toggle('is-module-view', this.mainModule !== 'tasks');
+    root.classList.toggle('is-module-timeline', this.mainModule === 'timeline');
+    root.classList.toggle('is-module-profile', this.mainModule === 'profile');
+    const main = createEl(doc, 'main', {
+      cls: `pfc-main${this.mainModule !== 'tasks' ? ' pfc-main--module' : ''}`,
+      attrs: { 'data-main-module': this.mainModule },
+    });
+    if (this.mainModule === 'timeline') {
+      main.appendChild(this.ensureTimelineHost(doc));
+    } else if (this.mainModule === 'profile') {
+      main.appendChild(this.ensureProfileHost(doc));
+    } else {
     main.appendChild(this.renderToolbar(doc, built, today));
     const reminders = this.renderReminders(doc);
     if (reminders) main.appendChild(reminders);
@@ -706,6 +803,7 @@ export class PfcTodoView extends ItemView {
         this.addBarEl = bar;
         main.appendChild(bar);
       }
+    }
     }
     shell.appendChild(main);
     root.appendChild(shell);
@@ -946,12 +1044,13 @@ export class PfcTodoView extends ItemView {
     nav.appendChild(this.renderNavItem(doc, { scope: 'planned', icon: 'calendar', label: '规划表' }));
     nav.appendChild(this.renderNavItem(doc, { scope: 'schedule', icon: 'clock', label: '日程' }));
     const timelineBtn = createEl(doc, 'button', {
-      cls: 'pfc-nav-item pfc-timeline-entry',
+      cls: `pfc-nav-item pfc-timeline-entry${this.mainModule === 'timeline' ? ' is-active' : ''}`,
       attrs: {
         type: 'button',
         'data-action': 'open-timeline',
         'aria-label': '行程时间轴',
-        title: '行程时间轴（PFC Hub / PFC/trace 归档）',
+        'aria-selected': this.mainModule === 'timeline' ? 'true' : 'false',
+        title: '行程时间轴（在当前标签页主界面打开）',
       },
     });
     timelineBtn.appendChild(createIcon(doc, 'activity'));
@@ -973,7 +1072,7 @@ export class PfcTodoView extends ItemView {
       }),
     );
     for (const board of this.boardCfgs()) {
-      const active = this.filter.scope === 'board' && activeBoard?.id === board.id;
+      const active = this.mainModule === 'tasks' && this.filter.scope === 'board' && activeBoard?.id === board.id;
       const row = createEl(doc, 'div', {
         cls: `pfc-view-row${active ? ' is-active' : ''}`,
         attrs: { 'data-view-row': board.id },
@@ -1038,7 +1137,7 @@ export class PfcTodoView extends ItemView {
       projectsByFolder.set(folderId, bucket);
     }
     const makeProjectButton = (project: string): HTMLElement => {
-      const active = this.filter.scope === 'project' && this.filter.project === project;
+      const active = this.mainModule === 'tasks' && this.filter.scope === 'project' && this.filter.project === project;
       const projectEntity = entityByName.get(project);
       const pStatus = projectStatus(projectEntity);
       const count = this.tasks.filter((t) => !t.done && t.project === project).length;
@@ -1164,7 +1263,7 @@ export class PfcTodoView extends ItemView {
       wrap.appendChild(toggle);
       const list = createEl(doc, 'div', { cls: 'pfc-sidebar__archived-list' });
       for (const entity of archivedEntities) {
-        const active = this.filter.scope === 'project' && this.filter.project === entity.name;
+        const active = this.mainModule === 'tasks' && this.filter.scope === 'project' && this.filter.project === entity.name;
         const done = entity.done === true;
         const count = this.tasks.filter((t) => !t.done && t.project === entity.name).length;
         const row = createEl(doc, 'div', {
@@ -1301,6 +1400,14 @@ export class PfcTodoView extends ItemView {
     const footer = createEl(doc, 'div', { cls: 'pfc-sidebar__footer' });
     footer.appendChild(this.renderSidebarFooterItem(doc, 'search', '搜索', 'open-search'));
     footer.appendChild(this.renderSidebarFooterItem(doc, 'trash-2', '回收站', 'open-recently-deleted'));
+    const profileBtn = this.renderSidebarFooterItem(doc, 'user-round', '关于我', 'open-profile');
+    if (this.mainModule === 'profile') {
+      profileBtn.classList.add('is-active');
+      profileBtn.setAttribute('aria-pressed', 'true');
+    }
+    profileBtn.setAttribute('title', '关于我 · AI 对你的认识（PFC/user）');
+    profileBtn.setAttribute('aria-label', '关于我 · AI 对你的认识');
+    footer.appendChild(profileBtn);
     footer.appendChild(this.renderSidebarFooterItem(doc, 'settings', '设置', 'open-plugin-settings'));
     aside.appendChild(footer);
     const currentWidth = clampSidebarWidth(this.settings().sidebarWidth ?? SIDEBAR_WIDTH_DEFAULT);
@@ -1327,7 +1434,7 @@ export class PfcTodoView extends ItemView {
     doc: Document,
     opts: { scope: ViewScope; icon: string; label: string; count?: number },
   ): HTMLElement {
-    const active = this.filter.scope === opts.scope;
+    const active = this.mainModule === 'tasks' && this.filter.scope === opts.scope;
     const btn = createEl(doc, 'button', {
       cls: `pfc-nav-item${active ? ' is-active' : ''}`,
       attrs: {
@@ -12361,6 +12468,7 @@ private renderTagDialog(doc: Document): HTMLElement {
     if (actionEl && this.rootEl?.contains(actionEl)) {
       const action = actionEl.dataset.action ?? '';
       if (action === 'select-board') {
+        this.enterTasksModule();
         const id = actionEl.dataset.boardId ?? '';
         this.filter = { scope: 'board', project: null, tag: null };
         this.activeBoardId = id;
@@ -12374,6 +12482,7 @@ private renderTagDialog(doc: Document): HTMLElement {
         return;
       }
       if (action === 'open-create-board') {
+        this.enterTasksModule();
         this.openCreateBoardEditor();
         return;
       }
@@ -13192,6 +13301,7 @@ private renderTagDialog(doc: Document): HTMLElement {
         return;
       }
       if (action === 'toggle-search') {
+        this.enterTasksModule();
         if (this.searchOpen) {
           this.searchOpen = false;
           this.searchQuery = '';
@@ -13203,6 +13313,7 @@ private renderTagDialog(doc: Document): HTMLElement {
         return;
       }
       if (action === 'open-search') {
+        this.enterTasksModule();
         this.searchOpen = true;
         this.focusAfterRender = '[data-role="search-input"]';
         this.render();
@@ -13563,6 +13674,7 @@ private renderTagDialog(doc: Document): HTMLElement {
         return;
       }
       if (action === 'select-project' || action === 'select-archived-project') {
+        this.enterTasksModule();
         const project = actionEl.dataset.project ?? '';
         if (this.filter.scope === 'project' && this.filter.project === project) {
           this.filter = { scope: 'today', project: null, tag: this.filter.tag };
@@ -13580,8 +13692,12 @@ private renderTagDialog(doc: Document): HTMLElement {
       if (action === 'select-tag') return;
       if (action === 'open-timeline') {
         this.mobileSidebarOpen = false;
-        this.services.openTimeline?.();
-        this.render();
+        this.showModule('timeline');
+        return;
+      }
+      if (action === 'open-profile') {
+        this.mobileSidebarOpen = false;
+        this.showModule('profile');
         return;
       }
       if (action === 'open-plugin-settings') {
@@ -13630,6 +13746,7 @@ private renderTagDialog(doc: Document): HTMLElement {
         return;
       }
       if (action === 'set-scope') {
+        this.enterTasksModule();
         const scope = actionEl.dataset.scope as ViewScope;
         this.filter = { scope, project: null, tag: this.filter.tag };
         this.mobileSidebarOpen = false;

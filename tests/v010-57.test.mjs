@@ -133,7 +133,12 @@ test('V010-57 顶栏移除搜索与回收站；回收站移到左下角侧栏页
     assert.ok(!headerUtils.includes('open-recently-deleted'), '顶栏不再有回收站按钮');
     const footer = root.querySelector('.pfc-sidebar__footer');
     const items = [...footer.querySelectorAll('.pfc-sidebar__footer-item')];
-    assert.deepEqual(items.map((b) => b.dataset.action), ['open-search', 'open-recently-deleted', 'open-plugin-settings']);
+    assert.deepEqual(items.map((b) => b.dataset.action), ['open-search', 'open-recently-deleted', 'open-profile', 'open-plugin-settings']);
+    assert.deepEqual(
+      items.map((b) => b.querySelector('.pfc-nav-item__label').textContent),
+      ['搜索', '回收站', '关于我', '设置'],
+      '「关于我」入口位于回收站与设置之间',
+    );
     const trashItem = footer.querySelector('.pfc-sidebar__footer-item[data-action="open-recently-deleted"]');
     assert.equal(trashItem.querySelector('.pfc-nav-item__label').textContent, '回收站');
     assert.ok(trashItem.querySelector('.svg-icon[data-icon="trash-2"]'), '回收站图标使用 trash-2');

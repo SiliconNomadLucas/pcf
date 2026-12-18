@@ -99,11 +99,11 @@ test('SP 布局：左侧栏导航/分区 + 头部标题与绿色添加按钮 + �
     assert.equal(sidebar.querySelector('.pfc-placeholders'), null, '侧栏不显示“即将推出”分区');
     assert.equal(sidebar.querySelectorAll('.pfc-placeholder-btn').length, 0);
 
-    // 页脚：搜索 / 回收站 / 设置
+    // 页脚：搜索 / 回收站 / 关于我 / 设置
     const footerLabels = Array.from(sidebar.querySelectorAll('.pfc-sidebar__footer .pfc-sidebar__footer-item')).map(
       (b) => b.querySelector('.pfc-nav-item__label').textContent,
     );
-    assert.deepEqual(footerLabels, ['搜索', '回收站', '设置']);
+    assert.deepEqual(footerLabels, ['搜索', '回收站', '关于我', '设置']);
 
     // 绿色按钮打开底部悬浮 Add bar，Enter 仍可连续添加；提交按钮可点击
     click(root.querySelector('.pfc-header__add'), win);
