@@ -316,6 +316,20 @@ class HubApiTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(any(a.get("action") == "admin.rotate" for a in audit["audit"]))
 
+    def test_09_mobile_pwa_auto_refresh_and_contract(self):
+        with urllib.request.urlopen(self.base + "/m", timeout=5) as resp:
+            html = resp.read().decode("utf-8")
+        self.assertIn("scheduleAutoRefresh", html)
+        self.assertIn("visibilitychange", html)
+        self.assertIn("pfc_mobile_tl_cache_v1", html)
+        self.assertIn("离线缓存", html)
+        self.assertIn("document.visibilityState", html)
+        root = Path(__file__).resolve().parents[2]
+        openapi = (root / "contracts" / "v0" / "openapi.yaml").read_text(encoding="utf-8")
+        for path in ("/api/v1/sources:", "/api/v1/sources/xiaomi/login/start:", "/api/v1/sources/weread/key:",
+                     "/api/v1/admin/rotate:", "/api/v1/admin/prune:"):
+            self.assertIn(path, openapi)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

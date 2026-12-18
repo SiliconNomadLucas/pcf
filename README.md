@@ -478,7 +478,7 @@ python desktop\pfc_desktop_agent.py --once --hub-url http://127.0.0.1:8765 --tok
 
 ### 验证记录（2026-12-18）
 
-- 验收证据（2026-12-18 阶段 3 补齐）：`npm run verify` **218/218** 通过（含 `tests/ai.test.mjs` 4 项、`tests/hub-sync.test.mjs` 3 项与刷新契约）；真实 Obsidian 桌面端隔离 E2E **62/62、0 运行/控制台错误**（J1–J4：时间轴拉取/归档保留备注/隐私过滤/自动推送白名单且不含备注）；`python hub\tests\test_hub.py` **8/8**；`pfcctl plan/sources/rotate/restore/repair` 本地实测通过并部署真实知识库。未完成边界与 ECS/Tauri/Android/定时 AI worker 说明见 `acceptance/v0.2-demo-acceptance.md`。
+- 验收证据（2026-12-18 阶段 3 补齐）：`npm run verify` **218/218** 通过（含 `tests/ai.test.mjs` 4 项、`tests/hub-sync.test.mjs` 3 项与刷新契约）；真实 Obsidian 桌面端隔离 E2E **62/62、0 运行/控制台错误**（J1–J4：时间轴拉取/归档保留备注/隐私过滤/自动推送白名单且不含备注）；`python hub\tests\test_hub.py` **9/9**；`pfcctl plan/sources/rotate/restore/repair` 本地实测通过并部署真实知识库。未完成边界与 ECS/Tauri/Android/定时 AI worker 说明见 `acceptance/v0.2-demo-acceptance.md`。
 - 真实 Obsidian 1.15.1 桌面端隔离 Vault E2E：**63/63、0 运行错误、0 控制台错误**；仅允许本地 Hub `127.0.0.1:8765` 请求（新增 J1 打开时间轴、J2 自动归档保留手写备注、J3 隐私模式与过滤）；截图 `acceptance/screenshots/current-08-timeline.png`；移动端未测试。
 - Hub：`python hub\tests\test_hub.py` → **5/5** 通过（含 CORS 预检断言）。
 - 工具链路：`pfcctl doctor/verify/status/brief/backup` 与 `pfc_agent_brief.py` 实测通过（重复运行幂等、用户备注保留）；桌面采集器对临时 Hub 真实采集当前前台窗口并 `ingest/batch` 成功（`window_focus` 进入时间轴，摘要 `usage=ok`）。

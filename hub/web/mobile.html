@@ -94,7 +94,16 @@
   const $ = (id) => document.getElementById(id);
   const pad = (n) => String(n).padStart(2, '0');
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
-  const state = { token: localStorage.getItem('pfc_dev_token') || '', deviceId: localStorage.getItem('pfc_dev_id') || '', date: new URLSearchParams(location.search).get('date') || today(), timeline: null };
+  const state = { token: localStorage.getItem('pfc_dev_token') || '', deviceId: localStorage.getItem('pfc_dev_id') || '', date: new URLSearchParams(location.search).get('date') || today(), timeline: null, autoTimer: null, refreshing: false };
+  const cacheKey = 'pfc_mobile_tl_cache_v1';
+  const readCache = () => { try { return JSON.parse(localStorage.getItem(cacheKey) || '{}') || {}; } catch { return {}; } };
+  const writeCache = (date, tl) => {
+    try {
+      const cache = readCache(); cache[date] = { timeline: tl, cached_at: new Date().toISOString() };
+      const dates = Object.keys(cache).sort(); while (dates.length > 14) delete cache[dates.shift()];
+      localStorage.setItem(cacheKey, JSON.stringify(cache));
+    } catch {}
+  };
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const toast = (msg) => { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t._timer); t._timer = setTimeout(() => t.style.display = 'none', 2200); };
   const hhmm = (iso) => { const d = new Date(iso); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
@@ -134,10 +143,44 @@
       }
     } catch (e) { $('timeline').innerHTML = `<div class="muted" style="padding:18px;text-align:center">加载失败：${esc(e.message)}</div>`; }
   }
-  async function loadTimeline(force = false) {
+  function clearAutoRefresh() { if (state.autoTimer) { clearTimeout(state.autoTimer); state.autoTimer = null; } }
+  function scheduleAutoRefresh() {
+    clearAutoRefresh();
+    const tl = state.timeline;
+    if (!tl || state.date !== today() || document.visibilityState !== 'visible') return;
+    const nextAt = new Date(tl.next_refresh_at).getTime();
+    const delay = tl.stale ? 15 * 60000 : Number.isFinite(nextAt) ? Math.max(10000, nextAt - Date.now() + 3000) : 15 * 60000;
+    state.autoTimer = setTimeout(() => {
+      state.autoTimer = null;
+      if (document.visibilityState === 'visible' && state.date === today() && !state.refreshing) loadTimeline(false, true);
+      else scheduleAutoRefresh();
+    }, delay);
+  }
+  async function loadTimeline(force = false, silent = false) {
     if (!state.token) return loadDaysOrDate();
-    const tl = await api(`/api/v1/timeline/${state.date}${force ? '?refresh=1' : ''}`);
-    state.timeline = tl; render();
+    if (state.refreshing) return;
+    state.refreshing = true;
+    const requestedDate = state.date;
+    try {
+      const tl = await api(`/api/v1/timeline/${requestedDate}${force ? '?refresh=1' : ''}`);
+      if (state.date !== requestedDate) return;
+      state.timeline = tl; writeCache(requestedDate, tl); render(); scheduleAutoRefresh();
+    } catch (e) {
+      const cached = readCache()[requestedDate]?.timeline;
+      if (state.date === requestedDate && cached) {
+        state.timeline = cached; render();
+        const stale = Object.assign({}, cached, { stale: true });
+        state.timeline = stale;
+        $('genLabel').textContent = `离线缓存 ${hhmm(cached.generated_at)} · 刷新失败 · stale`;
+        scheduleAutoRefresh();
+        if (!silent) toast(`刷新失败，显示缓存：${e.message}`);
+      } else if (!silent) {
+        $('timeline').innerHTML = `<div class="muted" style="padding:18px;text-align:center">加载失败：${esc(e.message)}</div>`;
+        toast(`刷新失败：${e.message}`);
+      }
+    } finally {
+      state.refreshing = false;
+    }
   }
   function render() {
     const tl = state.timeline; if (!tl) return;
@@ -184,9 +227,15 @@
     document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   }
   document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
-  $('prevDay').addEventListener('click', async () => { state.date = shift(state.date, -1); await loadTimeline(); });
-  $('nextDay').addEventListener('click', async () => { state.date = shift(state.date, 1); await loadTimeline(); });
-  $('refreshBtn').addEventListener('click', () => loadTimeline(true));
+  $('prevDay').addEventListener('click', async () => { clearAutoRefresh(); state.date = shift(state.date, -1); await loadTimeline(); });
+  $('nextDay').addEventListener('click', async () => { clearAutoRefresh(); state.date = shift(state.date, 1); await loadTimeline(); });
+  $('refreshBtn').addEventListener('click', () => loadTimeline(true, false));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') { clearAutoRefresh(); return; }
+    if (!state.timeline || state.date !== today()) return;
+    if (new Date(state.timeline.next_refresh_at).getTime() <= Date.now() + 3000) loadTimeline(false, true);
+    else scheduleAutoRefresh();
+  });
   $('pairBtn').addEventListener('click', pair);
   $('unpairBtn').addEventListener('click', () => { state.token = ''; state.deviceId = ''; localStorage.removeItem('pfc_dev_token'); localStorage.removeItem('pfc_dev_id'); setStatus(false, '未配对'); toast('已清除配对'); init(); });
   $('ingestBtn').addEventListener('click', ingest);

@@ -11,6 +11,18 @@ paths:
       summary: 健康检查（无需鉴权，只返回版本与状态）
       responses:
         '200': { description: ok }
+  /api/v1/version:
+    get:
+      summary: API 版本与契约版本（无需鉴权）
+      responses:
+        '200': { description: version }
+  /api/v1/auth/me:
+    get:
+      summary: 当前令牌身份与权限
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: auth }
+        '401': { description: unauthorized }
   /api/v1/bootstrap:
     post:
       summary: 使用一次性 setup_secret 初始化 owner 并返回 admin_token（仅首次）
@@ -141,16 +153,97 @@ paths:
       responses:
         '200': { description: saved }
   /api/v1/plan-context:
+    get:
+      summary: 读取白名单计划摘要
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: plan_context }
     put:
-      summary: 保存白名单计划摘要（不含坐标/通知正文/语音转写）
+      summary: 保存白名单计划摘要（已认证设备可写；不含坐标/通知正文/语音转写，≤64KB）
       security: [{ bearerAuth: [] }]
       responses:
         '200': { description: saved }
+        '400': { description: invalid_request }
+        '413': { description: payload_too_large }
     delete:
-      summary: 清除计划摘要
+      summary: 清除计划摘要（admin，审计）
       security: [{ bearerAuth: [] }]
       responses:
         '200': { description: cleared }
+  /api/v1/sources:
+    get:
+      summary: 数据源适配器状态（xiaomi/weread configured 与状态，不返回密钥）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: sources_and_adapters }
+  /api/v1/sources/xiaomi/login/start:
+    post:
+      summary: 开始小米登录会话（demo 返回 login_id/qr_text，10 分钟过期）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: login_session }
+        '501': { description: adapter_unavailable（非 demo） }
+  /api/v1/sources/xiaomi/login/status:
+    get:
+      summary: 查询小米登录会话状态
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: login_id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: login_session }
+  /api/v1/sources/xiaomi/login/confirm:
+    post:
+      summary: 确认小米登录（demo 写占位 session，不保存真实凭据）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [login_id]
+              properties:
+                login_id: { type: string }
+      responses:
+        '200': { description: login_success }
+  /api/v1/sources/weread/key:
+    put:
+      summary: 保存 WeRead API Key（只进不出，响应仅返回 ***last4；chmod 600）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [api_key]
+              properties:
+                api_key: { type: string, minLength: 8, maxLength: 256 }
+      responses:
+        '200': { description: saved_masked }
+        '400': { description: invalid_key }
+  /api/v1/sources/weread/test:
+    post:
+      summary: 测试 WeRead 连接（demo 返回 ok）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: source_status }
+  /api/v1/admin/rotate:
+    post:
+      summary: 轮换 admin 令牌（旧 token 立即失效，写审计）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: new_admin_token }
+        '403': { description: forbidden }
+  /api/v1/admin/prune:
+    post:
+      summary: 清理超过保留期的数据（admin；默认保留 90 天，PFC_RETENTION_DAYS 最小 7）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: pruned }
   /api/v1/agent/brief/{date}:
     post:
       summary: 生成规则/模型建议草稿（带 evidence，不自动写回）
