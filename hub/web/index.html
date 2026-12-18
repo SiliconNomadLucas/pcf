@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#ffffff" />
   <title>PFC · 我的一天与行程时间轴</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -10,9 +11,9 @@
   <div class="app-shell" id="app">
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark">P</div>
+        <div class="brand-mark" aria-hidden="true">P</div>
         <div>
-          <div class="brand-title">外置前额叶 <span>PFC</span></div>
+          <div class="brand-title">外置前额叶 PFC</div>
           <div class="brand-sub">我的一天 · 行程时间轴</div>
         </div>
       </div>
@@ -124,7 +125,7 @@
     </main>
 
     <footer class="footer">
-      <span>PFC Hub v0.2.0 · API v0.2.0 · 15 分钟自动刷新</span>
+      <span>PFC Hub v0.2.0 · API v0.2.0 · 每 15 分钟自动刷新</span>
       <span id="apiBaseText"></span>
     </footer>
   </div>
