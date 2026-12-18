@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (rel) => readFileSync(path.join(root, rel), 'utf8');
+
+test('Android 清单声明人声唤醒与持续足迹所需权限和前台服务', () => {
+  const manifest = read('android/AndroidManifest.xml');
+  for (const perm of [
+    'android.permission.RECORD_AUDIO',
+    'android.permission.ACCESS_BACKGROUND_LOCATION',
+    'android.permission.FOREGROUND_SERVICE',
+    'android.permission.FOREGROUND_SERVICE_LOCATION',
+    'android.permission.FOREGROUND_SERVICE_MICROPHONE',
+  ]) {
+    assert.ok(manifest.includes(perm), `Manifest 缺少权限 ${perm}`);
+  }
+  assert.match(manifest, /android:name="\.LocationTrackService"[\s\S]*?android:foregroundServiceType="location"/);
+  assert.match(manifest, /android:name="\.VoiceWakeService"[\s\S]*?android:foregroundServiceType="microphone"/);
+});
+
+test('人声唤醒服务：能量 VAD + 离线优先系统语音识别，只上传文字不上传音频', () => {
+  const src = read('android/src/cn/siliconnomad/pfc/VoiceWakeService.java');
+  assert.ok(src.includes('AudioRecord'), '应使用 AudioRecord 做人声能量检测');
+  assert.ok(src.includes('SpeechRecognizer.createOnDeviceSpeechRecognizer'), 'Android 12+ 优先设备端离线识别');
+  assert.ok(src.includes('EXTRA_PREFER_OFFLINE'), '系统识别声明离线优先');
+  assert.ok(src.includes('"voice.segment"'), '上传事件类型应为 voice.segment');
+  assert.ok(src.includes('"transcript"') && src.includes('"summary"'));
+  // Hub 禁止音频负载字段：源码不应出现这些 payload key
+  for (const forbidden of ['"audio"', '"audio_bytes"', '"audio_base64"', '"audioData"']) {
+    assert.ok(!src.includes(forbidden), `人声唤醒不得上传音频字段 ${forbidden}`);
+  }
+  assert.ok(src.includes('FOREGROUND_SERVICE_TYPE_MICROPHONE'), '应以前台麦克风服务运行');
+});
+
+test('持续足迹服务：停留心跳 + 出行分段（步行/骑行/驾车）+ 状态持久化', () => {
+  const src = read('android/src/cn/siliconnomad/pfc/LocationTrackService.java');
+  assert.ok(src.includes('requestLocationUpdates'), '应持续监听定位');
+  assert.ok(src.includes('STAY_HEARTBEAT_MS'), '停留应按心跳分段上报');
+  assert.ok(src.includes('TRIP_STILL_MS'), '静止判定到达');
+  assert.ok(src.includes('"mode"'), '出行事件需带 mode 字段供 Hub 识别 trip');
+  assert.ok(src.includes('步行') && src.includes('骑行') && src.includes('驾车'));
+  assert.ok(src.includes('"location"'), '事件类型应为 location');
+  assert.ok(src.includes('pfc_track_v1'), '状态持久化以便服务重启续接');
+  assert.ok(src.includes('FOREGROUND_SERVICE_TYPE_LOCATION'));
+});
+
+test('采集页提供持续记录开关与 8 项权限体检（新增后台定位/麦克风）', () => {
+  const src = read('android/src/cn/siliconnomad/pfc/MainActivity.java');
+  assert.ok(src.includes('持续记录足迹') && src.includes('人声唤醒自动转写'));
+  assert.ok(src.includes('后台定位') && src.includes('麦克风权限'));
+  assert.ok(src.includes('0/8'));
+  // 权限弹窗前先记录开启意图，授权回调后才会真正启动服务
+  const reqAudio = src.indexOf('requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO)');
+  const intentIdx = src.indexOf('AppConfig.setVoiceWakeEnabled(this, true);\n                    requestPermissions');
+  assert.ok(intentIdx > 0 && reqAudio > intentIdx);
+  const appConfig = read('android/src/cn/siliconnomad/pfc/AppConfig.java');
+  assert.ok(appConfig.includes('voiceWakeEnabled'));
+  assert.ok(appConfig.includes('locationTrackEnabled'));
+});
+
+test('周期采集在足迹服务运行时跳过单点定位避免重复上报', () => {
+  const tasks = read('android/src/cn/siliconnomad/pfc/Tasks.java');
+  assert.match(tasks, /LocationTrackService\.isRunning\(\) \? null : Collector\.collectLocation\(ctx\)/);
+  const boot = read('android/src/cn/siliconnomad/pfc/BootReceiver.java');
+  assert.ok(boot.includes('LocationTrackService.start') && boot.includes('VoiceWakeService.start'));
+});

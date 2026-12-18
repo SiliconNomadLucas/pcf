@@ -18,6 +18,10 @@ final class AppConfig {
     private static final String KEY_LAST_REMINDER_SYNC = "last_reminder_sync";
     private static final String KEY_PREPROVISION_CLEARED = "preprovision_cleared";
     private static final String KEY_SCHEDULED_REMINDERS = "scheduled_reminder_codes";
+    private static final String KEY_VOICE_WAKE = "voice_wake_enabled";
+    private static final String KEY_LOCATION_TRACK = "location_track_enabled";
+    private static final String KEY_VOICE_STATUS = "voice_status";
+    private static final String KEY_TRACK_STATUS = "track_status";
 
     private AppConfig() {}
 
@@ -142,4 +146,13 @@ final class AppConfig {
     static void setLastReminderSync(Context ctx, String value) { putString(ctx, KEY_LAST_REMINDER_SYNC, value); }
     static String scheduledReminderCodes(Context ctx) { return getString(ctx, KEY_SCHEDULED_REMINDERS, "[]"); }
     static void setScheduledReminderCodes(Context ctx, String value) { putString(ctx, KEY_SCHEDULED_REMINDERS, value); }
+    static boolean voiceWakeEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_VOICE_WAKE, false); }
+    static void setVoiceWakeEnabled(Context ctx, boolean enabled) { prefs(ctx).edit().putBoolean(KEY_VOICE_WAKE, enabled).apply(); }
+    /** 持续足迹记录默认开启（定位权限授予后由 App 前台启动服务）；可在采集页关闭。 */
+    static boolean locationTrackEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_LOCATION_TRACK, true); }
+    static void setLocationTrackEnabled(Context ctx, boolean enabled) { prefs(ctx).edit().putBoolean(KEY_LOCATION_TRACK, enabled).apply(); }
+    static String voiceStatus(Context ctx) { return getString(ctx, KEY_VOICE_STATUS, ""); }
+    static void setVoiceStatus(Context ctx, String value) { putString(ctx, KEY_VOICE_STATUS, value); }
+    static String trackStatus(Context ctx) { return getString(ctx, KEY_TRACK_STATUS, ""); }
+    static void setTrackStatus(Context ctx, String value) { putString(ctx, KEY_TRACK_STATUS, value); }
 }

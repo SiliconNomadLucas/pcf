@@ -244,7 +244,7 @@ final class Collector {
         return null;
     }
 
-    private static String reversePlace(Context ctx, double lat, double lon) {
+    static String reversePlace(Context ctx, double lat, double lon) {
         try {
             if (!Geocoder.isPresent()) return "手机定位";
             Geocoder geocoder = new Geocoder(ctx, Locale.CHINA);

@@ -75,6 +75,8 @@ public final class MainActivity extends android.app.Activity {
     private static final int C_FAINT = Color.parseColor("#A29EB3");
     private static final int REQ_LOCATION = 1001;
     private static final int REQ_NOTIFICATION = 1002;
+    private static final int REQ_AUDIO = 1003;
+    private static final int REQ_BG_LOCATION = 1004;
     private static final DateTimeFormatter HHMM = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter FULL_DATE = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA);
     private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_OFFSET_DATE_TIME;
@@ -107,6 +109,11 @@ public final class MainActivity extends android.app.Activity {
     private boolean deviceStatusBusy = false;
 
     private Switch autoSwitch;
+    private Switch trackSwitch;
+    private Switch voiceSwitch;
+    private TextView trackStatusText;
+    private TextView voiceStatusText;
+    private boolean bindingContinuous = false;
     private TextView autostartHint;
     private TextView collectStatusText;
     private TextView collectResultText;
@@ -139,6 +146,7 @@ public final class MainActivity extends android.app.Activity {
         @Override
         public void run() {
             refreshDeviceStatus();
+            refreshCollectPanel();
             handler.postDelayed(this, 15000L);
         }
     };
@@ -174,6 +182,7 @@ public final class MainActivity extends android.app.Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumeContinuousServices();
         refreshPermissions();
         refreshCollectPanel();
         refreshStatusView();
@@ -213,9 +222,39 @@ public final class MainActivity extends android.app.Activity {
         refreshPermissions();
         if (requestCode == REQ_LOCATION) {
             Toast.makeText(this, "定位权限已更新", Toast.LENGTH_SHORT).show();
+            resumeContinuousServices();
         } else if (requestCode == REQ_NOTIFICATION) {
             Toast.makeText(this, "通知权限已更新", Toast.LENGTH_SHORT).show();
+        } else if (requestCode == REQ_AUDIO) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                if (AppConfig.voiceWakeEnabled(this)) VoiceWakeService.start(this);
+                Toast.makeText(this, "麦克风权限已开启", Toast.LENGTH_SHORT).show();
+            } else {
+                AppConfig.setVoiceWakeEnabled(this, false);
+                Toast.makeText(this, "未授予麦克风权限，人声唤醒已关闭", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_BG_LOCATION) {
+            Toast.makeText(this, "后台定位权限已更新", Toast.LENGTH_SHORT).show();
+            resumeContinuousServices();
         }
+        refreshCollectPanel();
+    }
+
+    private void resumeContinuousServices() {
+        if (AppConfig.locationTrackEnabled(this) && Collector.hasLocationAccess(this)
+                && !LocationTrackService.isRunning()) {
+            LocationTrackService.start(this);
+        }
+        if (AppConfig.voiceWakeEnabled(this)
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                && !VoiceWakeService.isRunning()) {
+            VoiceWakeService.start(this);
+        }
+    }
+
+    private boolean hasBackgroundLocation() {
+        if (Build.VERSION.SDK_INT < 29) return true;
+        return checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
     // ---------------- layout helpers ----------------
@@ -654,6 +693,127 @@ public final class MainActivity extends android.app.Activity {
         autoCard.addView(lastReminderText);
         col.addView(autoCard);
 
+        // Continuous recording card: location track + voice wake
+        LinearLayout contCard = card();
+        contCard.addView(text("持续记录", 15f, C_TEXT, true));
+        TextView contSub = text("足迹与语音都在本机处理；只上传位置/地名与转写文字，不上传音频与原始轨迹文件。",
+                11f, C_MUTED, false);
+        LinearLayout.LayoutParams contSubLp = matchWrap();
+        contSubLp.setMargins(0, dp(4), 0, dp(8));
+        contSub.setLayoutParams(contSubLp);
+        contCard.addView(contSub);
+
+        LinearLayout trackRow = new LinearLayout(this);
+        trackRow.setOrientation(LinearLayout.HORIZONTAL);
+        trackRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout trackCol = new LinearLayout(this);
+        trackCol.setOrientation(LinearLayout.VERTICAL);
+        trackCol.setLayoutParams(weightParams(1f));
+        trackCol.addView(text("持续记录足迹", 13.5f, C_TEXT, true));
+        trackCol.addView(text("自动识别停留与出行（步行 / 骑行 / 驾车）", 11f, C_MUTED, false));
+        trackRow.addView(trackCol);
+        trackSwitch = new Switch(this);
+        trackSwitch.setThumbTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{C_PURPLE, Color.parseColor("#C9C3DA")}));
+        trackSwitch.setTrackTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{C_PURPLE_SOFT, Color.parseColor("#E5E1EE")}));
+        trackSwitch.setChecked(AppConfig.locationTrackEnabled(this));
+        trackSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (bindingContinuous) return;
+            AppConfig.setLocationTrackEnabled(this, isChecked);
+            if (isChecked) {
+                if (!Collector.hasLocationAccess(this)) {
+                    requestPermissions(new String[]{
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);
+                } else {
+                    if (AppConfig.trackStatus(this).isEmpty()) {
+                        AppConfig.setTrackStatus(this, "足迹记录已开启 · 等待首次定位");
+                    }
+                    LocationTrackService.start(this);
+                    Toast.makeText(this, "足迹记录已开启", Toast.LENGTH_SHORT).show();
+                }
+            } else {
+                LocationTrackService.stop(this);
+                Toast.makeText(this, "足迹记录已关闭", Toast.LENGTH_SHORT).show();
+            }
+            refreshCollectPanel();
+        });
+        trackRow.addView(trackSwitch);
+        contCard.addView(trackRow);
+        trackStatusText = text("", 11f, C_MUTED, false);
+        LinearLayout.LayoutParams trackLp = matchWrap();
+        trackLp.setMargins(0, dp(6), 0, 0);
+        trackStatusText.setLayoutParams(trackLp);
+        contCard.addView(trackStatusText);
+
+        LinearLayout.LayoutParams divLp = matchWrap();
+        divLp.setMargins(0, dp(10), 0, dp(10));
+        LinearLayout divWrap = new LinearLayout(this);
+        divWrap.setLayoutParams(divLp);
+        View divLine = new View(this);
+        divLine.setBackgroundColor(Color.parseColor("#ECE8F5"));
+        divLine.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+        divWrap.addView(divLine);
+        contCard.addView(divWrap);
+
+        LinearLayout voiceRow = new LinearLayout(this);
+        voiceRow.setOrientation(LinearLayout.HORIZONTAL);
+        voiceRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout voiceCol = new LinearLayout(this);
+        voiceCol.setOrientation(LinearLayout.VERTICAL);
+        voiceCol.setLayoutParams(weightParams(1f));
+        voiceCol.addView(text("人声唤醒自动转写", 13.5f, C_TEXT, true));
+        voiceCol.addView(text("默认关闭 · 检测到人声后本机识别为文字", 11f, C_MUTED, false));
+        voiceRow.addView(voiceCol);
+        voiceSwitch = new Switch(this);
+        voiceSwitch.setThumbTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{C_PURPLE, Color.parseColor("#C9C3DA")}));
+        voiceSwitch.setTrackTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{C_PURPLE_SOFT, Color.parseColor("#E5E1EE")}));
+        voiceSwitch.setChecked(AppConfig.voiceWakeEnabled(this));
+        voiceSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (bindingContinuous) return;
+            if (isChecked) {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    AppConfig.setVoiceWakeEnabled(this, true);
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
+                } else {
+                    AppConfig.setVoiceWakeEnabled(this, true);
+                    AppConfig.setVoiceStatus(this, "待机中 · 检测到人声后自动转写");
+                    VoiceWakeService.start(this);
+                    Toast.makeText(this, "人声唤醒已开启", Toast.LENGTH_SHORT).show();
+                }
+            } else {
+                AppConfig.setVoiceWakeEnabled(this, false);
+                VoiceWakeService.stop(this);
+                Toast.makeText(this, "人声唤醒已关闭", Toast.LENGTH_SHORT).show();
+            }
+            refreshCollectPanel();
+        });
+        voiceRow.addView(voiceSwitch);
+        contCard.addView(voiceRow);
+        voiceStatusText = text("", 11f, C_MUTED, false);
+        LinearLayout.LayoutParams voiceLp = matchWrap();
+        voiceLp.setMargins(0, dp(6), 0, 0);
+        voiceStatusText.setLayoutParams(voiceLp);
+        contCard.addView(voiceStatusText);
+
+        TextView contHint = text(
+                "足迹：20–60 秒定位采样；150 米内停留每 5 分钟记一段，离开后按速度识别步行 / 骑行 / 驾车，静止 5 分钟视为到达并保留地名。\n"
+                        + "人声：持续人声能量触发，系统离线语音识别（zh-CN，最长 20 秒）转成文字后上传。\n"
+                        + "锁屏持续记录需在权限体检里开启「后台定位」与「电池优化」。",
+                11f, C_MUTED, false);
+        LinearLayout.LayoutParams contHintLp = matchWrap();
+        contHintLp.setMargins(0, dp(8), 0, 0);
+        contHint.setLayoutParams(contHintLp);
+        contCard.addView(contHint);
+        col.addView(contCard);
+
         // Permissions card
         LinearLayout permCard = card();
         LinearLayout permHead = new LinearLayout(this);
@@ -662,7 +822,7 @@ public final class MainActivity extends android.app.Activity {
         TextView permTitle = text("权限体检", 15f, C_TEXT, true);
         permTitle.setLayoutParams(weightParams(1f));
         permHead.addView(permTitle);
-        permSummary = pill("0/6", false);
+        permSummary = pill("0/8", false);
         permHead.addView(permSummary);
         permCard.addView(permHead);
         TextView permHint = text("点击每一项可跳到对应的系统设置页，返回后自动复查。", 11f, C_MUTED, false);
@@ -683,7 +843,8 @@ public final class MainActivity extends android.app.Activity {
         infoCard.addView(text("采集范围与隐私", 15f, C_TEXT, true));
         TextView info = text(
                 "使用情况：仅聚合最近 15 分钟各应用前台时长，不读取输入内容。\n"
-                        + "定位：优先用系统最近位置（6 小时内），太旧或缺失时尝试获取一次当前定位，失败不上报。\n"
+                        + "定位：持续足迹记录 20–60 秒采样，按停留 / 出行分段上报地名与坐标（距离开车步行等），不上传原始轨迹文件。\n"
+                        + "语音：仅在开启「人声唤醒」后使用麦克风，系统离线识别为中文文字后上传摘要与转写文本，音频不保存、不上传。\n"
                         + "通知：仅微信、飞书、短信；验证码、支付、银行等敏感通知直接跳过，标题与正文在设备与 Hub 双重脱敏。\n"
                         + "离线队列：网络失败时事件加密排队（最多 300 条），恢复后自动补传。",
                 12f, C_MUTED, false);
@@ -1092,6 +1253,30 @@ public final class MainActivity extends android.app.Activity {
             autoSwitch.setChecked(AppConfig.autoCollect(this));
             bindingAuto = false;
         }
+        if (trackSwitch != null && voiceSwitch != null) {
+            bindingContinuous = true;
+            trackSwitch.setChecked(AppConfig.locationTrackEnabled(this));
+            voiceSwitch.setChecked(AppConfig.voiceWakeEnabled(this));
+            bindingContinuous = false;
+        }
+        if (trackStatusText != null) {
+            boolean on = AppConfig.locationTrackEnabled(this);
+            String st = AppConfig.trackStatus(this);
+            if (!on) trackStatusText.setText("足迹记录：已关闭");
+            else if (!Collector.hasLocationAccess(this)) trackStatusText.setText("足迹记录：等待定位权限（点击上方权限体检开启）");
+            else if (!LocationTrackService.isRunning() && (st == null || st.isEmpty()))
+                trackStatusText.setText("足迹记录：已开启，进入前台后启动服务");
+            else trackStatusText.setText((st == null || st.isEmpty() ? "服务运行中"
+                    : (st.startsWith("足迹记录") ? st : "足迹记录：" + st)));
+        }
+        if (voiceStatusText != null) {
+            boolean on = AppConfig.voiceWakeEnabled(this);
+            String st = AppConfig.voiceStatus(this);
+            if (!on) voiceStatusText.setText("人声唤醒：已关闭");
+            else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                voiceStatusText.setText("人声唤醒：等待麦克风权限");
+            else voiceStatusText.setText("人声唤醒：" + (st == null || st.isEmpty() ? "服务运行中" : st));
+        }
         if (collectStatusText != null) {
             long next = AppConfig.nextPeriodic(this);
             String suffix = "";
@@ -1217,11 +1402,28 @@ public final class MainActivity extends android.app.Activity {
                 openAppDetails();
             }
         }));
-        items.add(new PermItem("定位权限", "记录最近位置；太旧或缺失时尝试获取当前定位", location, () -> {
+        items.add(new PermItem("定位权限", "记录位置与停留 / 出行分段；太旧或缺失时尝试获取当前定位", location, () -> {
             if (!Collector.hasLocationAccess(this)) {
                 requestPermissions(new String[]{
                         Manifest.permission.ACCESS_FINE_LOCATION,
                         Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);
+            } else {
+                openAppDetails();
+            }
+        }));
+        items.add(new PermItem("后台定位", "锁屏 / 切后台时继续记录足迹；Android 11+ 需在应用详情里选择「始终允许」", hasBackgroundLocation(), () -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                openAppDetails();
+            } else if (Build.VERSION.SDK_INT == 29) {
+                requestPermissions(new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION}, REQ_BG_LOCATION);
+            } else {
+                openAppDetails();
+            }
+        }));
+        items.add(new PermItem("麦克风权限", "人声唤醒时本机转写为文字（不保存、不上传音频）",
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED, () -> {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
             } else {
                 openAppDetails();
             }

@@ -67,7 +67,8 @@ final class Tasks {
                 return out;
             }
             JSONArray usage = Collector.collectUsage(ctx);
-            JSONObject location = Collector.collectLocation(ctx);
+            // 持续足迹服务运行时由其负责停留/出行分段上报，周期任务不再重复上报单点位置
+            JSONObject location = LocationTrackService.isRunning() ? null : Collector.collectLocation(ctx);
             JSONArray events = new JSONArray();
             for (int i = 0; i < usage.length(); i++) events.put(usage.opt(i));
             if (location != null) events.put(location);
