@@ -292,25 +292,37 @@ test('时间轴「Agent 建议」：加载、接受写入、拒绝、同步失�
   }
 });
 
-test('侧栏行程时间轴入口：待确认 Agent 提案徽标显示与移除', async () => {
+test('侧栏行程时间轴入口：待确认 Agent 提案徽标显示、实时随决策更新与移除', async () => {
   const date = localDate();
   const originalFetch = globalThis.fetch;
   const ok = (body) => ({ ok: true, status: 200, json: async () => body });
-  let pendingCount = 2;
-  globalThis.fetch = async (url) => {
+  const mkAdvice = (i) => ({
+    id: `prop_badge_${i}`, kind: 'advice', task_id: null, title: `建议 ${i}`, rationale: '理由',
+    evidence: ['timeline:sleep'], patch: null, source: 'agent',
+    created_at: `${date}T09:00:00+08:00`, expires_at: FUTURE, status: 'pending',
+  });
+  const server = [mkAdvice(0), mkAdvice(1)];
+  const decisions = [];
+  globalThis.fetch = async (url, init = {}) => {
     const u = String(url);
+    const method = String(init.method || 'GET').toUpperCase();
+    if (u.includes('/api/v1/agent/proposals/') && u.endsWith('/decision') && method === 'POST') {
+      const id = decodeURIComponent(u.split('/proposals/')[1].split('/decision')[0]);
+      const target = server.find((p) => p.id === id);
+      if (!target) return { ok: false, status: 404, json: async () => ({ error: { message: '提案不存在' } }) };
+      const body = JSON.parse(String(init.body || '{}'));
+      target.status = body.decision;
+      decisions.push({ id, ...body });
+      return ok({ proposal: { ...target } });
+    }
     if (u.includes('/api/v1/agent/proposals')) {
-      const proposals = Array.from({ length: pendingCount }, (_, i) => ({
-        id: `prop_badge_${i}`, kind: 'advice', task_id: null, title: `建议 ${i}`, rationale: '理由',
-        evidence: ['timeline:sleep'], patch: null, source: 'agent',
-        created_at: `${date}T09:00:00+08:00`, expires_at: FUTURE, status: 'pending',
-      }));
-      return ok({ proposals, counts: { pending: pendingCount, applied: 0, rejected: 0, expired: 0 }, server_time: `${date}T10:00:00+08:00` });
+      const pending = server.filter((p) => p.status === 'pending');
+      return ok({ proposals: pending.map((p) => ({ ...p })), counts: { pending: pending.length, applied: 0, rejected: 0, expired: 0 }, server_time: `${date}T10:00:00+08:00` });
     }
     if (u.includes('/api/v1/agent/status')) {
       return ok({
         date, enabled: true, schedule: { enabled: true, hour: 6, minute: 30, label: '06:30', timezone: 'UTC+08:00' },
-        next_run_at: FUTURE, today_run: null, pending_proposals: pendingCount, server_time: `${date}T10:00:00+08:00`,
+        next_run_at: FUTURE, today_run: null, pending_proposals: server.filter((p) => p.status === 'pending').length, server_time: `${date}T10:00:00+08:00`,
       });
     }
     if (u.includes('/api/v1/status')) return ok({ server: { status: 'online' }, devices: [] });
@@ -324,18 +336,24 @@ test('侧栏行程时间轴入口：待确认 Agent 提案徽标显示与移除'
     });
     await flush(10);
     const doc = env.dom.window.document;
-    let btn = doc.querySelector('[data-action="open-timeline"]');
-    let badge = btn?.querySelector('[data-role="timeline-agent-badge"]');
-    assert.ok(badge, '有待确认提案时侧栏时间轴入口显示徽标');
-    assert.equal(badge.textContent, '2');
+    const badge = () => doc.querySelector('[data-action="open-timeline"] [data-role="timeline-agent-badge"]');
+    assert.ok(badge(), '有待确认提案时侧栏时间轴入口显示徽标');
+    assert.equal(badge().textContent, '2');
 
-    pendingCount = 0;
-    click(btn, env.win);
-    await flush(12);
-    btn = doc.querySelector('[data-action="open-timeline"]');
-    assert.ok(btn, '切到时间轴模块后侧栏入口仍在');
-    assert.equal(btn.querySelector('[data-role="timeline-agent-badge"]'), null, '待确认清零后徽标移除');
+    click(doc.querySelector('[data-action="open-timeline"]'), env.win);
+    await flush(14);
     assert.ok(doc.querySelector('[data-role="embedded-timeline"]'), '时间轴仍内嵌在当前标签页主界面');
+    assert.equal(doc.querySelectorAll('[data-agent-proposal-id]').length, 2);
+
+    click(doc.querySelector('[data-agent-proposal-id="prop_badge_0"] [data-action="tl-agent-reject"]'), env.win);
+    await flush(12);
+    assert.ok(decisions.some((d) => d.id === 'prop_badge_0' && d.decision === 'rejected'));
+    assert.equal(badge()?.textContent, '1', '在时间轴内拒绝后侧栏徽标立即从 2 变 1');
+
+    click(doc.querySelector('[data-agent-proposal-id="prop_badge_1"] [data-action="tl-agent-accept"]'), env.win);
+    await flush(12);
+    assert.ok(decisions.some((d) => d.id === 'prop_badge_1' && d.decision === 'applied'));
+    assert.equal(badge(), null, '待确认清零后徽标立即移除');
   } finally {
     globalThis.fetch = originalFetch;
     if (env) await env.cleanup();

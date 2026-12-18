@@ -482,6 +482,7 @@ export class PfcTodoView extends ItemView {
     this.disposeTimelinePanel();
     this.disposeProfilePanel();
     this.mainModule = 'tasks';
+    void this.refreshAgentPendingBadge();
   }
 
   private disposeTimelinePanel(): void {
@@ -505,7 +506,10 @@ export class PfcTodoView extends ItemView {
         attrs: { 'data-role': 'embedded-timeline', 'data-module': 'timeline' },
       });
       this.timelineHostEl = host;
-      const panel = new PfcTimelinePanel(this.services, { embedded: true });
+      const panel = new PfcTimelinePanel(this.services, {
+        embedded: true,
+        onAgentPendingChange: (count) => this.setAgentPendingCount(count),
+      });
       this.timelinePanel = panel;
       void panel.mount(host);
     }

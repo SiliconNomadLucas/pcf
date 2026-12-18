@@ -259,6 +259,7 @@ function clearNode(node: Element): void {
 export class PfcTimelinePanel {
   private services: PluginServices;
   private embedded: boolean;
+  private onAgentPendingChange?: (count: number) => void;
   private hostEl: HTMLElement | null = null;
   private root: HTMLElement | null = null;
   private state: TimelineState;
@@ -270,9 +271,10 @@ export class PfcTimelinePanel {
   private winEl: Window | null = null;
   private aiCache = new Map<string, { proposals: AiProposal[]; generatedAt: number }>();
 
-  constructor(services: PluginServices, options: { embedded?: boolean } = {}) {
+  constructor(services: PluginServices, options: { embedded?: boolean; onAgentPendingChange?: (count: number) => void } = {}) {
     this.services = services;
     this.embedded = options.embedded === true;
+    this.onAgentPendingChange = options.onAgentPendingChange;
     this.state = {
       date: localDateStr(),
       timeline: null,
@@ -1163,6 +1165,7 @@ export class PfcTimelinePanel {
         notice: manual ? '已刷新 Agent 建议' : this.state.agent.notice,
       };
       await this.syncPendingAgentDecisions();
+      this.notifyAgentPending(visible.length);
       this.renderAgentPanel();
     } catch (err) {
       if (this.state.disposed) return;
@@ -1262,12 +1265,14 @@ export class PfcTimelinePanel {
     const proposal = agent.proposals.find((p) => p.id === proposalId);
     if (!proposal) return;
     if (isAgentProposalExpired(proposal)) {
+      const remaining = agent.proposals.filter((p) => p.id !== proposalId);
       this.state.agent = {
         ...agent,
-        proposals: agent.proposals.filter((p) => p.id !== proposalId),
+        proposals: remaining,
         error: '提案已过期，已从列表移除。',
         notice: '',
       };
+      this.notifyAgentPending(remaining.length);
       this.renderAgentPanel();
       return;
     }
@@ -1278,13 +1283,15 @@ export class PfcTimelinePanel {
       return;
     }
     if (action === 'reject') {
+      const remaining = agent.proposals.filter((p) => p.id !== proposalId);
       this.state.agent = {
         ...agent,
-        proposals: agent.proposals.filter((p) => p.id !== proposalId),
+        proposals: remaining,
         decisions: { ...agent.decisions, [proposalId]: { status: 'rejected', synced: false, at: Date.now() } },
         error: '',
         notice: '已拒绝该建议（未修改任何文件）',
       };
+      this.notifyAgentPending(remaining.length);
       this.renderAgentPanel();
       await this.syncPendingAgentDecisions();
       if (!this.state.disposed) this.renderAgentPanel();
@@ -1328,18 +1335,28 @@ export class PfcTimelinePanel {
     }
     if (this.state.disposed) return;
     const cur = this.state.agent;
+    const remaining = cur.proposals.filter((p) => p.id !== proposalId);
     this.state.agent = {
       ...cur,
       busyId: '',
-      proposals: cur.proposals.filter((p) => p.id !== proposalId),
+      proposals: remaining,
       decisions: { ...cur.decisions, [proposalId]: { status: 'accepted', synced: false, at: Date.now() } },
       error: '',
       notice,
     };
+    this.notifyAgentPending(remaining.length);
     this.services.refreshTaskViews?.();
     await this.syncPendingAgentDecisions();
     if (this.state.disposed) return;
     this.renderAgentPanel();
+  }
+
+  private notifyAgentPending(count: number): void {
+    try {
+      this.onAgentPendingChange?.(count);
+    } catch {
+      // 宿主回调异常不应影响时间轴面板
+    }
   }
 
   private renderAgentPanel(): void {
