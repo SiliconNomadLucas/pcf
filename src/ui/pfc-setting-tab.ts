@@ -70,7 +70,7 @@ interface SectionOptions {
 }
 
 export class PfcSettingTab extends PluginSettingTab {
-  private pendingDanger: 'clear-tasks' | 'reset-all' | null = null;
+  private pendingDanger: 'clear-tasks' | 'reset-all' | 'reset-cloud' | null = null;
 
   constructor(
     app: App,
@@ -602,6 +602,14 @@ export class PfcSettingTab extends PluginSettingTab {
     );
     dataSection.appendChild(
       makeDangerRow(
+        '重置云端数据',
+        '清空 PFC Hub 上的云端数据（行程事件、时间轴、地图轨迹、每日快照、AI 草稿、提醒/计划摘要与数据源状态）；本机 Markdown 与设置不受影响。可在确认框里勾选“彻底重置”同时断开其它设备、网页登录与小米健康。此操作不可撤销。',
+        '重置云端…',
+        'reset-cloud-data',
+      ),
+    );
+    dataSection.appendChild(
+      makeDangerRow(
         '重置所有数据',
         '清空所有任务、项目、标签、文件夹、分组、看板、统计与回收站，恢复到初始数据状态（保留常规插件设置）；此操作不可撤销。',
         '全部重置',
@@ -928,16 +936,24 @@ export class PfcSettingTab extends PluginSettingTab {
   }
 
   private renderDangerConfirm(doc: Doc): HTMLElement {
-    const pending = this.pendingDanger as 'clear-tasks' | 'reset-all';
+    const pending = this.pendingDanger as 'clear-tasks' | 'reset-all' | 'reset-cloud';
     const layer = make(doc, 'div', 'pfc-settings__confirm');
     layer.setAttribute('data-role', 'settings-danger-confirm');
     layer.setAttribute('data-pending', pending);
     const card = make(doc, 'div', 'pfc-settings__confirm-card');
     card.setAttribute('role', 'dialog');
     card.setAttribute('aria-modal', 'true');
-    card.setAttribute('aria-label', pending === 'clear-tasks' ? '确认清空所有任务' : '确认重置所有数据');
+    card.setAttribute(
+      'aria-label',
+      pending === 'clear-tasks' ? '确认清空所有任务' : pending === 'reset-cloud' ? '确认重置云端数据' : '确认重置所有数据',
+    );
     card.appendChild(
-      make(doc, 'h3', 'pfc-settings__confirm-title', pending === 'clear-tasks' ? '清空所有任务' : '重置所有数据'),
+      make(
+        doc,
+        'h3',
+        'pfc-settings__confirm-title',
+        pending === 'clear-tasks' ? '清空所有任务' : pending === 'reset-cloud' ? '重置云端数据' : '重置所有数据',
+      ),
     );
     card.appendChild(
       make(
@@ -946,14 +962,33 @@ export class PfcSettingTab extends PluginSettingTab {
         'pfc-settings__confirm-desc',
         pending === 'clear-tasks'
           ? '删除所有任务（含独立 md 文件与回收站），保留项目、标签、文件夹与设置。此操作不可撤销，确认清空吗？'
-          : '即将重置所有数据（任务、项目、标签、文件夹、分组、看板、统计与回收站），此操作不可撤销。确认重置吗？',
+          : pending === 'reset-cloud'
+            ? '即将清空 PFC Hub 上的行程事件、时间轴、地图轨迹、每日快照、AI 草稿、提醒/计划摘要与数据源状态；本机 Obsidian 的 Markdown 与设置不会被删除。此操作不可撤销，确认重置吗？'
+            : '即将重置所有数据（任务、项目、标签、文件夹、分组、看板、统计与回收站），此操作不可撤销。确认重置吗？',
       ),
     );
+    if (pending === 'reset-cloud') {
+      const checkLabel = make(doc, 'label', 'pfc-settings__confirm-check');
+      const check = doc.createElement('input');
+      check.type = 'checkbox';
+      check.setAttribute('data-role', 'cloud-reset-full');
+      checkLabel.appendChild(check);
+      checkLabel.appendChild(
+        make(
+          doc,
+          'span',
+          '',
+          '彻底重置：同时吊销其它设备、网页登录会话并退出小米健康（其它设备需重新配对，网页需重新登录，小米需重新扫码）',
+        ),
+      );
+      card.appendChild(checkLabel);
+    }
     const actions = make(doc, 'div', 'pfc-settings__confirm-actions');
     const cancel = make(doc, 'button', 'pfc-btn', '取消');
     cancel.type = 'button';
     cancel.dataset.action = 'danger-cancel';
-    const confirm = make(doc, 'button', 'pfc-btn pfc-btn--danger', pending === 'clear-tasks' ? '确认清空' : '确认重置');
+    const confirmText = pending === 'clear-tasks' ? '确认清空' : pending === 'reset-cloud' ? '确认重置云端' : '确认重置';
+    const confirm = make(doc, 'button', 'pfc-btn pfc-btn--danger', confirmText);
     confirm.type = 'button';
     confirm.dataset.action = 'danger-confirm';
     actions.appendChild(cancel);
@@ -1093,8 +1128,8 @@ export class PfcSettingTab extends PluginSettingTab {
       }
       return;
     }
-    if (action === 'clear-all-tasks' || action === 'reset-all-data') {
-      this.pendingDanger = action === 'clear-all-tasks' ? 'clear-tasks' : 'reset-all';
+    if (action === 'clear-all-tasks' || action === 'reset-all-data' || action === 'reset-cloud-data') {
+      this.pendingDanger = action === 'clear-all-tasks' ? 'clear-tasks' : action === 'reset-cloud-data' ? 'reset-cloud' : 'reset-all';
       this.display();
       return;
     }
@@ -1113,6 +1148,20 @@ export class PfcSettingTab extends PluginSettingTab {
           const res = await this.host.clearAllTasks();
           this.display();
           this.setStatus(`已删除所有任务（${res.tasksDeleted} 条）`);
+        } else if (pending === 'reset-cloud') {
+          if (!this.host.resetCloudData) throw new Error('当前环境不支持重置云端数据');
+          const fullCheck = this.containerEl.querySelector('[data-role="cloud-reset-full"]') as HTMLInputElement | null;
+          const scope: 'data' | 'full' = fullCheck && fullCheck.checked ? 'full' : 'data';
+          const res = await this.host.resetCloudData(scope);
+          const removed = res?.removed ?? {};
+          const events = Number(removed.events ?? 0);
+          const days = Number(removed.timeline_days ?? 0);
+          this.display();
+          this.setStatus(
+            scope === 'full'
+              ? `云端数据已彻底重置（事件 ${events} · 时间轴 ${days} 天）；其它设备、网页登录已断开，小米健康需重新扫码`
+              : `云端数据已重置（事件 ${events} · 时间轴 ${days} 天）；本机 Markdown 未受影响`,
+          );
         } else {
           if (!this.host.resetAllData) throw new Error('当前环境不支持重置数据');
           await this.host.resetAllData();

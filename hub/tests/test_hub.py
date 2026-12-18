@@ -748,6 +748,120 @@ class MifitAdapterTests(unittest.TestCase):
         st, body = self.req("POST", "/api/v1/web/login", {"username": "lucas", "password": "Pfc-Web-2027!"})
         self.assertEqual(st, 200)
 
+    def test_21_reset_cloud_data(self):
+        def pair(name, source):
+            st, code = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+            self.assertEqual(st, 200, code)
+            st, dev = self.req("POST", "/api/v1/pair/redeem",
+                               {"code": code["code"], "device_name": name, "source": source})
+            self.assertEqual(st, 200, dev)
+            return dev
+
+        vault_dev = pair("测试 Obsidian", "obsidian")
+        phone_dev = pair("测试手机", "android")
+        now = datetime.now().astimezone()
+        day = now.date().isoformat()
+        events = [
+            {"event_id": f"rst-{i}", "type": "location", "ts": (now - timedelta(minutes=30 - i)).isoformat(),
+             "source": "android", "payload": {"place": "家", "lat": 22.54, "lon": 114.05}}
+            for i in range(3)
+        ]
+        st, res = self.req("POST", "/api/v1/ingest/batch", {"events": events}, self.admin)
+        self.assertEqual(st, 200, res)
+        st, _ = self.req("GET", f"/api/v1/timeline/{day}", token=self.admin)
+        self.assertEqual(st, 200)
+        st, _ = self.req("PUT", "/api/v1/reminders",
+                         {"window_start": day + "T00:00:00+08:00", "window_end": day + "T23:59:59+08:00", "items": []},
+                         self.admin)
+        self.assertEqual(st, 200)
+        st, _ = self.req("PUT", "/api/v1/plan-context", {"tasks": [], "projects": [], "tags": []}, self.admin)
+        self.assertEqual(st, 200)
+        st, _ = self.req("POST", f"/api/v1/agent/brief/{day}", {"kind": "rule"}, self.admin)
+        self.assertEqual(st, 200)
+        # 网页会话 + 小米健康会话
+        st, _ = self.req("PUT", "/api/v1/web/password", {"username": "lucas", "password": "Reset-Check-2026!"}, self.admin)
+        self.assertEqual(st, 200)
+        st, wlogin = self.req("POST", "/api/v1/web/login", {"username": "lucas", "password": "Reset-Check-2026!"})
+        self.assertEqual(st, 200, wlogin)
+        web_token = wlogin["token"]
+        (self.hub.secrets_dir / "xiaomi_session.json").write_text(json.dumps({"adapter": "mifit"}), encoding="utf-8")
+        (self.hub.mifit_dir / "session.json").write_text("{}", encoding="utf-8")
+        self.assertTrue(list(self.hub.files_dir.glob("*.json")), "时间轴归档文件已生成")
+
+        def rows(table):
+            with self.hub._connect() as conn:
+                return conn.execute(f"SELECT COUNT(*) c FROM {table}").fetchone()["c"]
+
+        # 权限：无效/手机/web 令牌都拒绝；非法 scope 400
+        st, _ = self.req("POST", "/api/v1/admin/reset", {"scope": "data"})
+        self.assertEqual(st, 401)
+        st, _ = self.req("POST", "/api/v1/admin/reset", {"scope": "data"}, phone_dev["device_token"])
+        self.assertEqual(st, 403)
+        st, _ = self.req("POST", "/api/v1/admin/reset", {"scope": "data"}, web_token)
+        self.assertEqual(st, 403)
+        st, _ = self.req("POST", "/api/v1/admin/reset", {"scope": "everything"}, vault_dev["device_token"])
+        self.assertEqual(st, 400)
+        self.assertGreater(rows("events"), 0, "非法请求不应清数据")
+
+        # scope=data：清空事件与衍生数据；设备/网页会话/小米会话保留
+        st, body = self.req("POST", "/api/v1/admin/reset", {"scope": "data"}, vault_dev["device_token"])
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["scope"], "data")
+        for table in ("events", "timeline_days", "daily_snapshots", "drafts", "reminders", "plan_context", "source_status"):
+            self.assertEqual(rows(table), 0, f"{table} 应被清空")
+        self.assertEqual(list(self.hub.files_dir.glob("*.json")), [])
+        self.assertGreaterEqual(body["removed"]["events"], 3)
+        self.assertGreaterEqual(body["removed"]["timeline_days"], 1)
+        self.assertGreaterEqual(body["removed"]["files"], 1)
+        self.assertTrue((self.hub.secrets_dir / "xiaomi_session.json").exists())
+        self.assertTrue((self.hub.mifit_dir / "session.json").exists())
+        st, me = self.req("GET", "/api/v1/auth/me", token=web_token)
+        self.assertEqual(st, 200, me)
+        st, me = self.req("GET", "/api/v1/auth/me", token=phone_dev["device_token"])
+        self.assertEqual(st, 200, me)
+        st, tl = self.req("GET", f"/api/v1/timeline/{day}", token=vault_dev["device_token"])
+        self.assertEqual(st, 200, tl)
+        self.assertEqual(tl["items"], [], "重置后时间轴为空")
+        st, devs = self.req("GET", "/api/v1/devices", token=self.admin)
+        self.assertEqual([d["revoked_at"] for d in devs["devices"] if d["id"] in (vault_dev["device_id"], phone_dev["device_id"])],
+                         [None, None])
+
+        # 再写入一些数据，然后用 scope=full
+        st, res = self.req("POST", "/api/v1/ingest/batch", {"events": events}, self.admin)
+        self.assertEqual(st, 200, res)
+        st, _ = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+        self.assertEqual(st, 200)
+        self.req("POST", f"/api/v1/agent/brief/{day}", {"kind": "rule"}, self.admin)
+        st, body = self.req("POST", "/api/v1/admin/reset", {"scope": "full"}, vault_dev["device_token"])
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["scope"], "full")
+        self.assertGreaterEqual(body["removed"]["devices_revoked"], 1)
+        self.assertGreaterEqual(body["removed"]["web_sessions_revoked"], 1)
+        self.assertEqual(body["removed"]["xiaomi_session"], 1)
+        for table in ("events", "timeline_days", "daily_snapshots", "drafts", "reminders", "plan_context",
+                      "source_status", "pairing_codes", "source_sessions"):
+            self.assertEqual(rows(table), 0, f"{table} 应被清空")
+        self.assertFalse((self.hub.secrets_dir / "xiaomi_session.json").exists())
+        self.assertFalse((self.hub.mifit_dir / "session.json").exists())
+        # 调用方（Obsidian 插件）令牌仍有效，其它设备与网页会话被吊销
+        st, me = self.req("GET", "/api/v1/auth/me", token=vault_dev["device_token"])
+        self.assertEqual(st, 200, me)
+        self.assertEqual(me["auth"]["role"], "device")
+        st, _ = self.req("GET", "/api/v1/auth/me", token=phone_dev["device_token"])
+        self.assertEqual(st, 401)
+        st, _ = self.req("GET", "/api/v1/timeline/" + day, token=web_token)
+        self.assertEqual(st, 401)
+        st, me = self.req("GET", "/api/v1/auth/me", token=self.admin)
+        self.assertEqual(st, 200, me)
+        # admin 也可调用；审计记录存在
+        st, body = self.req("POST", "/api/v1/admin/reset", {"scope": "data"}, self.admin)
+        self.assertEqual(st, 200, body)
+        with self.hub._connect() as conn:
+            audits = conn.execute("SELECT action, detail FROM audit WHERE action='admin.reset' ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertIsNotNone(audits)
+        self.assertIn('"scope": "data"', audits["detail"])
+
 
 FAKE_BRIDGE = r'''
 import argparse, json, sys

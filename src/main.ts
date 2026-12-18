@@ -2,6 +2,7 @@ import { Plugin, type WorkspaceLeaf } from 'obsidian';
 import { COMMAND_OPEN_TIMELINE, COMMAND_OPEN_TODO, PLUGIN_ID, VIEW_TYPE_TIMELINE, VIEW_TYPE_TODO } from './core/constants';
 import { normalizeVaultPath, resolvePfcPaths } from './core/paths';
 import { buildPlanContextPayload, buildRemindersPayload, pushHubPlanSync } from './core/hub-sync';
+import { resetCloudData as resetHubCloudData } from './core/data-source';
 import type { AttachmentPort, BackupPort, PluginServices, TaskStorePort } from './core/ports';
 import {
   FILE_REFRESH_DEBOUNCE_MS,
@@ -584,6 +585,20 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       if (view && typeof view.applySnapshot === 'function') view.applySnapshot(res.snapshot);
       else if (view && typeof view.renderNow === 'function') view.renderNow();
     }
+  }
+
+  /** 设置页「重置云端数据」：调用 Hub /api/v1/admin/reset（不可撤销），成功后刷新打开的时间轴模块。 */
+  async resetCloudData(scope: 'data' | 'full'): Promise<{ scope: string; removed: Record<string, number> }> {
+    const settings = this.services.preferences.getSettings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      throw new Error('请先在「行程时间轴（PFC Hub）」填写 Hub 地址与设备 Token');
+    }
+    const res = await resetHubCloudData(settings.hubUrl, settings.hubToken, scope);
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_TODO)) {
+      const view = (leaf as unknown as { view?: PfcTodoView } | undefined)?.view;
+      if (view && typeof view.refreshTimelineModule === 'function') view.refreshTimelineModule();
+    }
+    return { scope: String(res.scope || scope), removed: res.removed ?? {} };
   }
 
   /** 设置变化后由外部调用：刷新已打开视图。 */

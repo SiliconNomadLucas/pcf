@@ -272,6 +272,15 @@ export class PfcTimelinePanel {
     this.winEl = null;
   }
 
+  /** 外部触发（如云端数据被重置后）：丢弃当前视图缓存并强制重新拉取当前日期。 */
+  async reload(): Promise<void> {
+    if (this.state.disposed || !this.root) return;
+    this.state.timeline = null;
+    this.state.map = initialMapState();
+    await this.loadDate(this.state.date, false, true);
+    void this.refreshHealthSource();
+  }
+
   /** 页面从后台回到前台：仅在今天视图且已过 next_refresh_at 时拉取；历史日期不请求。 */
   private handleVisibilityChange(): void {
     if (this.state.disposed) return;

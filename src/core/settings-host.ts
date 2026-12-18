@@ -20,4 +20,9 @@ export interface PfcSettingsHost {
   clearAllTasks?(): Promise<{ tasksDeleted: number }>;
   /** 重置所有数据（任务、实体、文件夹、看板、回收站等恢复到初始状态；不可撤销）。 */
   resetAllData?(): Promise<void>;
+  /**
+   * 重置云端（PFC Hub）数据：scope='data' 只清事件/时间轴等云端数据；
+   * scope='full' 同时断开其它设备、网页登录与小米健康。不可撤销。
+   */
+  resetCloudData?(scope: 'data' | 'full'): Promise<{ scope: string; removed: Record<string, number> }>;
 }

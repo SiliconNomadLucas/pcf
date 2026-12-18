@@ -9009,6 +9009,24 @@
   line-height: 1.55;
   color: var(--text-muted);
 }
+.pfc-settings__confirm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--text-error, rgb(220 60 60)) 30%, transparent);
+  background: color-mix(in srgb, var(--text-error, rgb(220 60 60)) 6%, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-normal);
+  cursor: pointer;
+}
+.pfc-settings__confirm-check input {
+  margin: 2px 0 0;
+  flex: none;
+}
 .pfc-settings__confirm-actions {
   display: flex;
   justify-content: flex-end;

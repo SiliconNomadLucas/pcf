@@ -1581,13 +1581,9 @@ class PfcHub:
         status = str(data.get("status") or "failed")
         mapped = {"success": "success", "expired": "expired", "confirmation_required": "failed", "failed": "failed"}.get(status, "failed")
         detail = str(data.get("message") or ("登录成功" if status == "success" else "登录失败"))[:180]
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE source_sessions SET status=?, updated_at=?, detail=? WHERE id=? AND status='pending'",
-                (mapped, now_iso(), detail, login_id),
-            )
-        self._mifit_threads.pop(key, None)
         if status == "success":
+            # 先写会话标记与数据源状态，再把 source_sessions 置为 success：
+            # 客户端看到 success 时不会读到还没更新的 source_status（避免竞态）。
             marker = {
                 "adapter": "mifit",
                 "saved_at": data.get("saved_at") or now_iso(),
@@ -1602,6 +1598,13 @@ class PfcHub:
                 pass
             self._upsert_source_status("health", "ok", "mifit 已登录，等待首次同步")
             self._mifit_auth_failed = False
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE source_sessions SET status=?, updated_at=?, detail=? WHERE id=? AND status='pending'",
+                (mapped, now_iso(), detail, login_id),
+            )
+        self._mifit_threads.pop(key, None)
+        if status == "success":
             try:
                 self.mifit_sync("mifit-login", 3)
             except HttpError as exc:
@@ -1765,6 +1768,79 @@ class PfcHub:
         with self._connect() as conn:
             conn.execute("DELETE FROM plan_context")
         return {"ok": True}
+
+    def reset_cloud_data(self, scope: str = "data", actor: str = "admin", keep_device_id: str | None = None) -> dict[str, Any]:
+        """重置云端数据（不可撤销）。
+
+        scope='data'：清空事件、时间轴、快照、AI 草稿、提醒/计划摘要、数据源状态与归档文件；
+        保留设备令牌、网页登录账号与小米健康登录。
+        scope='full'：在 data 基础上再吊销其它设备（保留调用方）、吊销全部网页登录会话、清空配对码，
+        并退出小米健康（删除小米会话与占位标记，需要重新扫码）。
+        """
+        scope = str(scope or "data").strip().lower()
+        if scope not in ("data", "full"):
+            raise HttpError(400, "invalid_request", "scope 只能是 data 或 full")
+        counts: dict[str, int] = {}
+        now = now_iso()
+        touched_days: set[str] = set()
+        for f in self.files_dir.glob("*.json"):
+            touched_days.add(f.stem)
+        with self._connect() as conn:
+            for sql, col in (("SELECT DISTINCT day FROM events", "day"),
+                             ("SELECT date FROM timeline_days", "date"),
+                             ("SELECT date FROM daily_snapshots", "date")):
+                for row in conn.execute(sql).fetchall():
+                    if row[col]:
+                        touched_days.add(str(row[col]))
+            for table in ("events", "timeline_days", "daily_snapshots", "drafts",
+                          "reminders", "plan_context", "source_status"):
+                cur = conn.execute(f"DELETE FROM {table}")
+                counts[table] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+            if scope == "full":
+                cur = conn.execute("UPDATE web_sessions SET revoked_at=? WHERE revoked_at IS NULL", (now,))
+                counts["web_sessions_revoked"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+                cur = conn.execute("DELETE FROM pairing_codes")
+                counts["pairing_codes"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+                cur = conn.execute("DELETE FROM source_sessions")
+                counts["source_sessions"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+                if keep_device_id:
+                    cur = conn.execute(
+                        "UPDATE devices SET revoked_at=? WHERE revoked_at IS NULL AND id<>?", (now, keep_device_id))
+                else:
+                    cur = conn.execute("UPDATE devices SET revoked_at=? WHERE revoked_at IS NULL", (now,))
+                counts["devices_revoked"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+        removed_files = 0
+        for f in self.files_dir.glob("*.json"):
+            try:
+                f.unlink()
+                removed_files += 1
+            except OSError:
+                pass
+        counts["files"] = removed_files
+        # 面向用户展示的「清除了多少天时间轴」：取事件 / 已生成时间轴 / 快照 / 归档文件覆盖的去重日期数，
+        # 避免只统计 timeline_days 表导致「事件已清但时间轴显示 0 天」的误导。
+        counts["timeline_days"] = len(touched_days)
+        counts["xiaomi_session"] = 0
+        if scope == "full":
+            marker = self.secrets_dir / "xiaomi_session.json"
+            try:
+                if marker.exists():
+                    marker.unlink()
+                    counts["xiaomi_session"] = 1
+            except OSError:
+                pass
+            for name in ("login.json", "session.json", "login-result.json"):
+                p = self.mifit_dir / name
+                try:
+                    if p.exists():
+                        p.unlink()
+                except OSError:
+                    pass
+            with self._mifit_lock:
+                self._mifit_auth_failed = False
+                self._mifit_last_attempt = 0.0
+        self.audit(actor, "admin.reset", json.dumps({"scope": scope, "removed": counts}, ensure_ascii=False))
+        return {"ok": True, "scope": scope, "removed": counts, "reset_at": now}
 
     def get_plan_context(self) -> dict[str, Any] | None:
         with self._connect() as conn:
@@ -2129,6 +2205,15 @@ class HubHandler(BaseHTTPRequestHandler):
                 days = body.get("days")
                 counts = self.hub.prune_old_data(int(days) if isinstance(days, int) else None)
                 return self._json(200, {"ok": True, "removed": counts})
+            if path == "/api/v1/admin/reset":
+                auth = self._auth(write=True)
+                role = auth.get("role")
+                if role != "admin" and not (role == "device" and auth.get("source") == "obsidian"):
+                    raise HttpError(403, "forbidden", "重置云端数据仅允许 admin 或 Obsidian 插件设备令牌")
+                keep = str(auth.get("device_id") or "") if role == "device" else None
+                actor = str(auth.get("device_id") or role or "admin")
+                return self._json(200, self.hub.reset_cloud_data(
+                    str(body.get("scope") or "data"), actor=actor, keep_device_id=keep))
             if path == "/api/v1/admin/rotate":
                 auth = self._auth(admin=True)
                 actor = str(auth.get("device_id") or auth.get("actor") or "admin")

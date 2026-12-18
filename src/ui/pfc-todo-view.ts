@@ -464,6 +464,11 @@ export class PfcTodoView extends ItemView {
     this.render();
   }
 
+  /** 云端数据被重置后刷新内嵌时间轴（仅当时间轴模块打开时）。 */
+  refreshTimelineModule(): void {
+    if (this.mainModule === 'timeline' && this.timelinePanel) void this.timelinePanel.reload();
+  }
+
   private enterTasksModule(): void {
     if (this.mainModule === 'tasks') return;
     this.disposeTimelinePanel();

@@ -121,3 +121,27 @@ export async function syncXiaomi(hubUrl: string, hubToken: string, days = 3): Pr
     timeoutMs: 120000,
   });
 }
+
+export interface CloudResetResult {
+  ok: boolean;
+  scope: 'data' | 'full' | string;
+  removed: Record<string, number>;
+  reset_at?: string;
+}
+
+/**
+ * 重置云端数据（不可撤销；Hub 仅允许 admin 或 Obsidian 插件设备令牌调用）。
+ * - scope='data'：清空事件、时间轴、地图轨迹、快照、AI 草稿、提醒/计划摘要与数据源状态；保留设备与登录。
+ * - scope='full'：在 data 基础上再吊销其它设备（保留当前插件）、吊销网页登录会话、退出小米健康。
+ */
+export async function resetCloudData(
+  hubUrl: string,
+  hubToken: string,
+  scope: 'data' | 'full' = 'data',
+): Promise<CloudResetResult> {
+  return request<CloudResetResult>(hubUrl, hubToken, '/api/v1/admin/reset', {
+    method: 'POST',
+    body: { scope },
+    timeoutMs: 30000,
+  });
+}
