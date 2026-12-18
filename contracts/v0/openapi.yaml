@@ -458,6 +458,57 @@ paths:
         '400': { description: invalid_request（scope 非法） }
         '401': { description: unauthorized }
         '403': { description: forbidden（仅 admin 或 source=obsidian 设备令牌） }
+  /api/v1/agent/guide:
+    get:
+      summary: 外部 Agent 接入指南（admin/obsidian/agent/web 可读；JSON 或 ?format=markdown 纯文本；含认证、端点、工作流、提案字段、时间预算与安全边界，不含真实令牌或用户数据）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: format
+          required: false
+          schema: { type: string, enum: [json, markdown, md, text], default: json }
+      responses:
+        '200': { description: 'JSON：{name,version,api_version,audience,summary,auth,endpoints,workflow,proposal_fields,safety,schedule_prompt_template,markdown}；format=markdown 时返回 text/markdown 纯文本' }
+        '401': { description: unauthorized }
+  /api/v1/agent/clients:
+    get:
+      summary: 列出未撤销的外部 Agent 客户端（仅 admin 或 source=obsidian 设备令牌；不返回令牌或哈希）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: '{clients:[{id,name,source,created_at,last_seen_at}], count, server_time}' }
+        '401': { description: unauthorized }
+        '403': { description: 'forbidden / agent_scope_limited' }
+    post:
+      summary: 为豆包工作 / WorkBuddy 等外部 Agent 签发专用 source=agent 令牌（仅 admin 或 source=obsidian；明文只返回一次，库内仅存 SHA-256）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 60, description: 客户端名称，空则「外部 Agent」 }
+      responses:
+        '200': { description: '{client:{id,name,source,created_at,last_seen_at}, token:"pfc_dev_...", notice}' }
+        '400': { description: invalid_request }
+        '401': { description: unauthorized }
+        '403': { description: 'forbidden / agent_scope_limited' }
+        '409': { description: too_many_agent_clients（未撤销上限 20 个） }
+  /api/v1/agent/clients/{clientId}:
+    delete:
+      summary: 撤销指定外部 Agent 客户端（仅 admin 或 source=obsidian；只允许 source=agent，撤销后旧令牌立即 401；重复撤销幂等）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: clientId
+          required: true
+          schema: { type: string, pattern: '^dev_[a-f0-9]{6,24}$' }
+      responses:
+        '200': { description: '{ok, client_id, revoked}（重复撤销时 revoked=false）' }
+        '401': { description: unauthorized }
+        '403': { description: 'forbidden / agent_scope_limited' }
+        '404': { description: not_found（不存在或不是 source=agent 客户端） }
   /api/v1/agent/context:
     get:
       summary: Agent 上下文（计划摘要含任务 time_estimate + PFC/user 画像安全摘要 + 近 14 天提案决策反馈 + 提醒 + 当天时间轴摘要/要点 + 近 7 天统计 + day_budget 时间预算；不含坐标、录音转写、通知正文、任务备注与决策备注）
