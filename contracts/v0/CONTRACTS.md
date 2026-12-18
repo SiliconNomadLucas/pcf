@@ -3,6 +3,7 @@
 本目录是四产物（Obsidian 插件、Android App、Windows 程序、Skill）与内部 `PFC Hub` 的共同契约。任何端修改字段前必须先更新本目录并提升版本；v0 兼容规则：**只增可选字段，不改字段语义，不删字段**。
 
 > 2026-12-19 增量（向后兼容）：新增 **Agent 接入闭环**（`/api/v1/agent/context`、`/api/v1/agent/proposals`、`/api/v1/agent/proposals/{id}/decision`、`/api/v1/agent/day-plan`），Hub 只保存提案、不写 Vault；写入仍由 Obsidian 插件在用户确认后完成。
+> 2026-12-19 增量二（向后兼容）：**Agent 令牌最小权限**——`source=agent` 设备令牌默认拒绝访问非 Agent 接口（`403 agent_scope_limited`），只允许 `/api/v1/agent/context|proposals|day-plan|status` 与 `/api/v1/auth/me`；提案决策仅允许 `admin` 或 `source=obsidian` 插件令牌。
 
 ## 1. 四产物边界
 
@@ -170,7 +171,8 @@
 
 目标：服务器定时 Agent 或外部 API 可以读上下文、提交待办提案；**Agent 永不直接写 Vault**，所有写入由 Obsidian 插件用户确认后完成。
 
-- **鉴权**：均需 Bearer。读取用任意已认证令牌；提交/决策/日计划需要可写令牌（admin 或已配对设备令牌；推荐为定时 Agent 单独配对 `source=agent` 设备，便于随时吊销）。`role=web` 只读被拒绝（403）。
+- **鉴权**：均需 Bearer。读取用任意已认证令牌（含 `source=agent` 令牌）；提交/日计划可用 `admin`、已配对设备或 `source=agent` 令牌（推荐为定时 Agent 单独配对 `source=agent` 设备，便于随时吊销）。`role=web` 只读被拒绝（403）。
+  - **Agent 令牌作用域（默认拒绝）**：`source=agent` 设备令牌只允许访问 `GET /api/v1/agent/context`、`GET/POST /api/v1/agent/proposals`、`POST /api/v1/agent/day-plan`、`GET /api/v1/agent/status` 与 `GET /api/v1/auth/me`；访问原始时间轴/地图/提醒/计划上下文/设备/审计或写入 ingest/plan-context 等一律返回 `403 agent_scope_limited`。`POST /api/v1/agent/proposals/{id}/decision` 仅允许 `admin` 或 `source=obsidian` 插件令牌（Agent 令牌同样返回 `403 agent_scope_limited`，其它设备返回 `403 forbidden`）。
 - **`GET /api/v1/agent/context?date=YYYY-MM-DD`**（`date` 缺省为服务器本地今天）返回：
   `{"date","generated_at","timezone","plan_context":{...}|null,"reminders":{...},"timeline":{"date","generated_at","stale","summary","items":[{id,kind,start,end,title,summary,important,confidence,duration_minutes?,occurrences?}],"gaps"},"recent_days":[{date,available,sleep_minutes?,tasks_done?,tasks_total?,stay_minutes?,trip_minutes?,...}](近 7 天),"pending_proposals":N,"privacy_note":"..."}`。
   隐私边界：**不返回坐标、录音转写（`voice` 摘要固定为省略提示）、通知正文（`notification` 摘要固定为省略提示）、任务备注**；事件 `details`/`refs` 不下发。
@@ -182,7 +184,7 @@
   - 上限：`pending` 提案 ≥50 条返回 `429 too_many_pending`。
   - 响应：`{"proposal":{id,kind,task_id,title,rationale,evidence,patch,source,created_at,expires_at,status,decided_at,decision_note},"deduped":false}`。
 - **`GET /api/v1/agent/proposals?status=pending|applied|rejected|expired|all&limit=50`**：先自动把过期 `pending` 置为 `expired`；返回 `{"proposals":[...],"counts":{pending,applied,rejected,expired},"server_time":"..."}`（默认 `pending`，按创建时间倒序）。
-- **`POST /api/v1/agent/proposals/{id}/decision`** 请求 `{"decision":"applied|rejected","note?":"..."}`：仅 `pending` 可决策；重复提交同一决定幂等返回 200；改变已决策状态返回 `409 already_decided`；过期返回 `409 proposal_expired`；不存在 `404 proposal_not_found`。写入审计 `agent.proposal.applied/rejected`。`applied` 表示插件已把变更写入 Vault（`advice` 表示已采纳），`rejected` 表示用户拒绝、未改任何文件。
+- **`POST /api/v1/agent/proposals/{id}/decision`** 请求 `{"decision":"applied|rejected","note?":"..."}`：仅 `admin` 或 `source=obsidian` 设备令牌可调用（插件是 Vault 唯一写入者）；仅 `pending` 可决策；重复提交同一决定幂等返回 200；改变已决策状态返回 `409 already_decided`；过期返回 `409 proposal_expired`；不存在 `404 proposal_not_found`。写入审计 `agent.proposal.applied/rejected`。`applied` 表示插件已把变更写入 Vault（`advice` 表示已采纳），`rejected` 表示用户拒绝、未改任何文件。
 - **`POST /api/v1/agent/day-plan`** 请求 `{"date":"YYYY-MM-DD"}`（缺省今天）：规则兜底生成当日安排草案（最多 3 条逾期任务改期到今天、今日无安排时优先推荐最多 2 个未排期任务、昨晚睡眠 <360 分钟时给 1 条建议），全部以 `source=rule` 走同一提案创建/幂等/上限逻辑；返回 `{"date","generated_at","created","deduped","limited","proposals":[...]}`（`limited=true` 表示触及待确认上限提前停止）。
 - **插件行为（`src/core/agent-inbox.ts` + 时间轴侧栏「Agent 建议」）**：拉取 `pending` 展示 title/rationale/diff/evidence；「接受并写入」调用任务仓储写 Markdown 后调用 decision `applied`；「拒绝」不改文件并调用 decision `rejected`；Hub 暂时不可达时保留本地决定并在下次刷新自动重试同步。提案不绑定日期，始终显示全局待处理收件箱。
 
@@ -194,8 +196,9 @@
 - 网页端账号密码登录（`/m` 与 `/`）：凭据存 `secrets/web_auth.json`（`{"accounts":[{username,salt,iterations,hash,updated_at}],updated_at}`，PBKDF2-HMAC-SHA256，16 字节随机盐，240000 次迭代，仅存哈希，600 权限；兼容旧版单账号 `{username,salt,iterations,hash}` 文件并自动识别），**支持多个账号并存**（如 `Nangua` 与 `Guoli`）：由 admin 通过 `PUT /api/v1/web/password {"username","password"}`（新增或修改该账号，用户名不区分大小写）或服务器命令 `python pfc_hub.py --set-web-password <账号> <密码>` 设置；`DELETE /api/v1/web/password?username=xxx`（admin）或 `--remove-web-account <账号>` 删除账号并吊销其会话；`GET /api/v1/web/auth` 公开接口只返回 `{configured}`（不暴露账号列表）。
 - `POST /api/v1/web/login {"username","password"}` 成功返回 `role=web` 的 `pfc_web_*` 会话令牌（30 天有效，库中只存 SHA-256），按 IP 20 次/分钟限流；错误返回 `401 invalid_credentials`，未设置凭据返回 `409 web_login_not_configured`。`POST /api/v1/web/logout` 吊销当前会话；修改某账号密码或删除账号只吊销该账号自己的旧会话，其它账号不受影响。
 - `web` 角色只读：可访问时间轴/快照/地图/日期索引/`status`/`sources`/Agent 读取接口等；`POST /ingest/batch`、`PUT /reminders`、`PUT /plan-context`、`POST /agent/proposals`、`POST /agent/day-plan`、`POST /agent/proposals/{id}/decision`、数据源同步/写 Key、`admin/*`、`/devices`、`/audit` 一律 `403 forbidden`。`demo/session` 仅 loopback 且 `demo_mode` 开启时可用（线上 ECS 以 `--no-demo-mode` 运行）。反向代理经 `X-Real-IP`/`X-Forwarded-For` 还原真实客户端 IP 用于限流。
+- `source=agent` 设备令牌最小权限：默认拒绝所有非 Agent 路由（`403 agent_scope_limited`）；白名单为 `GET /api/v1/auth/me`、`GET /api/v1/agent/context`、`GET/POST /api/v1/agent/proposals`、`POST /api/v1/agent/day-plan`、`GET /api/v1/agent/status`。提案 decision 路由仅 `admin` 或 `source=obsidian` 可调。
 - 重置云端数据 `POST /api/v1/admin/reset {"scope":"data"|"full"}`（不可撤销，写审计 `admin.reset`）：仅 `admin` 或 `source=obsidian` 的设备令牌可调（其它设备/网页令牌 `403`，`scope` 非法 `400`）。`data` 清空 `events`/`timeline_days`/`daily_snapshots`/`drafts`/`reminders`/`plan_context`/`source_status`/`agent_proposals` 与 `files/timeline/*.json`，保留设备令牌、网页登录账号与小米健康登录；`full` 在此基础上吊销除调用方外的所有设备、吊销全部网页登录会话、清空配对码与 `source_sessions`、删除 `secrets/xiaomi_session.json` 与 mifit 会话缓存（需重新扫码登录小米）。返回 `{"ok":true,"scope":"...","removed":{events,timeline_days(实际覆盖的去重日期数),daily_snapshots,...,files,devices_revoked?,web_sessions_revoked?,xiaomi_session},"reset_at":"..."}`。Vault 里的 Markdown 不受影响。
-- 错误响应统一：`{"error":{"code":"...","message":"...","details":{}}}`。错误码：`unauthorized`(401)、`invalid_credentials`(401)、`forbidden`(403)、`not_found`(404)、`proposal_not_found`(404)、`already_bootstrapped`(409)、`web_login_not_configured`(409)、`already_decided`(409)、`proposal_expired`(409)、`pair_locked`(423)、`rate_limited`(429)、`too_many_pending`(429)、`invalid_request`(400)、`unsupported_event_type`(400)、`payload_too_large`(413)、`internal_error`(500)。
+- 错误响应统一：`{"error":{"code":"...","message":"...","details":{}}}`。错误码：`unauthorized`(401)、`invalid_credentials`(401)、`forbidden`(403)、`agent_scope_limited`(403)、`not_found`(404)、`proposal_not_found`(404)、`already_bootstrapped`(409)、`web_login_not_configured`(409)、`already_decided`(409)、`proposal_expired`(409)、`pair_locked`(423)、`rate_limited`(429)、`too_many_pending`(429)、`invalid_request`(400)、`unsupported_event_type`(400)、`payload_too_large`(413)、`internal_error`(500)。
 - 限流与保留：已认证请求每设备 300 次/分钟（ingest 120 次/分钟、配对兑换按 IP 60 次/分钟），超限返回 `429 rate_limited` 与 `retry_after`；Hub 默认保留最近 90 天事件/时间轴/快照/草稿（`PFC_RETENTION_DAYS` 可调，最小 7 天），启动与每日自动清理，`POST /api/v1/admin/prune`（admin）可手动触发；备份默认保留最近 30 份（`PFC_BACKUP_KEEP` 可调）；Vault 归档不受影响。
 - CORS：`/api/v1` 返回 `Access-Control-Allow-Origin: *` 并处理 `OPTIONS` 预检，以支持 Obsidian 桌面端（origin `app://obsidian.md`）携带 Bearer token 的跨源请求；所有接口仍要求 Bearer 鉴权且不使用 Cookie，因此不需要 `credentials`。`/api/v1` 对外只经 HTTPS/Tunnel 暴露；本地 demo 仅绑定 `127.0.0.1`。日志不打印 token、Key、通知正文、URL、转写与音频。
 

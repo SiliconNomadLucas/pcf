@@ -2616,11 +2616,16 @@ class HubHandler(BaseHTTPRequestHandler):
     def _bearer(self) -> str:
         return self.headers.get("Authorization", "")
 
-    def _auth(self, admin: bool = False, write: bool = False) -> dict[str, str]:
+    def _auth(self, admin: bool = False, write: bool = False, allow_agent: bool = False) -> dict[str, str]:
         try:
             a = self.hub.authenticate(self._bearer())
         except HttpError:
             raise
+        if a.get("role") == "device" and a.get("source") == "agent" and not allow_agent:
+            raise HttpError(
+                403, "agent_scope_limited",
+                "Agent 令牌仅可访问 /api/v1/agent 的上下文、提案与状态接口，不能读取原始数据或替用户决策",
+            )
         if admin and a.get("role") != "admin":
             raise HttpError(403, "forbidden", "需要 admin 令牌")
         if write and a.get("role") == "web":
@@ -2682,7 +2687,7 @@ class HubHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/web/auth":
                 return self._json(200, {"configured": self.hub.web_auth_status()["configured"]})
             if path == "/api/v1/auth/me":
-                return self._json(200, {"auth": self._auth()})
+                return self._json(200, {"auth": self._auth(allow_agent=True)})
             if path == "/api/v1/status":
                 return self._json(200, self.hub.device_status(self._auth()))
             if path == "/api/v1/devices":
@@ -2695,11 +2700,11 @@ class HubHandler(BaseHTTPRequestHandler):
                 self._auth()
                 return self._json(200, {"plan_context": self.hub.get_plan_context()})
             if path == "/api/v1/agent/context":
-                self._auth()
+                self._auth(allow_agent=True)
                 day = (qs.get("date") or [datetime.now(local_tz()).date().isoformat()])[0]
                 return self._json(200, self.hub.get_agent_context(day))
             if path == "/api/v1/agent/proposals":
-                self._auth()
+                self._auth(allow_agent=True)
                 status = (qs.get("status") or ["pending"])[0]
                 try:
                     limit = int((qs.get("limit") or ["50"])[0])
@@ -2800,12 +2805,12 @@ class HubHandler(BaseHTTPRequestHandler):
                 self._auth()
                 return self._json(200, self.hub.make_brief(m.group(1), str(body.get("kind") or "rule")))
             if path == "/api/v1/agent/proposals":
-                auth = self._auth(write=True)
+                auth = self._auth(write=True, allow_agent=True)
                 actor = str(auth.get("device_id") or auth.get("actor") or auth.get("role") or "agent")
                 self.hub.check_rate("agent-proposals:" + actor, 60)
                 return self._json(200, self.hub.create_agent_proposal(body, actor=actor))
             if path == "/api/v1/agent/day-plan":
-                auth = self._auth(write=True)
+                auth = self._auth(write=True, allow_agent=True)
                 actor = str(auth.get("device_id") or auth.get("actor") or auth.get("role") or "agent")
                 self.hub.check_rate("agent-day-plan:" + actor, 30)
                 day = str(body.get("date") or datetime.now(local_tz()).date().isoformat())
@@ -2813,6 +2818,9 @@ class HubHandler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/v1/agent/proposals/(prop_[a-f0-9]{6,24})/decision", path)
             if m:
                 auth = self._auth(write=True)
+                role = auth.get("role")
+                if role != "admin" and not (role == "device" and auth.get("source") == "obsidian"):
+                    raise HttpError(403, "forbidden", "提案决策仅允许 admin 或 Obsidian 插件设备令牌")
                 actor = str(auth.get("device_id") or auth.get("actor") or auth.get("role") or "agent")
                 self.hub.check_rate("agent-decision:" + actor, 120)
                 return self._json(200, self.hub.decide_agent_proposal(

@@ -546,10 +546,35 @@ class HubApiTests(unittest.TestCase):
                 "code": code_body["code"], "device_name": "测试 Agent", "source": "agent"})
             self.assertEqual(st, 200, agent_dev)
             agent = agent_dev["device_token"]
+            st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+            self.assertEqual(st, 200, code_body)
+            st, obs_dev = self.req("POST", "/api/v1/pair/redeem", {
+                "code": code_body["code"], "device_name": "测试 Obsidian", "source": "obsidian"})
+            self.assertEqual(st, 200, obs_dev)
+            obs = obs_dev["device_token"]
 
             today = datetime.now().date()
             day = (today - timedelta(days=1)).isoformat()
             overdue_due = (today - timedelta(days=2)).isoformat()
+
+            # 0) Agent 令牌最小权限：只能访问 Agent 白名单接口，不能读取原始数据/写非 Agent 接口
+            st, me = self.req("GET", "/api/v1/auth/me", token=agent)
+            self.assertEqual(st, 200, me)
+            self.assertEqual(me["auth"]["source"], "agent")
+            for method, path, payload in (
+                ("GET", f"/api/v1/timeline/{day}", None),
+                ("GET", f"/api/v1/map/{day}", None),
+                ("GET", f"/api/v1/reminders", None),
+                ("GET", "/api/v1/plan-context", None),
+                ("GET", "/api/v1/status", None),
+                ("GET", "/api/v1/devices", None),
+                ("GET", "/api/v1/audit", None),
+                ("PUT", "/api/v1/plan-context", {"summary": {}, "tasks": []}),
+                ("POST", "/api/v1/ingest/batch", {"events": []}),
+            ):
+                st, err = self.req(method, path, payload, agent)
+                self.assertEqual(st, 403, f"{method} {path} -> {st} {err}")
+                self.assertEqual(err["error"]["code"], "agent_scope_limited", f"{method} {path}")
             base = datetime(today.year, today.month, today.day, 0, 5) - timedelta(days=1)
             events = [
                 {"event_id": "agent-health-1", "type": "health", "ts": (base + timedelta(minutes=1)).isoformat(),
@@ -678,23 +703,26 @@ class HubApiTests(unittest.TestCase):
             self.assertEqual(listed["counts"]["pending"], 4)
             self.assertEqual({p["id"] for p in listed["proposals"]}, {p1["id"], p2["id"], p3["id"], p4["id"]})
 
-            # 4) 决策状态机 + 审计
-            st, bad = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "maybe"}, agent)
+            # 4) 决策状态机 + 审计：Agent 令牌不能决策，仅 Obsidian/Admin 可决策
+            st, denied = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "applied"}, agent)
+            self.assertEqual(st, 403, denied)
+            self.assertEqual(denied["error"]["code"], "agent_scope_limited")
+            st, bad = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "maybe"}, obs)
             self.assertEqual(st, 400)
             self.assertEqual(self.req("POST", "/api/v1/agent/proposals/prop_deadbeef/decision",
-                                      {"decision": "applied"}, agent)[0], 404)
-            st, dec = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "applied", "note": "已写入"}, agent)
+                                      {"decision": "applied"}, obs)[0], 404)
+            st, dec = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "applied", "note": "已写入"}, obs)
             self.assertEqual(st, 200, dec)
             self.assertEqual(dec["proposal"]["status"], "applied")
             self.assertIsNotNone(dec["proposal"]["decided_at"])
             self.assertEqual(dec["proposal"]["decision_note"], "已写入")
-            st, again = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "applied"}, agent)
+            st, again = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "applied"}, obs)
             self.assertEqual(st, 200)
             self.assertEqual(again["proposal"]["status"], "applied")
-            st, conflict = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "rejected"}, agent)
+            st, conflict = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "rejected"}, obs)
             self.assertEqual(st, 409)
             self.assertEqual(conflict["error"]["code"], "already_decided")
-            st, rej = self.req("POST", f"/api/v1/agent/proposals/{p2['id']}/decision", {"decision": "rejected"}, agent)
+            st, rej = self.req("POST", f"/api/v1/agent/proposals/{p2['id']}/decision", {"decision": "rejected"}, obs)
             self.assertEqual(st, 200)
             self.assertEqual(rej["proposal"]["status"], "rejected")
             with self.hub._connect() as conn:
@@ -715,7 +743,7 @@ class HubApiTests(unittest.TestCase):
             self.assertEqual(st, 200)
             self.assertNotIn(exp_id, {p["id"] for p in listed["proposals"]})
             self.assertGreaterEqual(listed["counts"]["expired"], 1)
-            st, err = self.req("POST", f"/api/v1/agent/proposals/{exp_id}/decision", {"decision": "applied"}, agent)
+            st, err = self.req("POST", f"/api/v1/agent/proposals/{exp_id}/decision", {"decision": "applied"}, obs)
             self.assertEqual(st, 409)
             self.assertEqual(err["error"]["code"], "proposal_expired")
             old_cap = pfc_hub.AGENT_MAX_PENDING
