@@ -100,9 +100,9 @@ def main() -> int:
     ap.add_argument("--token", default="")
     ap.add_argument("--device-id", default="")
     ap.add_argument("--hub-url", default=DEFAULT_HUB)
-    ap.add_argument("--version-name", default="0.2.0-demo")
-    ap.add_argument("--version-code", type=int, default=2)
-    ap.add_argument("--output", default=str(REPO / "release" / "PFC-Android-0.2.0-demo.apk"))
+    ap.add_argument("--version-name", default="0.2.0")
+    ap.add_argument("--version-code", type=int, default=3)
+    ap.add_argument("--output", default=str(REPO / "release" / "PFC-Android-0.2.0.apk"))
     ap.add_argument("--keystore", default="")
     args = ap.parse_args()
 

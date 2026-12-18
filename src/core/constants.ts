@@ -1,7 +1,7 @@
 /** 插件稳定标识与入口命名（后续任务升级时保持不变，见 01 §0.3）。 */
 
 export const PLUGIN_ID = 'pfc-obsidian';
-export const PLUGIN_VERSION = '0.1.0';
+export const PLUGIN_VERSION = '0.2.0';
 
 /** 主视图类型 ID：v0.1.0 为本地 Todo，阶段 2 在原插件上升级。 */
 export const VIEW_TYPE_TODO = 'pfc-todo-view';

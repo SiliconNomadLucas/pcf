@@ -1,4 +1,4 @@
-# PFC Hub（demo）
+# PFC Hub（0.2.0）
 
 单用户、零第三方依赖的 Python 3 标准库服务，实现 `contracts/v0` 的最小可用后端：
 
@@ -42,4 +42,4 @@ python hub\tests\test_hub.py
 
 - Hub 不写 Vault、不生成 Markdown；Vault 的 `PFC/trace/YYYYMMDD.md` 由 Obsidian 插件归档。
 - 录音/音频文件不经过 Hub；只接收 `voice.segment` 文本摘要。
-- 生产部署请使用 HTTPS、设置强 `PFC_SETUP_SECRET`、加 `--no-demo-mode`，并定期调用备份接口或备份 `hub/data`。
+- 生产部署请使用 HTTPS、设置强 `PFC_SETUP_SECRET`、加 `--no-demo-mode`，并定期调用备份接口（备份默认保留最近 30 份，可用 `PFC_BACKUP_KEEP` 调整）；`pfc-setup/templates/cron.example` 提供每日备份任务示例。

@@ -40,6 +40,7 @@ except Exception:  # pragma: no cover
 
 
 APP_NAME = "PFC Desktop"
+APP_VERSION = "0.2.0"
 GREEN = "#2f9e44"
 BG = "#f4f6f8"
 CARD = "#ffffff"
@@ -91,7 +92,7 @@ class DesktopApp:
         tk.Label(header, text="PFC Desktop", bg="#1f2937", fg="white", font=("Microsoft YaHei UI", 13, "bold")).pack(
             anchor="w", padx=16, pady=(7, 0)
         )
-        self.sub_label = tk.Label(header, text="外置前额叶 · Windows 桌面采集器", bg="#1f2937", fg="#cbd5e1",
+        self.sub_label = tk.Label(header, text=f"外置前额叶 · Windows 桌面采集器 · v{APP_VERSION}", bg="#1f2937", fg="#cbd5e1",
                                   font=("Microsoft YaHei UI", 8))
         self.sub_label.pack(anchor="w", padx=16, pady=(0, 7))
 
@@ -206,9 +207,7 @@ class DesktopApp:
     # ------------------------------------------------------------ Config / actions
     def _timeline_url(self) -> str:
         base = (self.hub_var.get().strip() or self.cfg.get("hub_url") or "").rstrip("/")
-        if base and not base.endswith("/pfc"):
-            return base + "/m"
-        return base + "/m" if base else "https://siliconnomad.cn/pfc/m"
+        return f"{base}/m" if base else "https://siliconnomad.cn/pfc/m"
 
     def _refresh_from_config(self) -> None:
         self.cfg = agent.load_config()
@@ -242,11 +241,12 @@ class DesktopApp:
         self.cfg.update(self._collect_settings())
         agent.save_config(self.cfg)
         agent.set_auto_start(bool(self.cfg.get("auto_start", True)))
-        # 若 Hub/间隔/排除项变化，重启采集线程以立即生效
-        restart = any(before.get(k) != self.cfg.get(k) for k in ("interval", "exclude_apps", "exclude_domains"))
+        # Hub/采集参数变化时重启采集线程以立即生效
+        restart = any(before.get(k) != self.cfg.get(k)
+                      for k in ("hub_url", "interval", "exclude_apps", "exclude_domains", "ai_export_dir"))
+        self._refresh_from_config()
         if restart:
             self._restart_worker()
-            self._refresh_from_config()
         self._log("设置已保存")
 
     def choose_ai_dir(self) -> None:
@@ -334,17 +334,22 @@ class DesktopApp:
                 health = agent.hub_health(hub)
                 me = agent.hub_request(hub, "GET", "/api/v1/auth/me", token=token) if token else {}
                 self._last_health = f"在线 · {health.get('api_version', '?')}"
-                self.root.after(0, lambda: self._set_pill(True, f"● 已连接 · {health.get('api_version', '')}",
-                                                          (me.get("auth") or {}).get("device_name") or ""))
+                device_name = (me.get("auth") or {}).get("device_name") or str(cfg.get("device_name") or "")
+                device_id = (me.get("auth") or {}).get("device_id") or str(cfg.get("device_id") or "")
+                label = f"{device_name}（{device_id}）" if device_name and device_id else (device_name or device_id)
+                def on_ok() -> None:
+                    self._set_pill(True, f"● 已连接 · {health.get('api_version', '')}")
+                    if label:
+                        self.device_label.config(text=label)
+                self.root.after(0, on_ok)
             except Exception as exc:
                 self._last_health = f"连接失败"
-                self.root.after(0, lambda: self._set_pill(False, "● 连接失败", str(exc)[:60]))
+                self.root.after(0, lambda: self._set_pill(False, "● 连接失败"))
+                self.root.after(0, lambda: self._log(f"连接检查失败：{str(exc)[:80]}"))
         threading.Thread(target=work, daemon=True).start()
 
-    def _set_pill(self, ok: bool, text: str, sub: str = "") -> None:
+    def _set_pill(self, ok: bool, text: str) -> None:
         self.pill.config(text=text, bg="#e9f7ed" if ok else "#fdf1e3", fg=GREEN if ok else "#c76a15")
-        if sub:
-            self.device_label.config(text=sub)
 
     def _start_worker(self) -> None:
         if self.worker and self.worker.is_alive():
@@ -384,13 +389,14 @@ class DesktopApp:
             self.stats_label.config(
                 text=f"最近采样：{latest.get('time', '—')} · 已上传 {latest.get('accepted', 0)} · 队列 {q} · 暂停：{'是' if paused else '否'}"
             )
+            flushed = latest.get("flushed", 0)
             self._log(f"{latest.get('time', '')} {latest.get('win', '')} · 事件 {latest.get('events', 0)} · 入站 {latest.get('accepted', 0)} · 队列 {q}"
+                      + (f" · 补传 {flushed}" if flushed else "")
                       + (f" · {latest['error']}" if latest.get("error") else ""))
             if latest.get("error"):
-                self._set_pill(False, "● 离线排队", "网络恢复后自动补传")
+                self._set_pill(False, "● 离线排队")
             else:
-                self._set_pill(True, "● 采集中" + ("（暂停上传）" if paused else ""),
-                               f"队列 {q}")
+                self._set_pill(True, "● 采集中" + ("（暂停上传）" if paused else ""))
         self.root.after(500, self._poll_status)
 
     def _log(self, text: str) -> None:
@@ -439,10 +445,8 @@ class DesktopApp:
     def quit_app(self) -> None:
         self.quitting = True
         self.stop_event.set()
-        try:
-            agent.save_config(self.cfg)
-        except Exception:
-            pass
+        if self.worker and self.worker.is_alive():
+            self.worker.join(timeout=1.5)
         if self.tray_icon is not None:
             try:
                 self.tray_icon.stop()
@@ -475,7 +479,16 @@ def main() -> int:
     # 打包为 windowed 时 sys.stdout/stderr 可能为空，重定向到日志避免 print 抛错
     if sys.stdout is None or sys.stderr is None:
         agent.STATE_DIR.mkdir(parents=True, exist_ok=True)
-        log_file = open(agent.STATE_DIR / "desktop.log", "a", encoding="utf-8", buffering=1)
+        log_path = agent.STATE_DIR / "desktop.log"
+        try:
+            if log_path.exists() and log_path.stat().st_size > 1_000_000:
+                backup_log = agent.STATE_DIR / "desktop.log.1"
+                if backup_log.exists():
+                    backup_log.unlink()
+                log_path.replace(backup_log)
+        except OSError:
+            pass
+        log_file = open(log_path, "a", encoding="utf-8", buffering=1)
         if sys.stdout is None:
             sys.stdout = log_file
         if sys.stderr is None:

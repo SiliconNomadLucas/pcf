@@ -36,7 +36,7 @@ import { PfcTodoView } from './ui/pfc-todo-view';
 import { PfcTimelineView } from './ui/pfc-timeline-view';
 
 /**
- * 外置前额叶（pfc-obsidian）插件入口 —— v0.1.0 纯本地 Todo。
+ * 外置前额叶（pfc-obsidian）插件入口 —— v0.2.0（本地 Todo + 可选 PFC Hub 行程时间轴）。
  *
  * 职责边界：
  * - 生命周期装配：加载设置、创建存储/偏好实现并注入视图；注册视图、命令、功能区图标、设置页。

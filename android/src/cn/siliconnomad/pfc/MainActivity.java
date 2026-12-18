@@ -637,7 +637,7 @@ public final class MainActivity extends android.app.Activity {
 
         LinearLayout aboutCard = card();
         aboutCard.addView(text("关于", 15f, C_TEXT, true));
-        TextView about = text("PFC Android 0.2.0-demo\n原生采集 · 离线队列 · 行程时间轴 · 提醒同步 · 无 GMS 依赖",
+        TextView about = text("PFC Android 0.2.0\n原生采集 · 离线队列 · 行程时间轴 · 提醒同步 · 无 GMS 依赖",
                 12f, C_MUTED, false);
         LinearLayout.LayoutParams aboutLp = matchWrap();
         aboutLp.setMargins(0, dp(6), 0, 0);
@@ -1036,6 +1036,7 @@ public final class MainActivity extends android.app.Activity {
 
     private void clearPairing() {
         AppConfig.clearPair(this);
+        ReminderScheduler.cancelAll(this);
         Tasks.ensurePeriodic(this);
         refreshStatusView();
         setConnectionUi(false, "未配对", "在“设置”中输入配对码完成配对");

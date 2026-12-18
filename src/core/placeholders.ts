@@ -32,7 +32,7 @@ export type PlaceholderFeatureId =
 export const PLACEHOLDER_BADGE = '未开发' as const;
 
 /** 所有未开发占位入口点击后的统一说明文案。 */
-export const PLACEHOLDER_MESSAGE = '该功能尚未开发，当前 v0.1.0 仅提供本地 Todo';
+export const PLACEHOLDER_MESSAGE = '该功能尚未开发，当前版本提供本地 Todo 与行程时间轴';
 
 /** 入口副提示（说明范围边界，不伪造任何数据/状态）。 */
 export const PLACEHOLDER_SUBTITLE = '入口仅为占位，不会联网、不会请求密钥或系统权限。';

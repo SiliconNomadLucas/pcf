@@ -45,7 +45,7 @@
     <div class="notice setup hidden" id="setupPanel">
       <div>
         <strong>需要连接 PFC Hub</strong>
-        <p>本地 demo 模式会自动登录；远程 Hub 请输入 admin/device token。</p>
+        <p>本地开发模式（loopback）会自动登录；远程 Hub 请输入 admin/device token。</p>
       </div>
       <div class="setup-row">
         <input id="tokenInput" placeholder="粘贴 token（pfc_admin_… / pfc_dev_…）" />
@@ -123,10 +123,10 @@
     </main>
 
     <footer class="footer">
-      <span>PFC Hub demo · API v0.2.0 · 15 分钟自动刷新</span>
+      <span>PFC Hub v0.2.0 · API v0.2.0 · 15 分钟自动刷新</span>
       <span id="apiBaseText"></span>
     </footer>
   </div>
-  <script src="/app.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>

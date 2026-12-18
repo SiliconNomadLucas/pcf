@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""定时规则闭环（demo）：读取 Hub 时间轴与规则建议，生成人类/Agent 可读的 Markdown 简报。
+"""定时规则闭环：读取 Hub 时间轴与规则建议，生成人类/Agent 可读的 Markdown 简报（不自动改任务）。
 
 设计约束：
 - 只读 Hub，不自动修改 Obsidian 任务/日程；所有建议带 evidence，等待用户或 Agent 确认后才由插件/Agent 写回。

@@ -162,7 +162,7 @@ function clearNode(node: Element): void {
 }
 
 /**
- * 行程时间轴独立视图（v0.2 demo）：
+ * 行程时间轴独立视图（v0.2）：
  * - 从 PFC Hub 拉取 15 分钟聚合结果；成功后可按设置自动归档到 PFC/trace/YYYYMMDD.md；
  * - Hub 不可达时回退读取本地归档 Markdown；
  * - 只读视图，不修改任务文件；归档仅写受管区块，保留用户备注。

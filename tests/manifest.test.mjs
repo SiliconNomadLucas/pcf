@@ -15,7 +15,7 @@ test('manifest.json 满足 Obsidian 插件清单约束（V010-02 完成标准）
   const pkg = readJson('package.json');
 
   assert.equal(manifest.id, 'pfc-obsidian');
-  assert.equal(manifest.version, '0.1.0');
+  assert.equal(manifest.version, '0.2.0');
   assert.equal(manifest.version, pkg.version);
   assert.equal(typeof manifest.name, 'string');
   assert.ok(manifest.name.length > 0);

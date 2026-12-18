@@ -17,6 +17,7 @@ final class AppConfig {
     private static final String KEY_NEXT_PERIODIC = "next_periodic_at";
     private static final String KEY_LAST_REMINDER_SYNC = "last_reminder_sync";
     private static final String KEY_PREPROVISION_CLEARED = "preprovision_cleared";
+    private static final String KEY_SCHEDULED_REMINDERS = "scheduled_reminder_codes";
 
     private AppConfig() {}
 
@@ -139,4 +140,6 @@ final class AppConfig {
     static void setNextPeriodic(Context ctx, long value) { putLong(ctx, KEY_NEXT_PERIODIC, value); }
     static String lastReminderSync(Context ctx) { return getString(ctx, KEY_LAST_REMINDER_SYNC, ""); }
     static void setLastReminderSync(Context ctx, String value) { putString(ctx, KEY_LAST_REMINDER_SYNC, value); }
+    static String scheduledReminderCodes(Context ctx) { return getString(ctx, KEY_SCHEDULED_REMINDERS, "[]"); }
+    static void setScheduledReminderCodes(Context ctx, String value) { putString(ctx, KEY_SCHEDULED_REMINDERS, value); }
 }

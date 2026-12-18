@@ -1,6 +1,6 @@
 # pfc-obsidian
 
-> **PFC 四产物 demo（2026-12-18）**：在 v0.1.0 本地 Todo 插件之上，已打通 **契约 v0 → PFC Hub API/看板 → Obsidian 行程时间轴与 `PFC/trace` 归档 → Windows 桌面采集器 → 移动端 PWA → pfc-setup Skill/pfcctl/规则晨报**。离线 Todo 行为与 Markdown 格式保持不变；Hub 是可选增强。详见文末「PFC 四产物 demo」章节与 `contracts/v0/CONTRACTS.md`、`hub/README.md`、`pfc-setup/SKILL.md`、`desktop/README.md`。
+> **PFC v0.2.0 稳定版（2026-12-18）**：Obsidian 插件、Windows 桌面程序、Android APK、ECS PFC Hub 四产物统一为 **0.2.0**，已接通远程 Hub（`https://siliconnomad.cn/pfc/`）、每日自动备份并完成真实端到端验收。本地 Todo 与 Markdown 数据格式保持兼容；Hub 仍为可选增强，AI 默认关闭且零自动写入。详见文末「v0.2.0 稳定版交付」章节与 `acceptance/v0.2.0-stable-acceptance.md`。
 
 外置前额叶（PFC）Obsidian 插件。**v0.1.0 为纯本地 Todo 插件**：任务只存在 Vault 的 Markdown 文件里，不联网、不申请密钥/系统权限；不依赖 Hub / 安卓 App / Windows 程序 / AI。UI、操作反馈与任务逻辑对齐 Super Productivity（详见 `01. 实施计划.md` 第 0 节）。**V010-09 按反馈复刻 SP 网页版界面布局**：左侧栏（今天/收件箱/规划表/日程/习惯 + 可折叠视图/项目/标签 + 底部搜索/帮助/设置）、顶栏（标题/日期 + 绿色圆形添加按钮与 tooltip + 工具图标）、居中 640px 任务列与圆角任务行、底部悬浮 Add Task bar。
 
@@ -483,3 +483,16 @@ python desktop\pfc_desktop_agent.py --once --hub-url http://127.0.0.1:8765 --tok
 - Hub：`python hub\tests\test_hub.py` → **5/5** 通过（含 CORS 预检断言）。
 - 工具链路：`pfcctl doctor/verify/status/brief/backup` 与 `pfc_agent_brief.py` 实测通过（重复运行幂等、用户备注保留）；桌面采集器对临时 Hub 真实采集当前前台窗口并 `ingest/batch` 成功（`window_focus` 进入时间轴，摘要 `usage=ok`）。
 - **尚未完成/明确边界**：ECS 公网部署与 HTTPS 远程实测（模板已备，本地 loopback 实测通过）；正式 Tauri 托盘程序；正式 Android APK；插件自动向 Hub 推送 plan-context/reminders 与真实 Agent 定时任务接入；移动端真机验收。这些不影响当前本地 demo 闭环，后续按 `01. 实施计划.md` 生产化。
+
+## v0.2.0 稳定版交付（2026-12-18）
+
+> 完整验收记录与已知边界见 `acceptance/v0.2.0-stable-acceptance.md`。
+
+| 产物 | 版本 / 位置 | 关键结果 |
+| --- | --- | --- |
+| Obsidian 插件 | `0.2.0`；已部署真实 Vault（`main.js` `d6ca6481…`、`styles.css` `30fe5c8c…`、`manifest.json` `bd560051…`） | `npm run verify` **218/218**；真实 Obsidian 1.15.1 隔离 E2E **62/62**，0 运行/控制台错误；任务/项目/标签/备注/时间轴归档 Markdown-first |
+| PFC Hub（ECS） | `0.2.0`；`https://siliconnomad.cn/pfc/`；`/opt/pfc/hub/pfc_hub.py` `9e92776c…` | 单测 **12/12**；`pfcctl verify` 8/8；修复 `/pfc/` 子路径脚本 404；每日 03:30 cron 备份 + 保留 30 份；备份恢复验证通过；服务重启恢复通过 |
+| Windows 桌面程序 | `0.2.0`；`C:\Users\Lucas\AppData\Local\PFC\PFC Desktop.exe`（19,619,078 B，`01351bb2…`） | 单测 **5/5**；修复设置变更不重启采集、设备标签被覆盖、空闲不补传离线队列、状态非原子写、日志无限增长；真实 exe UI 与远程上报 `accepted=1` |
+| Android APK | `0.2.0`；`release/PFC-Android-0.2.0.apk`（53,901 B，`a45e1761…`；versionCode 3） | 单测兼容构建、签名校验通过；模拟器 API 34 实测连接、权限 6/6、手动采集、提醒安排/取消（清除旧闹钟）、到点真实通知；无 FATAL |
+
+稳定版重点修复：远程看板子路径资源、Hub 每日备份与恢复、设备 ID 绑定、桌面配置/队列/状态/日志健壮性、Android 过期闹钟取消与版本统一。所有界面不显示“即将推出”占位；AI 仍默认关闭、零自动写入；Markdown 数据格式保持兼容。实体手机/国产 ROM 保活、Android 真实第三方通知正文采集、健康睡眠与自动录音仍为后续计划，详见验收记录第 4 节。

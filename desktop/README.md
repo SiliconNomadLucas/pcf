@@ -1,4 +1,4 @@
-# PFC Windows 桌面采集器（0.2.0-demo）
+# PFC Windows 桌面采集器（0.2.0）
 
 Windows 桌面托盘程序，事件契约与 `contracts/v0/CONTRACTS.md` 一致。已实现：桌面 GUI + 系统托盘、DPAPI 加密保存设备令牌、离线队列加密与 7 天保留、窗口隐私过滤、Chrome / Edge / Firefox 历史只读采集、开机自启。
 
@@ -50,4 +50,10 @@ powershell -ExecutionPolicy Bypass -File desktop\build_windows.ps1 -Python "C:\P
 - `~/.pfc/desktop_config.json`：Hub 地址、DPAPI 加密 token、采样间隔、排除列表、自启设置。
 - `~/.pfc/desktop_state.json`：浏览器历史水位、AI 导出文件 mtime（用于去重）。
 - `~/.pfc/queue.jsonl`：DPAPI 加密的离线待发送事件队列（7 天过期）。
-- `~/.pfc/desktop.log`：windowed 打包运行日志（不含 token / 通知正文）。
+- `~/.pfc/desktop.log`：windowed 打包运行日志（不含 token / 通知正文；超过 1MB 自动轮转为 `desktop.log.1`）。
+
+## 测试
+
+```powershell
+python -m unittest discover -s desktop\tests -v
+```

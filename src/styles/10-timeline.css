@@ -1,4 +1,4 @@
-/* pfc-obsidian 行程时间轴视图（v0.2 demo）：仅使用 Obsidian 主题变量，自动适配明暗主题。 */
+/* pfc-obsidian 行程时间轴视图（v0.2）：仅使用 Obsidian 主题变量，自动适配明暗主题。 */
 
 .pfc-timeline-view {
   --pfc-tl-bg: var(--background-primary);

@@ -259,7 +259,7 @@ export async function openPlugin(options = {}) {
 
   const plugin = new PluginClass(app, {
     id: 'pfc-obsidian',
-    version: '0.1.0',
+    version: '0.2.0',
     minAppVersion: '1.5.0',
   });
   await plugin.onload();

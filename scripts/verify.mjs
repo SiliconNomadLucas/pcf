@@ -24,7 +24,7 @@ const manifest = readJson('manifest.json');
 const versions = readJson('versions.json');
 
 check('插件 ID 稳定为 pfc-obsidian', manifest.id === 'pfc-obsidian', manifest.id);
-check('版本号 package/manifest 一致且为 0.1.0', pkg.version === '0.1.0' && manifest.version === '0.1.0', `${pkg.version}/${manifest.version}`);
+check('版本号 package/manifest 一致且为 0.2.0', pkg.version === '0.2.0' && manifest.version === '0.2.0', `${pkg.version}/${manifest.version}`);
 check('minAppVersion 合法且 versions.json 映射一致', /^\d+\.\d+\.\d+$/.test(manifest.minAppVersion) && versions[manifest.minAppVersion] === manifest.version, manifest.minAppVersion);
 check('isDesktopOnly=false（桌面+移动可用）', manifest.isDesktopOnly === false);
 check('manifest 名称/描述非空', typeof manifest.name === 'string' && manifest.name.length > 0 && typeof manifest.description === 'string' && manifest.description.length > 0);

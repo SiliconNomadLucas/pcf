@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 import sys
@@ -343,6 +345,62 @@ class HubApiTests(unittest.TestCase):
         self.assertIn("api/v1/health", app_js)
         self.assertIn("api/v1/health", mobile)
         self.assertIn('href="./styles.css"', index)
+        self.assertIn('src="./app.js"', index)
+        self.assertNotIn('src="/app.js"', index)
+
+    def test_11_backup_restore_and_retention(self):
+        st, backup = self.req("POST", "/api/v1/backup", {}, self.admin)
+        self.assertEqual(st, 200, backup)
+        zip_path = Path(backup["backup"])
+        self.assertTrue(zip_path.exists())
+        with zipfile.ZipFile(zip_path) as zf:
+            names = zf.namelist()
+            self.assertIn("data/pfc.sqlite", names)
+            restored_dir = Path(tempfile.mkdtemp(prefix="pfc-restore-"))
+            zf.extractall(restored_dir)
+        try:
+            restored = pfc_hub.PfcHub(restored_dir / "data", setup_secret="test-secret", demo_mode=False)
+            self.assertTrue(restored.health()["bootstrapped"])
+            tl = restored.get_timeline("2026-12-17")
+            self.assertEqual(tl["summary"]["sleep_minutes"], 420)
+            self.assertEqual(tl["summary"]["tasks_done"], 1)
+        finally:
+            import shutil
+            shutil.rmtree(restored_dir, ignore_errors=True)
+        # 备份保留上限：超过 keep 的旧备份自动清理
+        old_keep = self.hub.backup_keep
+        try:
+            self.hub.backup_keep = 2
+            for i in range(3):
+                dummy = self.hub.backups_dir / f"pfc-backup-20200101-00000{i}.zip"
+                dummy.write_bytes(b"old")
+                old_ts = datetime(2020, 1, 1).timestamp()
+                os.utime(dummy, (old_ts, old_ts))
+            st, _ = self.req("POST", "/api/v1/backup", {}, self.admin)
+            self.assertEqual(st, 200)
+            kept = sorted(self.hub.backups_dir.glob("pfc-backup-*.zip"))
+            self.assertLessEqual(len(kept), 2)
+            self.assertFalse(any(p.name.startswith("pfc-backup-20200101") for p in kept))
+        finally:
+            self.hub.backup_keep = old_keep
+
+    def test_12_device_cannot_spoof_device_id(self):
+        st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+        self.assertEqual(st, 200)
+        st, dev = self.req("POST", "/api/v1/pair/redeem", {
+            "code": code_body["code"], "device_name": "绑定校验", "source": "android"})
+        self.assertEqual(st, 200)
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        event = {"event_id": "spoof-check-1", "type": "task", "ts": now, "source": "android",
+                 "payload": {"task_id": "t", "task_title": "设备绑定校验", "task_done": True}}
+        st, res = self.req("POST", "/api/v1/ingest/batch",
+                           {"events": [event], "device_id": "dev_spoofed_other"}, dev["device_token"])
+        self.assertEqual(st, 200, res)
+        with self.hub._connect() as conn:
+            row = conn.execute("SELECT device_id FROM events WHERE event_id=?", ("spoof-check-1",)).fetchone()
+        self.assertEqual(row["device_id"], dev["device_id"])
+        st, _ = self.req("DELETE", f"/api/v1/devices/{dev['device_id']}", token=self.admin)
+        self.assertEqual(st, 200)
 
 
 if __name__ == "__main__":

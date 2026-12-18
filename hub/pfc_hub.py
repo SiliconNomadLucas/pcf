@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PFC Hub demo server (Python 3 stdlib only).
+"""PFC Hub server (Python 3 stdlib only).
 
 Single-user local/ECS service implementing contracts/v0:
 - bootstrap + device pairing + bearer auth
@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
-API_VERSION = "0.2.0-demo"
+API_VERSION = "0.2.0"
 REFRESH_MINUTES = 15
 EVENT_TYPES = {
     "usage", "location", "notification", "voice.segment", "health", "workout",
@@ -165,6 +165,10 @@ class PfcHub:
             self.retention_days = max(7, int(os.environ.get("PFC_RETENTION_DAYS") or 90))
         except ValueError:
             self.retention_days = 90
+        try:
+            self.backup_keep = max(1, int(os.environ.get("PFC_BACKUP_KEEP") or 30))
+        except ValueError:
+            self.backup_keep = 30
         self._rate_lock = threading.Lock()
         self._rate_buckets: dict[str, list[float]] = {}
         self._lock = threading.RLock()
@@ -292,6 +296,12 @@ class PfcHub:
                 raise HttpError(429, "rate_limited", "请求过于频繁，请稍后再试", {"retry_after": retry})
             bucket.append(now)
             self._rate_buckets[key] = bucket
+            # 防止公网扫描/一次性 IP 使内存桶无限增长
+            if len(self._rate_buckets) > 2048:
+                stale = [k for k, vals in self._rate_buckets.items()
+                         if not vals or now - vals[-1] >= window_sec]
+                for k in stale:
+                    self._rate_buckets.pop(k, None)
 
     def prune_old_data(self, days: int | None = None) -> dict[str, int]:
         """删除超过保留期的原始事件/时间轴/快照/草稿/审计；Vault 归档由插件保留。"""
@@ -473,7 +483,10 @@ class PfcHub:
             raise HttpError(400, "invalid_request", "events 必须为数组")
         if len(events) > 500:
             raise HttpError(413, "payload_too_large", "单批事件不能超过 500 条")
-        device_id = body.get("device_id") or auth.get("device_id")
+        if auth.get("role") == "device":
+            device_id = auth.get("device_id")
+        else:
+            device_id = body.get("device_id") or auth.get("device_id")
         accepted, duplicates = 0, 0
         now = datetime.now(local_tz())
         with self._connect() as conn:
@@ -1073,16 +1086,33 @@ class PfcHub:
     def backup(self) -> dict[str, Any]:
         stamp = datetime.now(local_tz()).strftime("%Y%m%d-%H%M%S")
         dest = self.backups_dir / f"pfc-backup-{stamp}.zip"
-        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
-            if self.db_path.exists():
-                # use sqlite backup for consistent snapshot
-                tmp = self.data_dir / f".backup-{stamp}.sqlite"
-                with self._connect() as src, closing(sqlite3.connect(tmp)) as dst:
-                    src.backup(dst)
-                zf.write(tmp, arcname="data/pfc.sqlite")
-                tmp.unlink(missing_ok=True)
-            for f in self.files_dir.glob("*.json"):
-                zf.write(f, arcname=f"data/files/timeline/{f.name}")
+        suffix = 2
+        while dest.exists():
+            dest = self.backups_dir / f"pfc-backup-{stamp}-{suffix}.zip"
+            suffix += 1
+        tmp = self.data_dir / f".backup-{stamp}-{secrets.token_hex(4)}.sqlite"
+        try:
+            with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+                if self.db_path.exists():
+                    # use sqlite backup for consistent snapshot
+                    with self._connect() as src, closing(sqlite3.connect(tmp)) as dst:
+                        src.backup(dst)
+                    zf.write(tmp, arcname="data/pfc.sqlite")
+                for f in self.files_dir.glob("*.json"):
+                    zf.write(f, arcname=f"data/files/timeline/{f.name}")
+        except Exception:
+            dest.unlink(missing_ok=True)
+            raise
+        finally:
+            tmp.unlink(missing_ok=True)
+        # 只保留最近 N 份（默认 30），避免每日 cron 备份无限占用磁盘
+        backups = sorted(self.backups_dir.glob("pfc-backup-*.zip"),
+                         key=lambda p: (p.stat().st_mtime_ns, p.name))
+        for old in backups[:-self.backup_keep] if len(backups) > self.backup_keep else []:
+            try:
+                old.unlink()
+            except OSError:
+                pass
         self.audit("admin", "backup", dest.name)
         return {"ok": True, "backup": str(dest), "bytes": dest.stat().st_size}
 
@@ -1193,7 +1223,12 @@ class HubHandler(BaseHTTPRequestHandler):
         return a
 
     def _read_json(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise HttpError(400, "invalid_request", "Content-Length 无效")
+        if length < 0:
+            raise HttpError(400, "invalid_request", "Content-Length 无效")
         if length > MAX_BODY:
             raise HttpError(413, "payload_too_large", "请求体超过 1MB")
         if length <= 0:
@@ -1250,7 +1285,10 @@ class HubHandler(BaseHTTPRequestHandler):
                 return self._json(200, {"plan_context": self.hub.get_plan_context()})
             if path == "/api/v1/days":
                 self._auth()
-                limit = int((qs.get("limit") or ["30"])[0])
+                try:
+                    limit = int((qs.get("limit") or ["30"])[0])
+                except ValueError:
+                    raise HttpError(400, "invalid_request", "limit 必须为整数")
                 return self._json(200, {"days": self.hub.list_days(limit)})
             m = re.fullmatch(r"/api/v1/timeline/(\d{4}-\d{2}-\d{2})", path)
             if m:
@@ -1394,7 +1432,7 @@ def create_server(host: str, port: int, data_dir: str | Path, setup_secret: str 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="PFC Hub demo server")
+    parser = argparse.ArgumentParser(description="PFC Hub server (v0.2.0)")
     parser.add_argument("--host", default=os.environ.get("PFC_HUB_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("PFC_HUB_PORT", "8765")))
     parser.add_argument("--data", default=os.environ.get("PFC_HUB_DATA", str(Path(__file__).parent / "data")))

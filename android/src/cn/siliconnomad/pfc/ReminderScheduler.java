@@ -12,6 +12,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.time.OffsetDateTime;
+import java.util.HashSet;
+import java.util.Set;
 
 /** Schedules Hub reminders via AlarmManager and displays them as notifications. */
 final class ReminderScheduler {
@@ -35,52 +37,98 @@ final class ReminderScheduler {
         nm.createNotificationChannel(status);
     }
 
+    private static Set<Integer> readCodes(String raw) {
+        Set<Integer> codes = new HashSet<>();
+        try {
+            JSONArray array = new JSONArray(raw == null ? "[]" : raw);
+            for (int i = 0; i < array.length(); i++) codes.add(array.optInt(i));
+        } catch (Exception ignored) {}
+        return codes;
+    }
+
+    private static void writeCodes(Context ctx, Set<Integer> codes) {
+        JSONArray array = new JSONArray();
+        for (int code : codes) array.put(code);
+        AppConfig.setScheduledReminderCodes(ctx, array.toString());
+    }
+
+    private static void cancelPending(Context ctx, AlarmManager am, int requestCode) {
+        Intent intent = new Intent(ctx, ReminderReceiver.class).setAction(ACTION_REMINDER);
+        PendingIntent pi = PendingIntent.getBroadcast(ctx, requestCode, intent,
+                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+        if (pi != null) {
+            try { am.cancel(pi); } catch (Exception ignored) {}
+            try { pi.cancel(); } catch (Exception ignored) {}
+        }
+    }
+
+    static void cancelAll(Context ctx) {
+        try {
+            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+            if (am != null) {
+                for (int code : readCodes(AppConfig.scheduledReminderCodes(ctx))) {
+                    cancelPending(ctx, am, code);
+                }
+            }
+            writeCodes(ctx, new HashSet<>());
+        } catch (Exception ignored) {}
+    }
+
     static int apply(Context ctx, JSONObject response) {
         int scheduled = 0;
         try {
-            JSONArray items = response.optJSONArray("items");
-            if (items == null) return 0;
-            long now = System.currentTimeMillis();
-            long horizon = now + 7L * 24L * 3600L * 1000L;
+            JSONArray items = response == null ? null : response.optJSONArray("items");
             AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
             if (am == null) return 0;
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject item = items.optJSONObject(i);
-                if (item == null) continue;
-                String at = item.optString("at", "");
-                if (at.isEmpty()) continue;
-                long triggerAt;
-                try {
-                    triggerAt = OffsetDateTime.parse(at).toInstant().toEpochMilli();
-                } catch (Exception e) {
-                    continue;
+            Set<Integer> previousCodes = readCodes(AppConfig.scheduledReminderCodes(ctx));
+            Set<Integer> nextCodes = new HashSet<>();
+            if (items != null) {
+                long now = System.currentTimeMillis();
+                long horizon = now + 7L * 24L * 3600L * 1000L;
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (item == null) continue;
+                    String at = item.optString("at", "");
+                    if (at.isEmpty()) continue;
+                    long triggerAt;
+                    try {
+                        triggerAt = OffsetDateTime.parse(at).toInstant().toEpochMilli();
+                    } catch (Exception e) {
+                        continue;
+                    }
+                    if (triggerAt < now - 60_000L || triggerAt > horizon) continue;
+                    String id = item.optString("id", "");
+                    String taskId = item.optString("task_id", "");
+                    String kind = item.optString("kind", "start");
+                    String title = item.optString("title", "待办提醒");
+                    int requestCode = Math.abs((id + "|" + kind + "|" + at).hashCode()) % 2_000_000_000;
+                    nextCodes.add(requestCode);
+                    Intent intent = new Intent(ctx, ReminderReceiver.class)
+                            .setAction(ACTION_REMINDER)
+                            .putExtra("id", id)
+                            .putExtra("task_id", taskId)
+                            .putExtra("kind", kind)
+                            .putExtra("title", title)
+                            .putExtra("at", at);
+                    PendingIntent pi = PendingIntent.getBroadcast(ctx, requestCode, intent,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                    boolean exact = true;
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        exact = am.canScheduleExactAlarms();
+                    }
+                    if (exact) {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, Math.max(now + 1000L, triggerAt), pi);
+                    } else {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, Math.max(now + 1000L, triggerAt), pi);
+                    }
+                    scheduled++;
                 }
-                if (triggerAt < now - 60_000L || triggerAt > horizon) continue;
-                String id = item.optString("id", "");
-                String taskId = item.optString("task_id", "");
-                String kind = item.optString("kind", "start");
-                String title = item.optString("title", "待办提醒");
-                int requestCode = Math.abs((id + "|" + kind + "|" + at).hashCode()) % 2_000_000_000;
-                Intent intent = new Intent(ctx, ReminderReceiver.class)
-                        .setAction(ACTION_REMINDER)
-                        .putExtra("id", id)
-                        .putExtra("task_id", taskId)
-                        .putExtra("kind", kind)
-                        .putExtra("title", title)
-                        .putExtra("at", at);
-                PendingIntent pi = PendingIntent.getBroadcast(ctx, requestCode, intent,
-                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-                boolean exact = true;
-                if (Build.VERSION.SDK_INT >= 31) {
-                    exact = am.canScheduleExactAlarms();
-                }
-                if (exact) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, Math.max(now + 1000L, triggerAt), pi);
-                } else {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, Math.max(now + 1000L, triggerAt), pi);
-                }
-                scheduled++;
             }
+            // 取消已删除/已完成/已改期任务遗留的旧闹钟，避免过时提醒继续响铃
+            for (int oldCode : previousCodes) {
+                if (!nextCodes.contains(oldCode)) cancelPending(ctx, am, oldCode);
+            }
+            writeCodes(ctx, nextCodes);
         } catch (Exception ignored) {}
         return scheduled;
     }

@@ -1,8 +1,8 @@
 {
   "name": "pfc-obsidian",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "外置前额叶 Obsidian 插件：v0.1.0 纯本地 Todo（UI / 反馈 / 逻辑对齐 Super Productivity）",
+  "description": "外置前额叶（PFC）Obsidian 插件：本地优先 Todo + PFC Hub 行程时间轴（Markdown-first，UI / 反馈 / 逻辑对齐 Super Productivity）",
   "main": "dist/main.js",
   "scripts": {
     "typecheck": "tsc --noEmit",

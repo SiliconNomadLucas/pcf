@@ -78,7 +78,9 @@ python pfc-setup/scripts/pfcctl.py install-plugin \
 - 插件内：侧栏「行程时间轴」或命令“打开行程时间轴”；从 Hub 拉取 15 分钟聚合并在成功后归档到 `PFC/trace/YYYYMMDD.md`（受管区块 + 用户备注）；配置 Hub 后任务变化会防抖自动推送 `reminders`/`plan-context`（白名单，不含备注/附件/转写）；按需 AI 默认关闭，开启后仅在用户手动生成时发请求且零自动写入；`PFC/` 下的 Todo/items/projects/tags 仍由插件按 schema v2 管理。
 - 若插件未自动启用：Obsidian → 设置 → 第三方插件 → 启用 `pfc-obsidian`，并在插件设置→数据与隐私确认 Hub 地址/设备 Token。
 
-## 5. 安装 Windows 桌面采集器（pfc-desktop demo）
+## 5. 安装 Windows 桌面采集器（PFC Desktop 0.2.0）
+
+提供源码运行与打包 exe 两种方式：`python desktop/pfc_desktop_agent.py ...` 或运行 `desktop/build_windows.ps1` 生成的 `PFC Desktop.exe`（支持单实例、托盘、暂停、配对、设置与开机自启）。
 
 ```bash
 python desktop/pfc_desktop_agent.py --once --hub-url http://127.0.0.1:8765 --token "<device_token>" --json
@@ -86,11 +88,11 @@ python desktop/pfc_desktop_agent.py --once --hub-url http://127.0.0.1:8765 --tok
 python desktop/pfc_desktop_agent.py --hub-url http://127.0.0.1:8765 --token "<device_token>" --interval 10 --ai-export-dir "D:/AI导出"
 ```
 
-采集范围：前台窗口/应用名/空闲（不截屏、不记键盘）、Chrome/Edge 历史只读副本、可选 AI 导出 `.md/.txt` 摘要。失败自动写入 `~/.pfc/queue.jsonl`，恢复后自动重试。开机自启可用任务计划程序或快捷方式；正式 Tauri 托盘程序为后续生产形态，事件契约不变。
+采集范围：前台窗口/应用名/空闲（不截屏、不记键盘）、Chrome/Edge 历史只读副本、可选 AI 导出 `.md/.txt` 摘要。失败自动写入 `~/.pfc/queue.jsonl`，网络恢复后自动补传（即使当前没有新事件）。开机自启、配置与日志位置见 `desktop/README.md`；事件契约不变。
 
-## 6. 移动端（PWA / 安卓）
+## 6. 移动端（PWA / Android APK 0.2.0）
 
-Hub 自带移动端 PWA：`https://<hub-host>/m`（本地 `http://127.0.0.1:8765/m`）。支持设备配对、手动上报睡眠/使用/地点/语音摘要、查看时间轴。Android 正式 APK（UsageStats/定位/通知白名单/本地 VAD 转写）需要 Android SDK 构建，当前 demo 不采集真实通知或上传音频。
+Hub 自带移动端 PWA：`https://<hub-host>/m`（本地 `http://127.0.0.1:8765/m`）。Android 原生 APK（`release/PFC-Android-0.2.0.apk`，包名 `cn.siliconnomad.pfc`）支持 UsageStats、定位、通知白名单、离线队列、行程时间轴、设备配对码/预置令牌与提醒同步（AlarmManager 到点通知，支持取消过期/已完成任务闹钟）；不采集音频；构建与签名见 `android/README.md`。
 
 ## 7. 定时 Agent / 规则闭环（只出草稿）
 

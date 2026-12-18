@@ -1,4 +1,4 @@
-# PFC Android 客户端（0.2.0-demo）
+# PFC Android 客户端（0.2.0）
 
 原生 Java Android APK（minSdk 26 / targetSdk 34，无 GMS 依赖、无 Gradle 依赖），直接连接远程 PFC Hub。
 
@@ -9,7 +9,7 @@
 - **手机使用采集**：`UsageStatsManager` 原生采集最近 15 分钟各应用前台时长，按 15 分钟桶幂等上报（`usage`，`source=android`）。
 - **定位采集**：系统 `LocationManager` 优先取 6 小时内最近位置；位置太旧或缺失时通过 `getCurrentLocation` 最多等待约 8 秒获取一次当前定位（API 30+），可反向地理编码为地点名，上报 `location` 事件（含经纬度），失败则不上报。
 - **通知采集**：`NotificationListenerService` 仅监听微信、飞书、短信；验证码 / 支付 / 银行 / 密码等敏感通知直接跳过；标题与正文在设备端脱敏并在 Hub 再次脱敏。
-- **提醒与闹钟**：每 15 分钟拉取 `/api/v1/reminders`，按 `start` / `due` / `alarm` 用 `AlarmManager` 注册提醒并显示通知；支持精确闹钟（未授权时自动降级近似闹钟）。
+- **提醒与闹钟**：每 15 分钟拉取 `/api/v1/reminders`，按 `start` / `due` / `alarm` 用 `AlarmManager` 注册提醒并显示通知；任务删除/完成/改期后自动取消遗留旧闹钟；支持精确闹钟（未授权时自动降级近似闹钟）。
 - **自动采集**：每 15 分钟后台采集并同步（`AlarmManager.setAndAllowWhileIdle`），重启后由 `BOOT_COMPLETED` 重排；可手动开关。
 - **离线队列**：网络失败时事件用 Keystore AES-GCM 加密排队，最多 300 条，恢复后自动补传。
 - **权限体检**：使用情况访问 / 定位 / 通知 / 通知监听 / 精确闹钟 / 电池优化，逐项状态与系统设置跳转，返回自动复查。
@@ -39,17 +39,17 @@
 $env:PFC_KEYSTORE_PASS = "<本地 keystore 密码>"
 
 # 构建未预置令牌的 APK（首次打开后在“设置”中输入 6 位配对码）
-python android\build_apk.py --output release\PFC-Android-0.2.0-demo.apk
+python android\build_apk.py --output release\PFC-Android-0.2.0.apk
 
 # 构建预置远程设备令牌的 APK（个人侧载交付，不写入 git）
-python android\build_apk.py --token-file "$env:TEMP\pfc-remote-device-tokens.json" --output release\PFC-Android-0.2.0-demo.apk
+python android\build_apk.py --token-file "$env:TEMP\pfc-remote-device-tokens.json" --output release\PFC-Android-0.2.0.apk
 ```
 
 脚本会：
 1. 将源码/资源临时复制到 ASCII 路径（避免 Windows 下 `aapt2` 中文路径问题）；
 2. `aapt2 compile/link` + `javac -source 8 -target 8` + `d8 --min-api 26`；
 3. `zipalign` + `apksigner` 签名（本地 keystore 默认保存在 `~/.android/pfc-release.jks`，不提交仓库）；
-4. 生成 `release/PFC-Android-0.2.0-demo.apk` 并输出校验结果。
+4. 生成 `release/PFC-Android-0.2.0.apk` 并输出校验结果。
 
 - 默认 Hub：`https://siliconnomad.cn/pfc`；构建时可 `--hub-url` 覆盖。
 - 预置令牌仅用于个人侧载包：首次启动即写入 Keystore 加密存储。如需换设备或撤销，在 Hub 侧撤销对应设备，并在 App 内“清除令牌”后重新配对。

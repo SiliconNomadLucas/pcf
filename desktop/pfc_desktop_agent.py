@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PFC Windows 桌面采集器（demo，零第三方依赖，Python 3.10+）。
+"""PFC Windows 桌面采集器（v0.2.0，零第三方依赖，Python 3.10+）。
 
 采集范围（只读、最小化、可解释）：
 - 前台窗口 + 应用名 + 空闲检测（Windows API；不截屏、不记键盘内容）
@@ -129,10 +129,11 @@ def default_config() -> dict[str, Any]:
     }
 
 
-def load_config(path: Path = CONFIG_FILE) -> dict[str, Any]:
+def load_config(path: Path | None = None) -> dict[str, Any]:
+    target = path or CONFIG_FILE
     cfg = default_config()
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(target.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
             cfg.update(raw)
     except Exception:
@@ -140,11 +141,12 @@ def load_config(path: Path = CONFIG_FILE) -> dict[str, Any]:
     return cfg
 
 
-def save_config(cfg: dict[str, Any], path: Path = CONFIG_FILE) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+def save_config(cfg: dict[str, Any], path: Path | None = None) -> None:
+    target = path or CONFIG_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    tmp.replace(target)
 
 
 def get_config_token(cfg: dict[str, Any]) -> str:
@@ -556,16 +558,22 @@ def enqueue(events: list[dict[str, Any]]) -> None:
 
 
 def send_or_queue(base: str, token: str, events: list[dict[str, Any]]) -> dict[str, Any]:
-    if not events:
-        return {"accepted": 0, "queued": 0, "duplicates": 0}
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    flush_queue(base, token)
+    try:
+        flushed = flush_queue(base, token)
+    except Exception:
+        # 离线队列损坏/不可读不能阻塞新事件上报
+        flushed = 0
+    if not events:
+        # 即使本轮没有新事件，也尝试补传离线队列（例如网络恢复时处于空闲/暂停窗口）
+        return {"accepted": 0, "queued": 0, "duplicates": 0, "flushed": flushed}
     try:
         res = post_batch(base, token, events)
-        return {"accepted": res.get("accepted", len(events)), "queued": 0, "duplicates": res.get("duplicates", 0), "response": res}
+        return {"accepted": res.get("accepted", len(events)), "queued": 0,
+                "duplicates": res.get("duplicates", 0), "flushed": flushed, "response": res}
     except Exception as exc:
         enqueue(events)
-        return {"accepted": 0, "queued": len(events), "error": str(exc)}
+        return {"accepted": 0, "queued": len(events), "duplicates": 0, "flushed": flushed, "error": str(exc)}
 
 
 def load_state() -> dict[str, Any]:
@@ -577,7 +585,9 @@ def load_state() -> dict[str, Any]:
 
 def save_state(state: dict[str, Any]) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp = STATE_FILE.with_suffix(STATE_FILE.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(STATE_FILE)
 
 
 def sample_once(args: argparse.Namespace) -> dict[str, Any]:
@@ -664,6 +674,7 @@ def run_loop(args: argparse.Namespace, stop_event: Any = None, on_status: Callab
                 "time": stamp, "win": current["app"] if current else "idle/afk",
                 "title": current["title"] if current else "", "events": len(events),
                 "accepted": transport.get("accepted", 0), "queued": transport.get("queued", 0),
+                "flushed": transport.get("flushed", 0),
                 "duplicates": transport.get("duplicates", 0), "paused": paused, "queue_size": qsize,
                 "idle_seconds": round(idle, 1), "error": transport.get("error", ""),
             }
@@ -681,7 +692,7 @@ def run_loop(args: argparse.Namespace, stop_event: Any = None, on_status: Callab
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="PFC Windows 桌面采集器（demo）")
+    p = argparse.ArgumentParser(description="PFC Windows 桌面采集器（v0.2.0）")
     p.add_argument("--hub-url", default=os.environ.get("PFC_HUB_URL", DEFAULT_HUB))
     p.add_argument("--token", default=os.environ.get("PFC_TOKEN", ""))
     p.add_argument("--once", action="store_true", help="采集一次并退出（用于验证/测试）")

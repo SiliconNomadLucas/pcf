@@ -132,15 +132,15 @@
 - 配对码 6 位数字、10 分钟过期、5 次失败锁定；`POST /api/v1/pair/redeem` 换取设备 token（256-bit，仅存 SHA-256 哈希）；`DELETE /api/v1/devices/{id}` 立即生效。
 - 除 `/health`、`/bootstrap`、`/pair/redeem`、静态前端与 `/openapi.json` 外，所有 `/api/v1/*` 需要 `Authorization: Bearer <token>`；支持设备令牌与 admin 令牌。
 - 错误响应统一：`{"error":{"code":"...","message":"...","details":{}}}`。错误码：`unauthorized`(401)、`forbidden`(403)、`not_found`(404)、`already_bootstrapped`(409)、`pair_locked`(423)、`rate_limited`(429)、`invalid_request`(400)、`unsupported_event_type`(400)、`payload_too_large`(413)、`internal_error`(500)。
-- 限流与保留：已认证请求每设备 300 次/分钟（ingest 120 次/分钟、配对兑换按 IP 60 次/分钟），超限返回 `429 rate_limited` 与 `retry_after`；Hub 默认保留最近 90 天事件/时间轴/快照/草稿（`PFC_RETENTION_DAYS` 可调，最小 7 天），启动与每日自动清理，`POST /api/v1/admin/prune`（admin）可手动触发；Vault 归档不受影响。
+- 限流与保留：已认证请求每设备 300 次/分钟（ingest 120 次/分钟、配对兑换按 IP 60 次/分钟），超限返回 `429 rate_limited` 与 `retry_after`；Hub 默认保留最近 90 天事件/时间轴/快照/草稿（`PFC_RETENTION_DAYS` 可调，最小 7 天），启动与每日自动清理，`POST /api/v1/admin/prune`（admin）可手动触发；备份默认保留最近 30 份（`PFC_BACKUP_KEEP` 可调）；Vault 归档不受影响。
 - CORS：`/api/v1` 返回 `Access-Control-Allow-Origin: *` 并处理 `OPTIONS` 预检，以支持 Obsidian 桌面端（origin `app://obsidian.md`）携带 Bearer token 的跨源请求；所有接口仍要求 Bearer 鉴权且不使用 Cookie，因此不需要 `credentials`。`/api/v1` 对外只经 HTTPS/Tunnel 暴露；本地 demo 仅绑定 `127.0.0.1`。日志不打印 token、Key、通知正文、URL、转写与音频。
 
 ## 8. 版本兼容矩阵
 
 | 组件 | v0 契约版本 | 最低版本 |
 | --- | --- | --- |
-| PFC Hub API | `/api/v1`（schema_version 1） | 0.2.0-demo |
-| pfc-obsidian | schema v2 + trace v1 | 0.2.0 起 |
-| pfc-setup | contracts `v0` | 0.1.0 |
-| pfc-desktop | event envelope v1 | 0.1.0-demo |
-| pfc-android | event envelope v1 + timeline v1 | 0.1.0-demo（PWA 演示版） |
+| PFC Hub API | `/api/v1`（schema_version 1） | 0.2.0 |
+| pfc-obsidian | schema v2 + trace v1 | 0.2.0 |
+| pfc-setup | contracts `v0` | 0.2.0 |
+| pfc-desktop | event envelope v1 | 0.2.0 |
+| pfc-android | event envelope v1 + timeline v1 | 0.2.0 |
