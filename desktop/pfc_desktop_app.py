@@ -101,6 +101,7 @@ class DesktopApp:
         self.root.configure(fg_color=BG)
         self.root.geometry("800x780+60+12")
         self.root.minsize(720, 640)
+        self.pair_expanded = False
         self._build_ui()
         self._refresh_from_config()
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
@@ -158,6 +159,7 @@ class DesktopApp:
             "soft": dict(fg_color=SUBTLE, hover_color="#ECE8F6", text_color=TEXT, border_width=0),
             "success": dict(fg_color=SUCCESS_SOFT, hover_color="#DDF2E4", text_color=SUCCESS, border_width=0),
             "danger": dict(fg_color=DANGER_SOFT, hover_color=DANGER_HOVER, text_color=DANGER, border_width=0),
+            "chip": dict(fg_color=ACCENT_SOFT, hover_color="#E4DCFF", text_color=ACCENT, border_width=0),
         }[kind]
         return ctk.CTkButton(
             parent, text=text, command=command, width=width or 96, height=height,
@@ -203,10 +205,23 @@ class DesktopApp:
                                         font=self.f_small, text_color=MUTED, anchor="w", justify="left")
         self.stats_label.pack(fill="x", pady=(2, 0))
 
-        # 连接卡
-        conn = self._card(page, "连接 PFC Hub")
-        grid = ctk.CTkFrame(conn, fg_color="transparent")
-        grid.pack(fill="x")
+        # 连接卡：已配对时默认收起配对表单，仅保留状态摘要与“重新配对 / 更换设备”入口
+        conn_card = ctk.CTkFrame(page, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
+        conn_card.pack(fill="x", pady=(0, 6))
+        conn_head = ctk.CTkFrame(conn_card, fg_color="transparent")
+        conn_head.pack(fill="x", padx=16, pady=(8, 4))
+        ctk.CTkLabel(conn_head, text="连接 PFC Hub", font=self.f_card_title, text_color=TEXT, anchor="w").pack(side="left")
+        self.pair_toggle = self._button(conn_head, "重新配对 / 更换设备 ›", self._toggle_pair_form, "chip",
+                                        width=158, height=26, font=self.f_button_small)
+
+        self.conn_dynamic = ctk.CTkFrame(conn_card, fg_color="transparent")
+        self.conn_dynamic.pack(fill="x", padx=16)
+        self.pair_summary = ctk.CTkLabel(self.conn_dynamic, text="", font=self.f_small, text_color=MUTED,
+                                         anchor="w", justify="left")
+        self.conn_form = ctk.CTkFrame(self.conn_dynamic, fg_color="transparent")
+        self.conn_form.pack(fill="x")
+        grid = ctk.CTkFrame(self.conn_form, fg_color="transparent")
+        grid.pack(fill="x", pady=(0, 4))
         grid.grid_columnconfigure(1, weight=1)
         grid.grid_columnconfigure(2, weight=1)
         grid.grid_columnconfigure(3, weight=0)
@@ -224,12 +239,14 @@ class DesktopApp:
         pair_row.grid(row=1, column=2, columnspan=2, sticky="e")
         self.pair_btn = self._button(pair_row, "用配对码配对", self.pair_with_code, "primary", width=126, height=34)
         self.pair_btn.pack(side="left")
-        self.open_btn = self._button(pair_row, "打开移动端时间轴", lambda: webbrowser.open(self._timeline_url()),
-                                     "secondary", width=132, height=34, font=self.f_button_small)
-        self.open_btn.pack(side="left", padx=(8, 0))
-        self.conn_hint = ctk.CTkLabel(conn, text="设备令牌使用 Windows DPAPI 加密保存在本机；不写入日志。",
+        conn_footer = ctk.CTkFrame(conn_card, fg_color="transparent")
+        conn_footer.pack(fill="x", padx=16, pady=(0, 8))
+        self.conn_hint = ctk.CTkLabel(conn_footer, text="设备令牌使用 Windows DPAPI 加密保存在本机；不写入日志。",
                                       font=self.f_small, text_color=MUTED, anchor="w")
-        self.conn_hint.pack(fill="x", pady=(6, 0))
+        self.conn_hint.pack(side="left", fill="x", expand=True)
+        self.open_btn = self._button(conn_footer, "打开移动端时间轴", lambda: webbrowser.open(self._timeline_url()),
+                                     "secondary", width=132, height=32, font=self.f_button_small)
+        self.open_btn.pack(side="right", padx=(8, 0))
 
         # 采集与隐私卡
         pref = self._card(page, "采集与隐私")
@@ -313,7 +330,33 @@ class DesktopApp:
         token = agent.get_config_token(self.cfg)
         dev = self.cfg.get("device_id") or ""
         self.device_label.configure(text=f"设备 {dev}" if token and dev else ("已配置令牌" if token else "未配对"))
+        self._refresh_pairing_section()
         self._update_pause_label()
+
+    def _toggle_pair_form(self) -> None:
+        self.pair_expanded = not self.pair_expanded
+        self._refresh_pairing_section()
+
+    def _refresh_pairing_section(self) -> None:
+        """已配对默认折叠配对表单；未配对直接展开，配对后自动回到收起态。"""
+        if not hasattr(self, "conn_form") or self.conn_form is None:
+            return
+        token = agent.get_config_token(self.cfg)
+        paired = bool(token)
+        show_form = (not paired) or self.pair_expanded
+        self.conn_form.pack_forget()
+        self.pair_summary.pack_forget()
+        if show_form:
+            self.conn_form.pack(fill="x")
+        else:
+            name = self.cfg.get("device_name") or "Windows Desktop"
+            hub = self.hub_var.get().strip() or str(self.cfg.get("hub_url") or "")
+            self.pair_summary.configure(text=f"已配对 · {name} · Hub {hub}")
+            self.pair_summary.pack(fill="x")
+        self.pair_toggle.pack_forget()
+        if paired:
+            self.pair_toggle.configure(text="收起 ›" if self.pair_expanded else "重新配对 / 更换设备 ›")
+            self.pair_toggle.pack(side="right")
 
     def _collect_settings(self) -> dict[str, Any]:
         try:
@@ -368,6 +411,7 @@ class DesktopApp:
         self.cfg["device_name"] = res.get("device_name", self.cfg.get("device_name") or "Windows Desktop")
         agent.save_config(self.cfg)
         self.code_var.set("")
+        self.pair_expanded = False
         self._refresh_from_config()
         self._restart_worker()
         self._log(f"配对成功：{self.cfg['device_name']}（{self.cfg['device_id']}）")

@@ -503,3 +503,4 @@ python desktop\pfc_desktop_agent.py --once --hub-url http://127.0.0.1:8765 --tok
 - **入口与布局**：左侧栏页脚顺序为 搜索 → 回收站 → 关于我 → 设置；点击「关于我」停留在当前 Todo 标签页，由右侧主界面展示画像卡片（统计：已归档档案 x/6、最近更新、待确认观察），支持内联编辑保存与从磁盘刷新。
 - **行程时间轴内嵌**：点击侧栏「行程时间轴」不再新建 Obsidian 标签页，而是停在当前 Todo 标签页并切换右侧主界面；旧的独立时间轴标签会在布局就绪时自动关闭，兼容旧布局与既有测试的 `PfcTimelineView` 仅作薄包装保留。
 - **验证记录**：`npm run verify` **222/222** 通过 + 构建检查通过；真实 Obsidian 1.15.1 桌面端隔离 E2E **65/65、0 失败、0 运行/控制台错误**（K1–K2 覆盖关于我入口/同标签页/6 卡片/初始化/外部写入刷新/内联编辑写回；J1–J4 覆盖内嵌时间轴/归档/隐私/自动推送；H7 覆盖卸载后 `PFC/user` 仍保留）；截图 `acceptance/screenshots/current-08-timeline.png`（内嵌时间轴）与 `current-09-profile.png`（关于我）；详见 `acceptance/v0.2.0-stable-acceptance.md` 第 5 节。
+- **已配对设备的设置收起**：Android 设置页与 Windows 桌面端「连接 PFC Hub」在已配对时默认只显示「已配对 · 设备名 · Hub 地址」摘要与「重新配对 / 更换设备 ›」折叠入口，未配对自动展开；桌面 exe 20,256,559 B 与 Android APK 62,093 B 已重建并安装（版本保持 0.2.0）。

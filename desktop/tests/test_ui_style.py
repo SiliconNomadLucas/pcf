@@ -33,6 +33,24 @@ class UiStyleParityTests(unittest.TestCase):
         self.assertIn("import customtkinter as ctk", desktop)
         self.assertIn("SYSTEM_UI_FLAG_LIGHT_STATUS_BAR", android)
 
+    def test_android_settings_pairing_collapses_when_paired(self):
+        android = ANDROID.read_text(encoding="utf-8")
+        self.assertIn("private void refreshPairingSection()", android)
+        self.assertIn("boolean showForm = !paired || pairExpanded;", android)
+        self.assertIn("pairFormContainer.setVisibility(showForm ? View.VISIBLE : View.GONE);", android)
+        self.assertIn("pairSummary.setVisibility(paired && !pairExpanded ? View.VISIBLE : View.GONE);", android)
+        self.assertIn("pairToggle.setVisibility(paired ? View.VISIBLE : View.GONE);", android)
+        self.assertIn("已配对 · ", android)
+        self.assertIn("重新配对 / 更换设备", android)
+
+    def test_desktop_pairing_form_collapses_when_paired(self):
+        desktop = DESKTOP.read_text(encoding="utf-8")
+        self.assertIn("def _refresh_pairing_section(self)", desktop)
+        self.assertIn("show_form = (not paired) or self.pair_expanded", desktop)
+        self.assertIn("self.conn_form.pack_forget()", desktop)
+        self.assertIn("已配对 · ", desktop)
+        self.assertIn("重新配对 / 更换设备", desktop)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

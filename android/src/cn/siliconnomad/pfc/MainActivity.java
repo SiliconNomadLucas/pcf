@@ -115,6 +115,10 @@ public final class MainActivity extends android.app.Activity {
     private EditText hubInput;
     private EditText codeInput;
     private EditText nameInput;
+    private LinearLayout pairFormContainer;
+    private TextView pairSummary;
+    private TextView pairToggle;
+    private boolean pairExpanded = false;
 
     private final Runnable autoRefreshRunnable = new Runnable() {
         @Override
@@ -700,20 +704,47 @@ public final class MainActivity extends android.app.Activity {
         col.addView(statusCard);
 
         LinearLayout pairCard = card();
-        pairCard.addView(text("设备配对", 15f, C_TEXT, true));
+        LinearLayout pairHead = new LinearLayout(this);
+        pairHead.setOrientation(LinearLayout.HORIZONTAL);
+        pairHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView pairTitle = text("设备配对", 15f, C_TEXT, true);
+        pairTitle.setLayoutParams(weightParams(1f));
+        pairHead.addView(pairTitle);
+        pairToggle = text("重新配对 / 更换设备 ›", 12f, C_PURPLE, true);
+        pairToggle.setPadding(dp(10), dp(6), dp(10), dp(6));
+        pairToggle.setBackground(rounded(C_PURPLE_SOFT, 999f, 0, 0));
+        pairToggle.setClickable(true);
+        pairToggle.setFocusable(true);
+        pairToggle.setOnClickListener(v -> {
+            pairExpanded = !pairExpanded;
+            refreshPairingSection();
+        });
+        pairHead.addView(pairToggle);
+        pairCard.addView(pairHead);
+
+        pairSummary = text("", 12f, C_MUTED, false);
+        LinearLayout.LayoutParams pairSummaryLp = matchWrap();
+        pairSummaryLp.setMargins(0, dp(8), 0, 0);
+        pairSummary.setLayoutParams(pairSummaryLp);
+        pairCard.addView(pairSummary);
+
+        pairFormContainer = new LinearLayout(this);
+        pairFormContainer.setOrientation(LinearLayout.VERTICAL);
+        pairCard.addView(pairFormContainer);
+
         TextView pairDesc = text("输入 6 位配对码即可绑定。令牌使用 Android Keystore AES-GCM 加密保存在本机，不写入日志。",
                 11.5f, C_MUTED, false);
         LinearLayout.LayoutParams descLp = matchWrap();
-        descLp.setMargins(0, dp(5), 0, dp(10));
+        descLp.setMargins(0, dp(6), 0, dp(10));
         pairDesc.setLayoutParams(descLp);
-        pairCard.addView(pairDesc);
+        pairFormContainer.addView(pairDesc);
         hubInput = editText("Hub 地址", AppConfig.hubUrl(this), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        pairCard.addView(inputBlock("Hub 地址", hubInput));
+        pairFormContainer.addView(inputBlock("Hub 地址", hubInput));
         codeInput = editText("6 位配对码", "", InputType.TYPE_CLASS_NUMBER);
         codeInput.setMaxLines(1);
-        pairCard.addView(inputBlock("6 位配对码", codeInput));
+        pairFormContainer.addView(inputBlock("6 位配对码", codeInput));
         nameInput = editText("设备名", AppConfig.deviceName(this), InputType.TYPE_CLASS_TEXT);
-        pairCard.addView(inputBlock("设备名", nameInput));
+        pairFormContainer.addView(inputBlock("设备名", nameInput));
 
         LinearLayout pairActions = new LinearLayout(this);
         pairActions.setOrientation(LinearLayout.HORIZONTAL);
@@ -730,7 +761,7 @@ public final class MainActivity extends android.app.Activity {
         clearBtn.setLayoutParams(clearLp);
         clearBtn.setOnClickListener(v -> clearPairing());
         pairActions.addView(clearBtn);
-        pairCard.addView(pairActions);
+        pairFormContainer.addView(pairActions);
         col.addView(pairCard);
 
         LinearLayout aboutCard = card();
@@ -820,6 +851,24 @@ public final class MainActivity extends android.app.Activity {
         if (settingsStatusDetail != null) settingsStatusDetail.setText(detail);
         if (hubInput != null && !hubInput.hasFocus()) hubInput.setText(AppConfig.hubUrl(this));
         if (nameInput != null && !nameInput.hasFocus()) nameInput.setText(AppConfig.deviceName(this));
+        refreshPairingSection();
+    }
+
+    /** 已配对时默认收起配对表单，只保留状态摘要与“重新配对 / 更换设备”入口。 */
+    private void refreshPairingSection() {
+        if (pairFormContainer == null || pairSummary == null || pairToggle == null) return;
+        boolean paired = AppConfig.hasToken(this);
+        boolean showForm = !paired || pairExpanded;
+        pairFormContainer.setVisibility(showForm ? View.VISIBLE : View.GONE);
+        pairSummary.setVisibility(paired && !pairExpanded ? View.VISIBLE : View.GONE);
+        pairToggle.setVisibility(paired ? View.VISIBLE : View.GONE);
+        if (paired && !pairExpanded) {
+            pairSummary.setText("已配对 · " + AppConfig.deviceName(this) + " · Hub " + AppConfig.hubUrl(this));
+            pairToggle.setText("重新配对 / 更换设备 ›");
+        } else if (paired) {
+            pairSummary.setText("已配对 · " + AppConfig.deviceName(this) + " · Hub " + AppConfig.hubUrl(this));
+            pairToggle.setText("收起 ›");
+        }
     }
 
     private void setConnectionUi(boolean online, String pillText, String detail) {
@@ -1116,6 +1165,7 @@ public final class MainActivity extends android.app.Activity {
                     AppConfig.setHubUrl(this, hub);
                     AppConfig.savePair(this, token, deviceId, name);
                     codeInput.setText("");
+                    pairExpanded = false;
                     AppConfig.setNextPeriodic(this, 0L);
                     Tasks.ensurePeriodic(this);
                     refreshStatusView();
@@ -1137,6 +1187,8 @@ public final class MainActivity extends android.app.Activity {
         AppConfig.clearPair(this);
         ReminderScheduler.cancelAll(this);
         Tasks.ensurePeriodic(this);
+        pairExpanded = false;
+        if (codeInput != null) codeInput.setText("");
         refreshStatusView();
         setConnectionUi(false, "未配对", "在“设置”中输入配对码完成配对");
         timelineList.removeAllViews();
