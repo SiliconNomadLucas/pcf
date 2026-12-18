@@ -22,6 +22,17 @@ import {
   type AiProposal,
   type AiRequestKind,
 } from '../core/ai';
+import {
+  agentKindLabel,
+  agentSourceLabel,
+  buildAgentProposalDiff,
+  fetchAgentProposals,
+  generateAgentDayPlan,
+  isAgentProposalExpired,
+  submitAgentDecision,
+  type AgentInboxCounts,
+  type AgentProposal,
+} from '../core/agent-inbox';
 import type { NewTaskInput, Task, TaskPatch } from '../domain/task';
 import {
   getSources,
@@ -108,6 +119,38 @@ function initialAiState(): AiUiState {
 
 const AI_PROPOSAL_TTL_MS = 30 * 60 * 1000;
 
+interface AgentDecisionState {
+  status: 'accepted' | 'rejected';
+  synced: boolean;
+  at: number;
+}
+
+interface AgentUiState {
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  loadedOnce: boolean;
+  proposals: AgentProposal[];
+  counts: AgentInboxCounts;
+  decisions: Record<string, AgentDecisionState>;
+  busyId: string;
+  generating: boolean;
+  error: string;
+  notice: string;
+}
+
+function initialAgentState(): AgentUiState {
+  return {
+    status: 'idle',
+    loadedOnce: false,
+    proposals: [],
+    counts: { pending: 0, applied: 0, rejected: 0, expired: 0 },
+    decisions: {},
+    busyId: '',
+    generating: false,
+    error: '',
+    notice: '',
+  };
+}
+
 interface HealthUiState {
   loaded: boolean;
   configured: boolean;
@@ -151,6 +194,7 @@ interface TimelineState {
   privacy: boolean;
   archiveText: string;
   ai: AiUiState;
+  agent: AgentUiState;
   health: HealthUiState;
   map: MapViewState;
   autoTimer: ReturnType<typeof setTimeout> | null;
@@ -238,6 +282,7 @@ export class PfcTimelinePanel {
       privacy: false,
       archiveText: '',
       ai: initialAiState(),
+      agent: initialAgentState(),
       health: initialHealthState(),
       map: initialMapState(),
       autoTimer: null,
@@ -437,6 +482,15 @@ export class PfcTimelinePanel {
     factsPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-facts', attrs: { 'data-role': 'tl-facts' } }));
     side.appendChild(factsPanel);
 
+    const agentPanel = createEl(doc, 'div', { cls: 'pfc-tl-panel pfc-tl-ai pfc-tl-agent', attrs: { 'data-role': 'tl-agent-panel' } });
+    const agentHead = createEl(doc, 'div', { cls: 'pfc-tl-agent-head' });
+    agentHead.appendChild(createEl(doc, 'h3', { text: 'Agent 建议' }));
+    agentHead.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-agent-count', attrs: { 'data-role': 'tl-agent-count', text: '0' } }));
+    agentPanel.appendChild(agentHead);
+    agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-ai-meta', attrs: { 'data-role': 'tl-agent-meta' } }));
+    agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-body', attrs: { 'data-role': 'tl-agent-body' } }));
+    side.appendChild(agentPanel);
+
     const aiPanel = createEl(doc, 'div', { cls: 'pfc-tl-panel pfc-tl-ai', attrs: { 'data-role': 'tl-ai-panel' } });
     aiPanel.appendChild(createEl(doc, 'h3', { text: 'AI 建议' }));
     aiPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-ai-meta', attrs: { 'data-role': 'tl-ai-meta' } }));
@@ -588,6 +642,7 @@ export class PfcTimelinePanel {
         this.state.loading = false;
         this.state.refreshError = '';
         this.scheduleAutoRefresh();
+        void this.loadAgentProposals();
         return;
       }
       this.state.timeline = tl;
@@ -598,6 +653,7 @@ export class PfcTimelinePanel {
       }
       this.state.loading = false;
       this.render();
+      void this.loadAgentProposals();
       void this.loadMap(date, base);
       if (settings.hubAutoArchive) await this.archiveCurrent(false);
       else this.render();
@@ -793,6 +849,22 @@ export class PfcTimelinePanel {
     }
     if (action === 'tl-ai-undo') {
       void this.decideAi(actionEl.dataset.proposalId || '', 'undo');
+      return;
+    }
+    if (action === 'tl-agent-refresh') {
+      void this.loadAgentProposals(true, true);
+      return;
+    }
+    if (action === 'tl-agent-generate') {
+      void this.generateAgentPlan();
+      return;
+    }
+    if (action === 'tl-agent-accept') {
+      void this.decideAgent(actionEl.dataset.proposalId || '', 'accept');
+      return;
+    }
+    if (action === 'tl-agent-reject') {
+      void this.decideAgent(actionEl.dataset.proposalId || '', 'reject');
     }
   }
 
@@ -1045,6 +1117,343 @@ export class PfcTimelinePanel {
       this.state.ai = { ...ai, notice: '', error: `撤销失败：${message}` };
     }
     this.renderAiPanel();
+  }
+
+  private async loadAgentProposals(showLoading = false, manual = false): Promise<void> {
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      if (manual) {
+        this.state.agent = { ...this.state.agent, error: '请先在设置中配置 Hub 地址与设备 Token。', notice: '' };
+        this.renderAgentPanel();
+      }
+      return;
+    }
+    if (this.state.source === 'archive') {
+      if (manual) {
+        this.state.agent = { ...this.state.agent, status: 'error', error: '当前为离线归档模式：连接 Hub 后才能读取 Agent 建议。', notice: '' };
+        this.renderAgentPanel();
+      }
+      return;
+    }
+    if (showLoading || !this.state.agent.loadedOnce) {
+      this.state.agent = { ...this.state.agent, status: 'loading', error: '' };
+      this.renderAgentPanel();
+    }
+    try {
+      const inbox = await fetchAgentProposals(settings.hubUrl, settings.hubToken);
+      if (this.state.disposed) return;
+      const decisions = this.state.agent.decisions;
+      const visible = inbox.proposals.filter((p) => !decisions[p.id] && !isAgentProposalExpired(p));
+      this.state.agent = {
+        ...this.state.agent,
+        status: 'ready',
+        loadedOnce: true,
+        proposals: visible,
+        counts: inbox.counts,
+        error: '',
+        notice: manual ? '已刷新 Agent 建议' : this.state.agent.notice,
+      };
+      await this.syncPendingAgentDecisions();
+      this.renderAgentPanel();
+    } catch (err) {
+      if (this.state.disposed) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.state.agent = {
+        ...this.state.agent,
+        status: this.state.agent.loadedOnce || this.state.agent.proposals.length > 0 ? 'ready' : 'error',
+        error: `读取 Agent 建议失败：${message}`,
+      };
+      this.renderAgentPanel();
+    }
+  }
+
+  private async syncPendingAgentDecisions(): Promise<void> {
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) return;
+    const pending = Object.entries(this.state.agent.decisions).filter(([, d]) => !d.synced);
+    if (pending.length === 0) {
+      if (this.state.agent.error.startsWith('有 ') && this.state.agent.error.includes('尚未同步')) {
+        this.state.agent = { ...this.state.agent, error: '' };
+      }
+      return;
+    }
+    let failed = 0;
+    for (const [id, decision] of pending) {
+      try {
+        await submitAgentDecision(settings.hubUrl, settings.hubToken, id, decision.status === 'accepted' ? 'applied' : 'rejected');
+        if (this.state.disposed) return;
+        const cur = this.state.agent.decisions[id];
+        if (cur) {
+          this.state.agent = {
+            ...this.state.agent,
+            decisions: { ...this.state.agent.decisions, [id]: { ...cur, synced: true } },
+          };
+        }
+      } catch (err) {
+        if (this.state.disposed) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/过期|已处于|不存在|expired/i.test(msg)) {
+          const cur = this.state.agent.decisions[id];
+          if (cur) {
+            this.state.agent = {
+              ...this.state.agent,
+              decisions: { ...this.state.agent.decisions, [id]: { ...cur, synced: true } },
+            };
+          }
+        } else {
+          failed += 1;
+        }
+      }
+    }
+    if (!this.state.disposed && failed > 0) {
+      this.state.agent = { ...this.state.agent, error: `有 ${failed} 条决定尚未同步到 Hub，下次刷新时会自动重试。` };
+    }
+  }
+
+  private async generateAgentPlan(): Promise<void> {
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      this.state.agent = { ...this.state.agent, status: 'error', error: '请先在设置中配置 Hub 地址与设备 Token。', notice: '' };
+      this.renderAgentPanel();
+      return;
+    }
+    if (this.state.source === 'archive') {
+      this.state.agent = { ...this.state.agent, error: '当前为离线归档模式：连接 Hub 后才能生成安排草案。', notice: '' };
+      this.renderAgentPanel();
+      return;
+    }
+    if (this.state.agent.generating) return;
+    this.state.agent = { ...this.state.agent, generating: true, error: '', notice: '' };
+    this.renderAgentPanel();
+    try {
+      const res = await generateAgentDayPlan(settings.hubUrl, settings.hubToken, this.state.date);
+      if (this.state.disposed) return;
+      const limitedNote = res.limited ? '（待确认已达上限，其余未生成）' : '';
+      const notice = res.created > 0
+        ? `已生成 ${res.created} 条安排建议${res.deduped > 0 ? `（${res.deduped} 条已存在）` : ''}${limitedNote}`
+        : res.deduped > 0
+          ? `规则生成的 ${res.deduped} 条建议已在待确认列表中，无需重复生成${limitedNote}`
+          : '规则检查后没有新的安排建议（今天已有安排或暂无待办）。';
+      this.state.agent = { ...this.state.agent, generating: false, notice };
+      await this.loadAgentProposals(false);
+      if (this.state.disposed) return;
+      this.state.agent = { ...this.state.agent, error: '', notice };
+      this.renderAgentPanel();
+    } catch (err) {
+      if (this.state.disposed) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.state.agent = { ...this.state.agent, generating: false, error: `生成失败：${message}`, notice: '' };
+      this.renderAgentPanel();
+    }
+  }
+
+  private async decideAgent(proposalId: string, action: 'accept' | 'reject'): Promise<void> {
+    const agent = this.state.agent;
+    if (agent.busyId) return;
+    const proposal = agent.proposals.find((p) => p.id === proposalId);
+    if (!proposal) return;
+    if (isAgentProposalExpired(proposal)) {
+      this.state.agent = {
+        ...agent,
+        proposals: agent.proposals.filter((p) => p.id !== proposalId),
+        error: '提案已过期，已从列表移除。',
+        notice: '',
+      };
+      this.renderAgentPanel();
+      return;
+    }
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      this.state.agent = { ...agent, error: '未配置 Hub，无法同步决定。', notice: '' };
+      this.renderAgentPanel();
+      return;
+    }
+    if (action === 'reject') {
+      this.state.agent = {
+        ...agent,
+        proposals: agent.proposals.filter((p) => p.id !== proposalId),
+        decisions: { ...agent.decisions, [proposalId]: { status: 'rejected', synced: false, at: Date.now() } },
+        error: '',
+        notice: '已拒绝该建议（未修改任何文件）',
+      };
+      this.renderAgentPanel();
+      await this.syncPendingAgentDecisions();
+      if (!this.state.disposed) this.renderAgentPanel();
+      return;
+    }
+    this.state.agent = { ...agent, busyId: proposalId, error: '', notice: '' };
+    this.renderAgentPanel();
+    const taskStore = this.services.taskStore;
+    let notice = '';
+    try {
+      if (proposal.kind === 'advice') {
+        notice = '已采纳建议（仅记录，不修改任何文件）';
+      } else if (proposal.kind === 'create_task') {
+        const p = proposal.patch ?? {};
+        const input: NewTaskInput = { title: p.title || proposal.title };
+        if (p.scheduled !== undefined) input.scheduled = p.scheduled;
+        if (p.scheduledTime !== undefined) input.scheduledTime = p.scheduledTime;
+        if (p.due !== undefined) input.due = p.due;
+        if (p.dueTime !== undefined) input.dueTime = p.dueTime;
+        if (p.priority !== undefined) input.priority = p.priority;
+        if (p.project !== undefined) input.project = p.project;
+        if (p.tags !== undefined) input.tags = p.tags;
+        if (p.timeEstimate !== undefined) input.timeEstimate = p.timeEstimate;
+        await taskStore.addTask(input);
+        notice = '已新建任务并写入 Vault';
+      } else {
+        const taskId = proposal.task_id || '';
+        const task = (taskStore.snapshot?.().tasks ?? []).find((t) => t.pfcId === taskId);
+        if (!task) throw new Error('目标任务不存在或已被删除');
+        const patch = proposal.patch as TaskPatch | null;
+        if (!patch || Object.keys(patch).length === 0) throw new Error('提案缺少可应用的修改');
+        await taskStore.updateTask(taskId, patch);
+        notice = '已应用提案并写入 Vault';
+      }
+    } catch (err) {
+      if (this.state.disposed) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.state.agent = { ...this.state.agent, busyId: '', error: `应用失败：${message}`, notice: '' };
+      this.renderAgentPanel();
+      return;
+    }
+    if (this.state.disposed) return;
+    const cur = this.state.agent;
+    this.state.agent = {
+      ...cur,
+      busyId: '',
+      proposals: cur.proposals.filter((p) => p.id !== proposalId),
+      decisions: { ...cur.decisions, [proposalId]: { status: 'accepted', synced: false, at: Date.now() } },
+      error: '',
+      notice,
+    };
+    this.services.refreshTaskViews?.();
+    await this.syncPendingAgentDecisions();
+    if (this.state.disposed) return;
+    this.renderAgentPanel();
+  }
+
+  private renderAgentPanel(): void {
+    const panel = this.q('tl-agent-panel');
+    if (!panel) return;
+    const doc = panel.ownerDocument;
+    const meta = this.q('tl-agent-meta');
+    const countEl = this.q('tl-agent-count');
+    const body = this.q('tl-agent-body');
+    if (!body) return;
+    const settings = this.settings();
+    const agent = this.state.agent;
+    const configured = Boolean(settings.hubUrl && settings.hubToken);
+    const offline = this.state.source === 'archive';
+    const hubReady = configured && !offline;
+    clearNode(body);
+    const visiblePending = agent.proposals.length;
+    if (countEl) {
+      countEl.textContent = String(visiblePending);
+      countEl.classList.toggle('is-empty', visiblePending === 0);
+    }
+    if (meta) {
+      meta.textContent = !configured
+        ? '未连接 Hub'
+        : offline
+          ? '离线归档模式'
+          : agent.status === 'loading'
+            ? '读取中…'
+            : `待确认 ${visiblePending} 条 · 来自服务端 Agent 与规则草案`;
+    }
+    const actions = createEl(doc, 'div', { cls: 'pfc-tl-ai-actions' });
+    const refreshBtn = createEl(doc, 'button', {
+      cls: 'pfc-tl-btn pfc-tl-btn--sm',
+      text: '刷新',
+      attrs: { type: 'button', 'data-action': 'tl-agent-refresh' },
+    }) as HTMLButtonElement;
+    refreshBtn.disabled = !hubReady || agent.status === 'loading';
+    actions.appendChild(refreshBtn);
+    const genBtn = createEl(doc, 'button', {
+      cls: 'pfc-tl-btn pfc-tl-btn--sm pfc-tl-btn--primary',
+      text: agent.generating ? '生成中…' : this.state.date === localDateStr() ? '生成今日安排' : '生成当日安排',
+      attrs: { type: 'button', 'data-action': 'tl-agent-generate' },
+    }) as HTMLButtonElement;
+    genBtn.disabled = !hubReady || agent.generating;
+    actions.appendChild(genBtn);
+    body.appendChild(actions);
+
+    if (!configured) {
+      body.appendChild(createEl(doc, 'div', {
+        cls: 'pfc-tl-ai-hint',
+        text: '在设置中填写 Hub 地址与设备 Token 后，Agent 可通过 Hub 提交待办提案；你在这里确认后才会写入 Vault。',
+      }));
+      return;
+    }
+    if (offline) {
+      body.appendChild(createEl(doc, 'div', {
+        cls: 'pfc-tl-ai-hint',
+        text: '当前显示的是本地归档（Hub 不可达）。恢复连接后可读取与确认 Agent 提案。',
+      }));
+      return;
+    }
+    if (agent.error) body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-error', text: agent.error }));
+    if (agent.notice) body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-notice', text: agent.notice }));
+    if (agent.status === 'loading' && agent.proposals.length === 0) {
+      body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted', text: '正在读取 Agent 建议…' }));
+      return;
+    }
+    if (agent.proposals.length === 0) {
+      body.appendChild(createEl(doc, 'div', {
+        cls: 'pfc-tl-muted',
+        text: agent.status === 'error'
+          ? '暂时无法读取 Agent 建议，可点“刷新”重试。'
+          : '暂无待确认的 Agent 提案。可点“生成今日安排”让规则先给一版；外部 Agent 或定时任务也能通过 Hub API 提交提案。',
+      }));
+      return;
+    }
+    const tasks = this.services.taskStore.snapshot?.().tasks ?? [];
+    for (const proposal of agent.proposals) {
+      const expired = isAgentProposalExpired(proposal);
+      const busy = agent.busyId === proposal.id;
+      const item = createEl(doc, 'div', { cls: 'pfc-tl-ai-item', attrs: { 'data-agent-proposal-id': proposal.id } });
+      const head = createEl(doc, 'div', { cls: 'pfc-tl-ai-head' });
+      head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-kind', text: agentKindLabel(proposal.kind) }));
+      head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-title', text: proposal.title }));
+      const sourceLabel = agentSourceLabel(proposal.source);
+      if (sourceLabel) head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-agent-source', text: sourceLabel }));
+      item.appendChild(head);
+      if (proposal.rationale) item.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-rationale', text: proposal.rationale }));
+      const diff = buildAgentProposalDiff(proposal, tasks);
+      if (diff.length > 0) {
+        const diffEl = createEl(doc, 'div', { cls: 'pfc-tl-ai-diff' });
+        for (const line of diff) diffEl.appendChild(createEl(doc, 'div', { text: line }));
+        item.appendChild(diffEl);
+      }
+      if (proposal.evidence.length > 0) {
+        item.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-evidence', text: `证据：${proposal.evidence.join('、')}` }));
+      }
+      const row = createEl(doc, 'div', { cls: 'pfc-tl-ai-decision' });
+      if (expired) {
+        row.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-badge is-expired', text: '已过期' }));
+      } else {
+        const accept = createEl(doc, 'button', {
+          cls: 'pfc-tl-btn pfc-tl-btn--sm pfc-tl-btn--primary',
+          text: busy ? '处理中…' : proposal.kind === 'advice' ? '采纳建议' : '接受并写入',
+          attrs: { type: 'button', 'data-action': 'tl-agent-accept', 'data-proposal-id': proposal.id },
+        }) as HTMLButtonElement;
+        accept.disabled = Boolean(agent.busyId);
+        row.appendChild(accept);
+        const reject = createEl(doc, 'button', {
+          cls: 'pfc-tl-btn pfc-tl-btn--sm',
+          text: '拒绝',
+          attrs: { type: 'button', 'data-action': 'tl-agent-reject', 'data-proposal-id': proposal.id },
+        }) as HTMLButtonElement;
+        reject.disabled = Boolean(agent.busyId);
+        row.appendChild(reject);
+      }
+      item.appendChild(row);
+      body.appendChild(item);
+    }
+    body.appendChild(createEl(doc, 'div', {
+      cls: 'pfc-tl-muted pfc-tl-ai-hint',
+      text: 'Agent 只提交提案；接受后由插件写入 Markdown，拒绝则不改任何文件。',
+    }));
   }
 
   private renderAiPanel(): void {
@@ -1348,6 +1757,7 @@ export class PfcTimelinePanel {
     this.renderSources(tl);
     this.renderGaps(tl, doc);
     this.renderAiPanel();
+    this.renderAgentPanel();
     this.renderArchiveInfo();
   }
 

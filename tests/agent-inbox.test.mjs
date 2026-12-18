@@ -1,0 +1,233 @@
+// 服务端 Agent 提案收件箱：解析/校验、diff、时间轴「Agent 建议」面板接受/拒绝/重试/规则生成。
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { click, flush, openPlugin } from './helpers/plugin-harness.mjs';
+import { loadTsModule } from './helpers/load-ts.mjs';
+
+const inbox = loadTsModule('src/core/agent-inbox.ts');
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+function localDate() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+const FUTURE = '2099-01-01T00:00:00+08:00';
+
+test('Agent 提案核心：解析容错、diff 展示与过期判断', () => {
+  assert.deepEqual(inbox.parseAgentInbox(null), { proposals: [], counts: { pending: 0, applied: 0, rejected: 0, expired: 0 }, server_time: '' });
+  assert.deepEqual(inbox.parseAgentInbox({ date: '2026-12-19', items: [] }).proposals, [], '时间轴响应不会被误当成提案');
+  const parsed = inbox.parseAgentInbox({
+    proposals: [
+      { id: 'prop_1', kind: 'reschedule', task_id: 't1', title: '改期', rationale: '理由', evidence: ['e1'],
+        patch: { scheduled: '2026-12-20', scheduledTime: '09:30', priority: 'high', bogus: 'drop' }, source: 'agent',
+        created_at: '2026-12-19T08:00:00+08:00', expires_at: FUTURE, status: 'pending' },
+      { id: 'bad', kind: 'unknown' },
+      { id: 'prop_2', kind: 'advice', title: '建议', rationale: '理由', evidence: [], patch: null, source: 'rule',
+        expires_at: '2000-01-01T00:00:00+08:00', status: 'pending' },
+    ],
+    counts: { pending: 2, applied: 1 },
+    server_time: '2026-12-19T09:00:00+08:00',
+  });
+  assert.equal(parsed.proposals.length, 2);
+  assert.deepEqual(parsed.proposals[0].patch, { scheduled: '2026-12-20', scheduledTime: '09:30', priority: 'high' });
+  assert.equal(parsed.proposals[0].task_id, 't1');
+  assert.equal(parsed.counts.pending, 2);
+  assert.equal(parsed.counts.applied, 1);
+  assert.equal(parsed.counts.rejected, 0);
+  assert.equal(inbox.isAgentProposalExpired(parsed.proposals[1]), true);
+  assert.equal(inbox.isAgentProposalExpired(parsed.proposals[0]), false);
+
+  const tasks = [
+    { pfcId: 't1', title: '写周报', project: null, priority: null, scheduled: null, due: null, scheduledTime: null, dueTime: null, tags: [], done: false },
+  ];
+  const diff = inbox.buildAgentProposalDiff(parsed.proposals[0], tasks);
+  assert.ok(diff.includes('计划日期：未设置 → 2026-12-20'));
+  assert.ok(diff.includes('计划时刻：未设置 → 09:30'));
+  assert.ok(diff.includes('优先级：未设置 → 高'));
+  const createDiff = inbox.buildAgentProposalDiff({
+    kind: 'create_task', task_id: null, title: '整理周报模板',
+    patch: { title: '整理周报模板', scheduled: '2026-12-20', priority: 'medium', tags: ['工作'] },
+  }, tasks);
+  assert.match(createDiff[0], /新建任务：整理周报模板/);
+  assert.match(createDiff[0], /优先级 中/);
+  assert.deepEqual(inbox.buildAgentProposalDiff({ kind: 'advice', task_id: null, title: 'x', patch: null }, tasks), []);
+  const missing = inbox.buildAgentProposalDiff({ kind: 'reschedule', task_id: 'gone', title: 'x', patch: { scheduled: '2026-12-21' } }, tasks);
+  assert.match(missing[0], /当前任务列表中未找到/);
+  assert.equal(inbox.agentKindLabel('prioritize'), '优先级');
+  assert.equal(inbox.agentSourceLabel('rule'), '规则');
+});
+
+test('时间轴「Agent 建议」：加载、接受写入、拒绝、同步失败重试、新建任务与规则生成', async () => {
+  const date = localDate();
+  const env = await openPlugin({
+    files: { 'PFC/Todo.md': '' },
+    pluginData: {
+      hubUrl: 'http://hub.test',
+      hubToken: 'pfc_test_token',
+      hubAutoArchive: false,
+      hubAutoSync: false,
+    },
+  });
+  const added = await env.plugin.services.taskStore.addTask({ title: '写周报' });
+  const taskId = added.task.pfcId;
+  const timeline = {
+    date,
+    schema_version: 1,
+    generated_at: `${date}T10:00:00+08:00`,
+    refresh_interval_minutes: 15,
+    next_refresh_at: FUTURE,
+    stale: false,
+    summary: { sources: {} },
+    items: [],
+    gaps: [],
+  };
+  const mk = (id, kind, extra) => ({
+    id, kind, task_id: null, title: '', rationale: '', evidence: [], patch: null,
+    source: 'agent', created_at: `${date}T09:00:00+08:00`, expires_at: FUTURE, status: 'pending',
+    ...extra,
+  });
+  const server = [
+    mk('prop_aaa111', 'reschedule', {
+      task_id: taskId, title: '把周报安排到今天上午', rationale: '昨晚睡眠不足，上午处理轻量任务',
+      evidence: [`task:${taskId}`, 'timeline:sleep_minutes'],
+      patch: { scheduled: date, scheduledTime: '10:00' },
+    }),
+    mk('prop_bbb222', 'prioritize', {
+      task_id: taskId, title: '提高周报优先级', rationale: '截止日期临近', evidence: [`task:${taskId}`],
+      patch: { priority: 'high' }, source: 'rule',
+    }),
+    mk('prop_ccc333', 'create_task', {
+      title: '新建周报模板任务', rationale: '每周重复，先建模板', evidence: ['timeline:task-1'],
+      patch: { title: '整理周报模板', scheduled: date, priority: 'medium', tags: ['工作'] }, source: 'rule',
+    }),
+    mk('prop_eee555', 'advice', {
+      title: '上午先做轻量任务', rationale: '昨晚睡眠不足 6 小时', evidence: ['timeline:sleep_minutes'], source: 'rule',
+    }),
+  ];
+  const decisionCalls = [];
+  const decisionFailures = {};
+  const dayPlanCalls = [];
+  const originalFetch = globalThis.fetch;
+  const ok = (body) => ({ ok: true, status: 200, json: async () => body });
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = String(init.method || 'GET').toUpperCase();
+    if (u.includes('/api/v1/timeline/')) return ok(timeline);
+    if (u.includes('/api/v1/days')) return ok({ days: [] });
+    if (u.includes('/api/v1/sources')) return ok({ sources: [], adapters: {} });
+    if (u.includes('/api/v1/map/')) return ok({ date, points: [], segments: [] });
+    if (u.includes('/api/v1/agent/proposals/') && u.endsWith('/decision') && method === 'POST') {
+      const id = decodeURIComponent(u.split('/proposals/')[1].split('/decision')[0]);
+      const body = JSON.parse(String(init.body || '{}'));
+      decisionCalls.push({ id, ...body });
+      if ((decisionFailures[id] || 0) > 0) {
+        decisionFailures[id] -= 1;
+        return { ok: false, status: 503, json: async () => ({ error: { message: '网络错误（模拟）' } }) };
+      }
+      const target = server.find((p) => p.id === id);
+      if (!target) return { ok: false, status: 404, json: async () => ({ error: { message: '提案不存在' } }) };
+      target.status = body.decision;
+      return ok({ proposal: { ...target } });
+    }
+    if (u.includes('/api/v1/agent/proposals')) {
+      const pending = server.filter((p) => p.status === 'pending');
+      const count = (s) => server.filter((p) => p.status === s).length;
+      return ok({
+        proposals: pending.map((p) => ({ ...p })),
+        counts: { pending: pending.length, applied: count('applied'), rejected: count('rejected'), expired: 0 },
+        server_time: `${date}T10:00:00+08:00`,
+      });
+    }
+    if (u.includes('/api/v1/agent/day-plan') && method === 'POST') {
+      dayPlanCalls.push(JSON.parse(String(init.body || '{}')));
+      const plan = mk('prop_ddd444', 'create_task', {
+        title: '规则草案：整理周报模板', rationale: '今天还没有安排任务', evidence: ['task:plan'],
+        patch: { title: '整理周报模板', scheduled: date, priority: 'medium' }, source: 'rule',
+      });
+      server.push(plan);
+      return ok({ date, created: 1, deduped: 0, limited: false, proposals: [{ ...plan }] });
+    }
+    return ok({});
+  };
+  let view;
+  try {
+    const factory = env.plugin._views.get('pfc-timeline-view');
+    assert.equal(typeof factory, 'function');
+    view = factory(env.app.workspace.getLeaf('tab'));
+    await view.onOpen();
+    await flush(8);
+    const root = view.contentEl;
+    const panel = root.querySelector('[data-role="tl-agent-panel"]');
+    assert.ok(panel, '时间轴侧栏出现 Agent 建议面板');
+    assert.match(root.querySelector('[data-role="tl-agent-meta"]').textContent, /待确认 4 条/);
+    assert.equal(root.querySelector('[data-role="tl-agent-count"]').textContent, '4');
+    assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 4);
+    assert.match(panel.textContent, /计划日期：未设置 → /);
+    assert.match(panel.textContent, /新建任务：整理周报模板/);
+    assert.match(panel.textContent, /来自|规则/);
+    assert.equal(env.plugin.services.taskStore.snapshot().tasks.find((t) => t.pfcId === taskId).scheduled, null, '未接受前不写入');
+
+    // 接受改期提案 → 写入 Markdown + 回写 Hub applied
+    click(root.querySelector('[data-agent-proposal-id="prop_aaa111"] [data-action="tl-agent-accept"]'), env.win);
+    await flush(8);
+    const updated = env.plugin.services.taskStore.snapshot().tasks.find((t) => t.pfcId === taskId);
+    assert.equal(updated.scheduled, date);
+    assert.equal(updated.scheduledTime, '10:00');
+    assert.match(env.app._files.get('PFC/Todo.md'), new RegExp(date));
+    assert.ok(decisionCalls.some((c) => c.id === 'prop_aaa111' && c.decision === 'applied'));
+    assert.match(root.querySelector('[data-role="tl-agent-body"]').textContent, /已应用提案并写入 Vault/);
+    assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 3);
+    assert.match(root.querySelector('[data-role="tl-agent-meta"]').textContent, /待确认 3 条/);
+
+    // 接受优先级提案：Hub 暂时不可达 → 本地已写入，提示稍后重试；刷新后自动重试成功
+    decisionFailures.prop_bbb222 = 1;
+    click(root.querySelector('[data-agent-proposal-id="prop_bbb222"] [data-action="tl-agent-accept"]'), env.win);
+    await flush(8);
+    assert.equal(env.plugin.services.taskStore.snapshot().tasks.find((t) => t.pfcId === taskId).priority, 'high');
+    assert.equal(decisionCalls.filter((c) => c.id === 'prop_bbb222').length, 1);
+    assert.match(root.querySelector('[data-role="tl-agent-body"]').textContent, /尚未同步到 Hub/);
+    assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 2);
+    click(root.querySelector('[data-action="tl-agent-refresh"]'), env.win);
+    await flush(10);
+    assert.equal(decisionCalls.filter((c) => c.id === 'prop_bbb222').length, 2, '刷新时自动重试同步决定');
+    assert.equal(decisionCalls.filter((c) => c.id === 'prop_bbb222')[1].decision, 'applied');
+    assert.equal(root.querySelector('[data-role="tl-agent-body"]').textContent.includes('尚未同步到 Hub'), false);
+    assert.match(root.querySelector('[data-role="tl-agent-meta"]').textContent, /待确认 2 条/);
+    assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 2);
+
+    // 拒绝建议：不改任何文件，状态回写 rejected
+    const taskCountBefore = env.plugin.services.taskStore.snapshot().tasks.length;
+    click(root.querySelector('[data-agent-proposal-id="prop_eee555"] [data-action="tl-agent-reject"]'), env.win);
+    await flush(8);
+    assert.equal(env.plugin.services.taskStore.snapshot().tasks.length, taskCountBefore);
+    assert.ok(decisionCalls.some((c) => c.id === 'prop_eee555' && c.decision === 'rejected'));
+    assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 1);
+
+    // 接受新建任务提案 → 任务与 Markdown 新增
+    click(root.querySelector('[data-agent-proposal-id="prop_ccc333"] [data-action="tl-agent-accept"]'), env.win);
+    await flush(8);
+    const createdTask = env.plugin.services.taskStore.snapshot().tasks.find((t) => t.title === '整理周报模板');
+    assert.ok(createdTask, '新建任务已写入本地任务库');
+    assert.equal(createdTask.scheduled, date);
+    assert.equal(createdTask.priority, 'medium');
+    assert.match(env.app._files.get('PFC/Todo.md'), /整理周报模板/);
+    assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 0);
+    assert.match(root.querySelector('[data-role="tl-agent-body"]').textContent, /暂无待确认的 Agent 提案/);
+
+    // 规则生成今日安排 → 新提案出现在列表
+    click(root.querySelector('[data-action="tl-agent-generate"]'), env.win);
+    await flush(10);
+    assert.deepEqual(dayPlanCalls, [{ date }]);
+    assert.match(root.querySelector('[data-role="tl-agent-body"]').textContent, /已生成 1 条安排建议/);
+    assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 1);
+    assert.ok(root.querySelector('[data-agent-proposal-id="prop_ddd444"]'));
+    assert.match(root.querySelector('[data-role="tl-agent-body"]').textContent, /新建任务：整理周报模板/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (view) await view.onClose();
+    await env.cleanup();
+  }
+});
