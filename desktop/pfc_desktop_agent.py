@@ -124,6 +124,7 @@ def default_config() -> dict[str, Any]:
         "ai_export_dir": DEFAULT_AI_EXPORT_DIR,
         "exclude_apps": ["KeePass", "1Password", "Bitwarden"],
         "exclude_domains": [],
+        "collect_browser_history": True,
         "auto_start": True,
         "paused_until": 0,
     }
@@ -272,20 +273,34 @@ def chrome_time_to_dt(value: int) -> datetime:
 
 
 def browser_history_paths() -> list[tuple[str, Path]]:
+    """发现本机 Chromium 系（Edge/Chrome/Brave/Chromium）全部配置文件与 Firefox 的历史数据库。
+
+    Chromium 的 User Data 下除 Default 外还可能有 Profile 1..N 等；统一扫描含 History 文件的子目录。
+    """
     paths: list[tuple[str, Path]] = []
     if is_windows():
         local = Path(os.environ.get("LOCALAPPDATA", ""))
         candidates = [
             ("edge", local / "Microsoft" / "Edge" / "User Data"),
             ("chrome", local / "Google" / "Chrome" / "User Data"),
+            ("brave", local / "BraveSoftware" / "Brave-Browser" / "User Data"),
+            ("chromium", local / "Chromium" / "User Data"),
         ]
         for browser, root in candidates:
             if not root.exists():
                 continue
-            for profile in ["Default", "Profile 1", "Profile 2"]:
-                db = root / profile / "History"
+            try:
+                children = sorted(root.iterdir(), key=lambda p: p.name.lower())
+            except OSError:
+                continue
+            for profile in children:
+                if not profile.is_dir():
+                    continue
+                if profile.name in {"Guest Profile", "System Profile"} or profile.name.startswith("."):
+                    continue
+                db = profile / "History"
                 if db.exists():
-                    paths.append((f"{browser}:{profile}", db))
+                    paths.append((f"{browser}:{profile.name}", db))
     # Firefox 历史（places.sqlite，只读副本）；未安装则跳过
     appdata = Path(os.environ.get("APPDATA", ""))
     ff_root = appdata / "Mozilla" / "Firefox" / "Profiles"
@@ -693,7 +708,8 @@ def sample_once(args: argparse.Namespace) -> dict[str, Any]:
             "source": "desktop",
             "payload": {"app": win["app"], "title": win["title"], "minutes": max(0.02, round(args.once_span / 60.0, 2))},
         })
-    events.extend(collect_browser_history(state, exclude_domains=exclude_domains))
+    if getattr(args, "collect_browser_history", True):
+        events.extend(collect_browser_history(state, exclude_domains=exclude_domains))
     events.extend(collect_ai_exports(state, getattr(args, "ai_export_dir", None)))
     if args.mock_idle and win:
         events = [e for e in events if e["type"] == "window"]
@@ -738,6 +754,8 @@ def run_loop(args: argparse.Namespace, stop_event: Any = None, on_status: Callab
                 current = win
                 session_start = now
             events.extend(collect_browser_history(state, exclude_domains=exclude_domains))
+            if getattr(args, "collect_browser_history", True):
+                events.extend(collect_browser_history(state, exclude_domains=exclude_domains))
             events.extend(collect_ai_exports(state, getattr(args, "ai_export_dir", None)))
             paused = bool(is_paused and is_paused())
             if paused and events:
@@ -786,6 +804,8 @@ def main() -> int:
     p.add_argument("--once-span", type=float, default=2.0, help="单次采样窗口事件跨度秒")
     p.add_argument("--max-session-seconds", type=float, default=60.0, help="同一窗口最长合并上报间隔秒")
     p.add_argument("--ai-export-dir", help="可选 AI 对话导出目录（只读 .md/.txt 摘要）")
+    p.add_argument("--no-browser-history", dest="collect_browser_history", action="store_false",
+                   default=True, help="不采集浏览器历史（Chrome/Edge/Brave/Chromium/Firefox 只读副本）")
     p.add_argument("--mock-idle", action="store_true", help="调试：忽略空闲阈值，强制采样当前窗口")
     p.add_argument("--json", action="store_true")
     args = p.parse_args()

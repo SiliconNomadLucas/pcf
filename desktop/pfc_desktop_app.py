@@ -307,6 +307,14 @@ class DesktopApp:
             row=3, column=0, sticky="w", padx=(0, 8))
         self.exclude_domains_var = tk.StringVar()
         self._entry(pgrid, self.exclude_domains_var, width=200).grid(row=3, column=1, columnspan=3, sticky="ew")
+        self.browser_var = tk.BooleanVar(value=True)
+        self.browser_switch = ctk.CTkSwitch(
+            pgrid, text="记录浏览器历史（Edge / Chrome / Brave / Chromium / Firefox，仅域名与标题）",
+            variable=self.browser_var, font=self.f_label, text_color=TEXT, fg_color="#DDD8EA",
+            progress_color=ACCENT, button_color="#FFFFFF", button_hover_color="#FFFFFF",
+            switch_width=36, switch_height=19,
+        )
+        self.browser_switch.grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
         save_row = ctk.CTkFrame(pref, fg_color="transparent")
         save_row.pack(fill="x", pady=(8, 0))
         ctk.CTkLabel(save_row, text="不截屏、不记键鼠；URL 去参数；敏感/排除项不采集。",
@@ -352,6 +360,7 @@ class DesktopApp:
         self.auto_var.set(bool(self.cfg.get("auto_start", True)))
         self.exclude_apps_var.set(", ".join(self.cfg.get("exclude_apps") or []))
         self.exclude_domains_var.set(", ".join(self.cfg.get("exclude_domains") or []))
+        self.browser_var.set(bool(self.cfg.get("collect_browser_history", True)))
         token = agent.get_config_token(self.cfg)
         dev = self.cfg.get("device_id") or ""
         self.device_label.configure(text=f"设备 {dev}" if token and dev else ("已配置令牌" if token else "未配对"))
@@ -395,6 +404,7 @@ class DesktopApp:
             "auto_start": bool(self.auto_var.get()),
             "exclude_apps": [x.strip() for x in self.exclude_apps_var.get().split(",") if x.strip()],
             "exclude_domains": [x.strip() for x in self.exclude_domains_var.get().split(",") if x.strip()],
+            "collect_browser_history": bool(self.browser_var.get()),
         }
 
     def save_settings(self) -> None:
@@ -404,7 +414,7 @@ class DesktopApp:
         agent.set_auto_start(bool(self.cfg.get("auto_start", True)))
         # Hub/采集参数变化时重启采集线程以立即生效
         restart = any(before.get(k) != self.cfg.get(k)
-                      for k in ("hub_url", "interval", "exclude_apps", "exclude_domains", "ai_export_dir"))
+                      for k in ("hub_url", "interval", "exclude_apps", "exclude_domains", "ai_export_dir", "collect_browser_history"))
         self._refresh_from_config()
         if restart:
             self._restart_worker()
@@ -486,6 +496,7 @@ class DesktopApp:
             ai_export_dir=cfg.get("ai_export_dir") or None,
             exclude_apps=cfg.get("exclude_apps") or [],
             exclude_domains=cfg.get("exclude_domains") or [],
+            collect_browser_history=bool(cfg.get("collect_browser_history", True)),
             mock_idle=False,
         )
 
