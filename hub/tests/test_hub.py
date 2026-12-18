@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -1127,6 +1128,111 @@ class HubApiTests(unittest.TestCase):
                     conn.execute("DELETE FROM timeline_days WHERE date=?", (d,))
                 for table in ("agent_proposals", "plan_context", "profile_context", "agent_runs"):
                     conn.execute(f"DELETE FROM {table}")
+
+    def test_26_agent_proposal_base_snapshot(self):
+        """提案基线快照：reschedule/prioritize 从 plan_context 快照 patch 命中字段；缺任务/建议/新建任务为 null；旧库自动补列。"""
+        day = datetime.now().date().isoformat()
+        with self.hub._connect() as conn:
+            conn.execute("DELETE FROM agent_proposals")
+            conn.execute("DELETE FROM plan_context")
+        st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+        self.assertEqual(st, 200, code_body)
+        st, dev = self.req("POST", "/api/v1/pair/redeem", {
+            "code": code_body["code"], "device_name": "基线测试 Agent", "source": "agent"})
+        self.assertEqual(st, 200, dev)
+        agent = dev["device_token"]
+        st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+        self.assertEqual(st, 200, code_body)
+        st, obs_dev = self.req("POST", "/api/v1/pair/redeem", {
+            "code": code_body["code"], "device_name": "基线测试 Obsidian", "source": "obsidian"})
+        self.assertEqual(st, 200, obs_dev)
+        obs = obs_dev["device_token"]
+        plan = {
+            "generated_at": day + "T06:30:00+08:00",
+            "source": "obsidian-plugin",
+            "summary": {"total": 2, "open": 2, "done": 0, "overdue": 1, "today": 0, "upcoming_7d": 1, "high_priority_open": 1},
+            "tasks": [
+                {"id": "t_one", "title": "任务一", "project": "PFC", "priority": "high", "scheduled": None,
+                 "due": "2026-12-18", "scheduled_time": None, "due_time": None, "tags": ["AI", "work"],
+                 "done": False, "overdue": True},
+                {"id": "t_two", "title": "任务二", "project": "生活", "priority": "medium", "scheduled": "2026-12-20",
+                 "due": None, "scheduled_time": None, "due_time": None, "tags": ["AI", "work"],
+                 "done": False, "overdue": False},
+            ],
+            "projects": ["PFC", "生活"],
+            "tags": ["AI", "work"],
+        }
+        try:
+            st, body = self.req("PUT", "/api/v1/plan-context", plan, obs)
+            self.assertEqual(st, 200, body)
+
+            def propose(payload):
+                st2, body2 = self.req("POST", "/api/v1/agent/proposals", payload, agent)
+                self.assertEqual(st2, 200, body2)
+                return body2["proposal"]
+
+            p1 = propose({"kind": "reschedule", "task_id": "t_one", "title": "把逾期任务安排到今天",
+                          "rationale": "已逾期", "evidence": ["task:t_one"], "patch": {"scheduled": day, "due": day}})
+            self.assertEqual(p1["base"], {"scheduled": None, "due": "2026-12-18"})
+            p2 = propose({"kind": "prioritize", "task_id": "t_one", "title": "降低优先级",
+                          "rationale": "先做别的", "evidence": ["task:t_one"], "patch": {"priority": "medium"}})
+            self.assertEqual(p2["base"], {"priority": "high"})
+            p3 = propose({"kind": "reschedule", "task_id": "t_two", "title": "调整时间与标签",
+                          "rationale": "改到上午", "evidence": ["task:t_two"],
+                          "patch": {"scheduledTime": "09:00", "tags": ["focus"]}})
+            self.assertEqual(p3["base"], {"scheduledTime": None, "tags": ["AI", "work"]})
+            # 只快照 patch 命中的字段，不包含未修改的 scheduled/priority/project
+            self.assertNotIn("scheduled", p3["base"])
+            self.assertNotIn("priority", p3["base"])
+            p4 = propose({"kind": "reschedule", "task_id": "t_missing", "title": "未知任务",
+                          "rationale": "任务不在摘要", "evidence": ["task:t_missing"], "patch": {"scheduled": day}})
+            self.assertIsNone(p4["base"])
+            p5 = propose({"kind": "advice", "title": "早点睡", "rationale": "睡眠不足", "evidence": ["timeline:sleep_minutes"]})
+            self.assertIsNone(p5["base"])
+            p6 = propose({"kind": "create_task", "title": "新建任务", "rationale": "录入", "evidence": ["user_input"],
+                          "patch": {"title": "新建任务", "scheduled": day}})
+            self.assertIsNone(p6["base"])
+            st, inbox = self.req("GET", "/api/v1/agent/proposals?status=pending&limit=50", token=agent)
+            self.assertEqual(st, 200, inbox)
+            by_id = {p["id"]: p for p in inbox["proposals"]}
+            self.assertEqual(by_id[p1["id"]]["base"]["due"], "2026-12-18")
+            self.assertIsNone(by_id[p5["id"]]["base"])
+        finally:
+            with self.hub._connect() as conn:
+                conn.execute("DELETE FROM agent_proposals")
+                conn.execute("DELETE FROM plan_context")
+
+        # 旧库迁移：已有 agent_proposals 表无 base_json，初始化自动 ALTER 补列，旧行 base 为 null
+        legacy_tmp = tempfile.TemporaryDirectory()
+        try:
+            legacy_dir = Path(legacy_tmp.name)
+            conn = sqlite3.connect(legacy_dir / "pfc.sqlite")
+            conn.execute(
+                "CREATE TABLE agent_proposals (id TEXT PRIMARY KEY, kind TEXT NOT NULL, task_id TEXT, title TEXT NOT NULL,"
+                " rationale TEXT NOT NULL DEFAULT '', evidence_json TEXT NOT NULL DEFAULT '[]', patch_json TEXT NOT NULL DEFAULT '{}',"
+                " source TEXT NOT NULL DEFAULT 'agent', fingerprint TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,"
+                " status TEXT NOT NULL DEFAULT 'pending', decided_at TEXT, decision_note TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO agent_proposals(id, kind, task_id, title, rationale, evidence_json, patch_json, source, fingerprint,"
+                " created_at, expires_at, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("prop_legacy", "reschedule", "t_old", "旧提案", "旧理由", '["task:t_old"]',
+                 '{"scheduled":"2026-12-19"}', "rule", "fp_old", "2026-12-19T06:30:00+08:00",
+                 "2026-12-26T06:30:00+08:00", "pending"),
+            )
+            conn.commit()
+            conn.close()
+            legacy_hub = pfc_hub.PfcHub(legacy_dir, "legacy-secret", demo_mode=False)
+            with legacy_hub._connect() as c:
+                cols = {r["name"] for r in c.execute("PRAGMA table_info(agent_proposals)").fetchall()}
+                self.assertIn("base_json", cols)
+                row = c.execute("SELECT * FROM agent_proposals WHERE id='prop_legacy'").fetchone()
+                prop = legacy_hub._proposal_from_row(row)
+                self.assertEqual(prop["id"], "prop_legacy")
+                self.assertEqual(prop["patch"], {"scheduled": "2026-12-19"})
+                self.assertIsNone(prop["base"])
+        finally:
+            legacy_tmp.cleanup()
 
 class MifitAdapterTests(unittest.TestCase):
     """非 demo 模式下，用假 mifit 桥验证二维码登录状态机与导出入库。"""

@@ -6,6 +6,7 @@
 > 2026-12-19 增量二（向后兼容）：**Agent 令牌最小权限**——`source=agent` 设备令牌默认拒绝访问非 Agent 接口（`403 agent_scope_limited`），只允许 `/api/v1/agent/context|proposals|day-plan|status` 与 `/api/v1/auth/me`；提案决策仅允许 `admin` 或 `source=obsidian` 插件令牌。
 > 2026-12-19 增量三（向后兼容）：**每日自动计划调度与状态可见**——Hub 调度器每天本地时间 06:30（`PFC_AGENT_PLAN_HOUR`/`PFC_AGENT_PLAN_MINUTE` 可调，`PFC_AGENT_PLAN_ENABLED=0` 可关）在已有 `plan_context` 时自动调用一次规则 `day-plan`（走同一提案箱/幂等/上限），当日成功记录写入新表 `agent_runs`，异常写审计（`actor=scheduler`, `action=agent.day_plan.error`）；新增 `GET /api/v1/agent/status` 返回调度配置、下次运行时间、今日运行记录与待确认提案数；`agent_runs` 纳入保留清理与 `admin/reset`。
 > 2026-12-19 增量四（向后兼容）：**用户画像接入 Agent 上下文**——插件将 `PFC/user` 画像摘要经 `PUT /api/v1/profile-context` 同步到 Hub（新表 `profile_context`，服务端白名单清洗、屏蔽长数字、24KB 上限、独立于计划摘要）；`GET /api/v1/agent/context` 新增 `profile_context` 与 `feedback`（近 14 天提案决策统计与最近决策）；规则 `day-plan` 使用近 3 天睡眠趋势、近 7 天完成率（低完成率时逾期改期上限收紧为 2 条并给聚焦建议）与画像「当前重点/正在推进」匹配（提案理由与 `profile:goals` 证据）；`GET /api/v1/agent/status` 新增 `profile{available,documents,updated_at}`；`profile_context` 纳入 `admin/reset`。
+> 2026-12-19 增量五（向后兼容）：**Agent 提案基线快照与冲突保护**——`agent_proposals` 新增 `base_json`（旧库自动 `ALTER TABLE` 补列，旧提案 `base=null`）；`reschedule/prioritize` 提案创建时从最新 `plan_context` 快照本次 `patch` 涉及字段作为 `base`，提案响应新增 `base`；插件按 `base` 展示 diff，冲突时阻止普通接受并要求显式「仍然写入」或「拒绝」。
 
 ## 1. 四产物边界
 
@@ -26,7 +27,7 @@
 | AI 用户画像「关于我」 | Obsidian 插件 / 用户 / 经确认的 Agent（经 Vault 同步） | `PFC/user/README.md`、`10-profile.md`、`20-goals.md`、`30-preferences.md`、`40-routines.md`、`50-relationships.md`、`60-observations.md` | 固定 frontmatter `pfc_user / id / title / updated`；只写长期信息，事实与推测分开，观察带状态/日期/置信度/来源/依据；不记录密码/Key/证件等敏感信息；用户手改优先，外部更新冲突不覆盖 |
 | 原始事件/快照/时间轴/提醒/草稿 | Hub | `hub/data/pfc.sqlite` + `files/` | 事件 `event_id` 幂等；聚合失败保留上次成功并标 `stale`；不反写 Vault |
 | 提醒计划 | 插件生成并 `PUT /api/v1/reminders` | Hub | 全量替换指定设备/窗口未来 14 天计划；Android 只读；稍后提醒仅本地 |
-| Agent 提案 | Agent/定时任务经 Hub API 提交；插件回写 `applied/rejected` | Hub `agent_proposals` 表 | 内容指纹幂等；仅 `pending` 可决策；默认 7 天过期、待在处理上限 50；插件确认后才写 Vault；`reset` 清空 |
+| Agent 提案 | Agent/定时任务经 Hub API 提交；插件回写 `applied/rejected` | Hub `agent_proposals` 表（含 `base_json` 生成时基线快照） | 内容指纹幂等；仅 `pending` 可决策；默认 7 天过期、待在处理上限 50；插件确认后才写 Vault，若任务在生成后被修改则冲突拦截并需显式「仍然写入」；`reset` 清空 |
 | Agent 自动计划运行 | Hub 调度线程每日到点自动生成规则提案（无 `plan_context` 时等待，不记失败） | Hub `agent_runs` 表（按 `day+kind` 唯一） | 每天最多一次；记录 created/deduped/limited 与 `proposal_ids`；随保留期清理与 `reset` 清空 |
 | 用户画像摘要（Agent 上下文用） | 插件从 `PFC/user` 构建安全摘要并 `PUT /api/v1/profile-context`；`PFC/user` Markdown 仍是唯一权威 | Hub `profile_context` 表 | 独立于 `plan_context`；只保留 `id/title/updated/sections{heading,items}`，服务端清洗、长数字脱敏、≤24KB；`PFC/user` 变化后防抖重推；`reset` 清空；`source=agent` 不可直接读写 |
 | Trace 归档输入 | 插件读 Hub `GET /timeline/{date}` | Vault | Hub 不可达时保留上次缓存并标 `stale`；历史日期优先读 Vault 归档 |
@@ -187,7 +188,8 @@
   - `title` ≤120、`rationale` ≤600、`evidence` 1–12 条字符串；`expires_at` 默认 7 天后、最晚 30 天、至少晚于当前 5 分钟。
   - 幂等：按 `kind + task_id + patch`（`advice` 额外加入 title+rationale 哈希）生成内容指纹；同指纹且未过期的已有提案直接返回 `{"proposal":{...},"deduped":true}`，不重复创建（即使已被应用/拒绝，避免 Agent 重复催促）。
   - 上限：`pending` 提案 ≥50 条返回 `429 too_many_pending`。
-  - 响应：`{"proposal":{id,kind,task_id,title,rationale,evidence,patch,source,created_at,expires_at,status,decided_at,decision_note},"deduped":false}`。
+  - 基线快照 `base`：`reschedule/prioritize` 创建时由 Hub 从最新 `plan_context` 中对应任务提取本次 `patch` 命中的字段（`scheduled→scheduled`、`scheduledTime→scheduled_time`、`due→due`、`dueTime→due_time`、`priority`、`project`、`tags`；未设置值记为 `null`，`tags` 为字符串数组）；任务不在计划摘要中则 `base=null`；`create_task/advice` 恒为 `null`。请求体不接受客户端传 `base`。
+  - 响应：`{"proposal":{id,kind,task_id,title,rationale,evidence,patch,base,source,created_at,expires_at,status,decided_at,decision_note},"deduped":false}`。
 - **`GET /api/v1/agent/proposals?status=pending|applied|rejected|expired|all&limit=50`**：先自动把过期 `pending` 置为 `expired`；返回 `{"proposals":[...],"counts":{pending,applied,rejected,expired},"server_time":"..."}`（默认 `pending`，按创建时间倒序）。
 - **`POST /api/v1/agent/proposals/{id}/decision`** 请求 `{"decision":"applied|rejected","note?":"..."}`：仅 `admin` 或 `source=obsidian` 设备令牌可调用（插件是 Vault 唯一写入者）；仅 `pending` 可决策；重复提交同一决定幂等返回 200；改变已决策状态返回 `409 already_decided`；过期返回 `409 proposal_expired`；不存在 `404 proposal_not_found`。写入审计 `agent.proposal.applied/rejected`。`applied` 表示插件已把变更写入 Vault（`advice` 表示已采纳），`rejected` 表示用户拒绝、未改任何文件。
 - **`POST /api/v1/agent/day-plan`** 请求 `{"date":"YYYY-MM-DD"}`（缺省今天）：规则兜底生成当日安排草案，全部以 `source=rule` 走同一提案创建/幂等/上限逻辑；返回 `{"date","generated_at","created","deduped","limited","proposals":[...]}`（`limited=true` 表示触及待确认上限提前停止）。规则优先级与个性化：
@@ -197,7 +199,7 @@
   - 低完成率建议：触发上述完成率条件时追加 1 条「最近 7 天完成率偏低，今天聚焦 1–2 件关键任务」建议，证据 `recent_days:task_completion`。
 - **每日自动计划调度（Hub 内部）**：调度线程每约 15 分钟 tick 检查一次；默认本地时间 `06:30` 后若当天尚无 `auto_day_plan` 运行且存在 `plan_context`，自动调用一次规则 `day-plan`（`actor=scheduler`，走同一提案箱/幂等/上限），成功后写入 `agent_runs(day,kind='auto_day_plan',trigger='schedule',ran_at,created,deduped,limited,proposal_ids_json)`；每天最多一次。无 `plan_context` 时不记运行、等插件推送后在下一次 tick 补跑；异常写审计（`actor=scheduler`, `action=agent.day_plan.error`）。环境变量：`PFC_AGENT_PLAN_ENABLED`（默认开；`0/false/off/no` 关闭）、`PFC_AGENT_PLAN_HOUR`（默认 6，0–23）、`PFC_AGENT_PLAN_MINUTE`（默认 30，0–59）。
 - **`GET /api/v1/agent/status?date=YYYY-MM-DD`**（`admin`/`obsidian`/`agent`/`web` 可读，缺省今天）：先处理过期 pending 提案；返回 `{"date","enabled","schedule":{"enabled","hour","minute","label":"06:30","timezone":"UTC+08:00"},"next_run_at","today_run":{day,kind,trigger,ran_at,created,deduped,limited,proposal_ids}|null,"pending_proposals","profile":{"available":bool,"documents":N,"updated_at":"..."|null},"server_time"}`。`next_run_at` 在关闭时或今天已运行/已过点时取下一次计划时刻；`date` 非法返回 `400 invalid_request`。
-- **插件行为（`src/core/agent-inbox.ts` + `src/core/profile-context.ts` + 时间轴侧栏「Agent 建议」）**：拉取 `pending` 展示 title/rationale/diff/evidence；「接受并写入」调用任务仓储写 Markdown 后调用 decision `applied`；「拒绝」不改文件并调用 decision `rejected`；Hub 暂时不可达时保留本地决定并在下次刷新自动重试同步。时间轴 Agent 面板状态行同时显示画像同步状态（`画像 N 篇` / `画像未同步`）；`PFC/user` 创建/修改/删除后防抖重新构建并推送画像摘要（失败不阻断本地保存）。提案不绑定日期，始终显示全局待处理收件箱。
+- **插件行为（`src/core/agent-inbox.ts` + `src/core/profile-context.ts` + 时间轴侧栏「Agent 建议」）**：拉取 `pending` 展示 title/rationale/diff/evidence；`buildAgentProposalDiff` 优先用提案 `base` 作为变更前值（旧提案 `base=null` 回退当前任务值）；`findAgentProposalConflict` 比较当前任务值与 `base`（空值、标签顺序归一化），存在冲突时卡片显示警告与「仍然写入 / 拒绝」，普通「接受并写入」被阻止且不写入 Vault，用户点「仍然写入」才应用 patch；写入成功后调用 decision `applied`；「拒绝」不改文件并调用 decision `rejected`；Hub 暂时不可达时保留本地决定并在下次刷新自动重试同步。时间轴 Agent 面板状态行同时显示画像同步状态（`画像 N 篇` / `画像未同步`）；`PFC/user` 创建/修改/删除后防抖重新构建并推送画像摘要（失败不阻断本地保存）。提案不绑定日期，始终显示全局待处理收件箱。
 
 ## 7. 安全与错误码
 

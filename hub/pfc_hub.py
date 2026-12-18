@@ -48,6 +48,15 @@ MIFIT_BRIDGE = Path(__file__).with_name("mifit_bridge.py")
 MIFIT_PYTHON_DEFAULT = "/opt/pfc/venv-mifit/bin/python"
 AGENT_PROPOSAL_KINDS = {"reschedule", "prioritize", "create_task", "advice"}
 AGENT_PATCH_KEYS = {"title", "scheduled", "scheduledTime", "due", "dueTime", "priority", "project", "tags", "timeEstimate"}
+AGENT_BASE_FIELDS = {
+    "scheduled": "scheduled",
+    "scheduledTime": "scheduled_time",
+    "due": "due",
+    "dueTime": "due_time",
+    "priority": "priority",
+    "project": "project",
+    "tags": "tags",
+}
 AGENT_PRIORITIES = {"high", "medium", "low"}
 AGENT_MAX_PENDING = 50
 AGENT_MAX_TTL_DAYS = 30
@@ -576,6 +585,7 @@ class PfcHub:
                   rationale TEXT NOT NULL DEFAULT '',
                   evidence_json TEXT NOT NULL DEFAULT '[]',
                   patch_json TEXT NOT NULL DEFAULT '{}',
+                  base_json TEXT,
                   source TEXT NOT NULL DEFAULT 'agent',
                   fingerprint TEXT NOT NULL,
                   created_at TEXT NOT NULL,
@@ -601,6 +611,10 @@ class PfcHub:
                 CREATE INDEX IF NOT EXISTS idx_agent_runs_day ON agent_runs(day);
                 """
             )
+            # 兼容旧库：agent_proposals 增加生成时基线快照 base_json（旧提案保持 NULL）
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(agent_proposals)").fetchall()}
+            if "base_json" not in cols:
+                conn.execute("ALTER TABLE agent_proposals ADD COLUMN base_json TEXT")
 
     # ---------------- auth / audit ----------------
     def check_rate(self, key: str, limit: int, window_sec: float = 60.0) -> None:
@@ -2153,6 +2167,11 @@ class PfcHub:
             patch = json.loads(row["patch_json"] or "{}")
         except Exception:
             patch = {}
+        try:
+            raw_base = row["base_json"] if "base_json" in row.keys() else None
+            base = json.loads(raw_base) if raw_base else None
+        except Exception:
+            base = None
         return {
             "id": row["id"],
             "kind": row["kind"],
@@ -2161,6 +2180,7 @@ class PfcHub:
             "rationale": row["rationale"],
             "evidence": evidence if isinstance(evidence, list) else [],
             "patch": patch if isinstance(patch, dict) and patch else None,
+            "base": base if isinstance(base, dict) and base else None,
             "source": row["source"],
             "created_at": row["created_at"],
             "expires_at": row["expires_at"],
@@ -2260,6 +2280,28 @@ class PfcHub:
             raise HttpError(400, "invalid_request", "create_task 提案必须在 patch.title 给出任务标题")
         return patch
 
+    def _agent_proposal_base(self, task_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        """从最新 plan_context 提取提案生成时相关字段的快照（用于插件端冲突检测）。"""
+        plan = self.get_plan_context()
+        raw_tasks = plan.get("tasks") if isinstance(plan, dict) else None
+        if not isinstance(raw_tasks, list):
+            return None
+        task = next((t for t in raw_tasks if isinstance(t, dict) and str(t.get("id") or "") == task_id), None)
+        if task is None:
+            return None
+        base: dict[str, Any] = {}
+        for key, src_key in AGENT_BASE_FIELDS.items():
+            if key not in patch:
+                continue
+            val = task.get(src_key)
+            if key == "tags":
+                base[key] = [agent_text(x, 40) for x in val if isinstance(x, str)][:8] if isinstance(val, list) else []
+            else:
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    val = str(val)
+                base[key] = val if isinstance(val, str) and val else None
+        return base or None
+
     def create_agent_proposal(self, payload: dict[str, Any], actor: str = "agent",
                               default_source: str = "agent") -> dict[str, Any]:
         if not isinstance(payload, dict):
@@ -2287,6 +2329,7 @@ class PfcHub:
         if kind in ("create_task", "advice"):
             task_id = None
         patch = self._clean_agent_patch(kind, payload.get("patch"))
+        base = self._agent_proposal_base(task_id, patch) if kind in ("reschedule", "prioritize") and task_id else None
         title_in = payload.get("title")
         if kind == "create_task" and title_in in (None, ""):
             title_in = patch.get("title")
@@ -2345,10 +2388,12 @@ class PfcHub:
                     raise HttpError(429, "too_many_pending", f"待确认提案已达上限 {AGENT_MAX_PENDING} 条，请先在插件中处理")
                 pid = "prop_" + secrets.token_hex(6)
                 conn.execute(
-                    "INSERT INTO agent_proposals(id, kind, task_id, title, rationale, evidence_json, patch_json, source,"
-                    " fingerprint, created_at, expires_at, status) VALUES (?,?,?,?,?,?,?,?,?,?,?, 'pending')",
+                    "INSERT INTO agent_proposals(id, kind, task_id, title, rationale, evidence_json, patch_json, base_json,"
+                    " source, fingerprint, created_at, expires_at, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending')",
                     (pid, kind, task_id, title, rationale, json.dumps(evidence, ensure_ascii=False),
-                     json.dumps(patch, ensure_ascii=False), source, fingerprint, created_at, expires_at),
+                     json.dumps(patch, ensure_ascii=False),
+                     json.dumps(base, ensure_ascii=False) if base is not None else None,
+                     source, fingerprint, created_at, expires_at),
                 )
                 row = conn.execute("SELECT * FROM agent_proposals WHERE id=?", (pid,)).fetchone()
                 proposal = self._proposal_from_row(row)

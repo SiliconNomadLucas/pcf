@@ -497,7 +497,7 @@ paths:
           required: false
           schema: { type: integer, default: 50 }
       responses:
-        '200': { description: '{proposals, counts, server_time}' }
+        '200': { description: '{proposals, counts, server_time}（proposal 含 base：生成时相关字段快照或 null）' }
         '401': { description: unauthorized }
     post:
       summary: 提交待办提案（reschedule/prioritize/create_task/advice；字段白名单；内容指纹幂等；Agent 不直接写 Vault）
@@ -521,7 +521,7 @@ paths:
                 source: { type: string, enum: [agent, schedule, api], default: agent }
                 expires_at: { type: string, format: date-time, description: 缺省 7 天，最晚 30 天 }
       responses:
-        '200': { description: '{proposal, deduped}' }
+        '200': { description: '{proposal, deduped}（proposal 含 base：reschedule/prioritize 生成时从 plan_context 快照的 patch 命中字段，其余为 null）' }
         '400': { description: invalid_request }
         '401': { description: unauthorized }
         '403': { description: forbidden（web 只读） }
