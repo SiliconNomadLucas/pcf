@@ -46,6 +46,15 @@ NOTIFICATION_WHITELIST = {"微信", "飞书", "短信"}
 MAX_BODY = 1024 * 1024
 MIFIT_BRIDGE = Path(__file__).with_name("mifit_bridge.py")
 MIFIT_PYTHON_DEFAULT = "/opt/pfc/venv-mifit/bin/python"
+AGENT_PROPOSAL_KINDS = {"reschedule", "prioritize", "create_task", "advice"}
+AGENT_PATCH_KEYS = {"title", "scheduled", "scheduledTime", "due", "dueTime", "priority", "project", "tags", "timeEstimate"}
+AGENT_PRIORITIES = {"high", "medium", "low"}
+AGENT_MAX_PENDING = 50
+AGENT_MAX_TTL_DAYS = 30
+AGENT_DEFAULT_TTL_DAYS = 7
+AGENT_FORBIDDEN_RAW = ("\"lat\"", "\"lon\"", "\"transcript\"", "\"coordinates\"", "\"body\"", "\"audio\"")
+AGENT_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,120}$")
+AGENT_PROPOSAL_ID_RE = re.compile(r"^prop_[a-f0-9]{6,24}$")
 
 
 def local_tz() -> timezone:
@@ -90,6 +99,16 @@ def clean_text(value: Any, limit: int = 200) -> str:
     # hide verification codes and long digit runs
     text = re.sub(r"\b\d{4,8}\b", "[已脱敏]", text)
     text = re.sub(r"\b\d{11,}\b", "[已脱敏]", text)
+    if len(text) > limit:
+        text = text[:limit] + "…"
+    return text
+
+
+def agent_text(value: Any, limit: int = 200) -> str:
+    """Agent 提案/上下文用的温和清洗：合并空白并按长度截断，只遮罩 ≥9 位长数字（保留年份等普通数字）。"""
+    text = "" if value is None else str(value)
+    text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\d{9,}", "[已脱敏]", text)
     if len(text) > limit:
         text = text[:limit] + "…"
     return text
@@ -537,6 +556,24 @@ class PfcHub:
                   expires_at TEXT NOT NULL,
                   revoked_at TEXT
                 );
+                CREATE TABLE IF NOT EXISTS agent_proposals (
+                  id TEXT PRIMARY KEY,
+                  kind TEXT NOT NULL,
+                  task_id TEXT,
+                  title TEXT NOT NULL,
+                  rationale TEXT NOT NULL DEFAULT '',
+                  evidence_json TEXT NOT NULL DEFAULT '[]',
+                  patch_json TEXT NOT NULL DEFAULT '{}',
+                  source TEXT NOT NULL DEFAULT 'agent',
+                  fingerprint TEXT NOT NULL,
+                  created_at TEXT NOT NULL,
+                  expires_at TEXT NOT NULL,
+                  status TEXT NOT NULL DEFAULT 'pending',
+                  decided_at TEXT,
+                  decision_note TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_proposals_status ON agent_proposals(status, created_at);
+                CREATE INDEX IF NOT EXISTS idx_agent_proposals_fp ON agent_proposals(fingerprint, created_at);
                 """
             )
 
@@ -570,6 +607,9 @@ class PfcHub:
                 counts[table] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
             cur = conn.execute("DELETE FROM audit WHERE ts < ?", (cutoff_day + "T00:00:00",))
             counts["audit"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+            cutoff_ts = (datetime.now(local_tz()) - timedelta(days=keep)).isoformat(timespec="seconds")
+            cur = conn.execute("DELETE FROM agent_proposals WHERE status<>'pending' AND created_at < ?", (cutoff_ts,))
+            counts["agent_proposals"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
             conn.execute("DELETE FROM web_sessions WHERE expires_at < ? OR revoked_at IS NOT NULL", (now_iso(),))
         removed_files = 0
         for f in self.files_dir.glob("*.json"):
@@ -1867,7 +1907,7 @@ class PfcHub:
                     if row[col]:
                         touched_days.add(str(row[col]))
             for table in ("events", "timeline_days", "daily_snapshots", "drafts",
-                          "reminders", "plan_context", "source_status"):
+                          "reminders", "plan_context", "source_status", "agent_proposals"):
                 cur = conn.execute(f"DELETE FROM {table}")
                 counts[table] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
             if scope == "full":
@@ -1965,6 +2005,453 @@ class PfcHub:
                 (day, kind, brief["generated_at"], json.dumps(brief, ensure_ascii=False)),
             )
         return brief
+
+    # ---------------- Agent context + proposal inbox ----------------
+    @staticmethod
+    def _proposal_from_row(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            evidence = json.loads(row["evidence_json"] or "[]")
+        except Exception:
+            evidence = []
+        try:
+            patch = json.loads(row["patch_json"] or "{}")
+        except Exception:
+            patch = {}
+        return {
+            "id": row["id"],
+            "kind": row["kind"],
+            "task_id": row["task_id"] or None,
+            "title": row["title"],
+            "rationale": row["rationale"],
+            "evidence": evidence if isinstance(evidence, list) else [],
+            "patch": patch if isinstance(patch, dict) and patch else None,
+            "source": row["source"],
+            "created_at": row["created_at"],
+            "expires_at": row["expires_at"],
+            "status": row["status"],
+            "decided_at": row["decided_at"],
+            "decision_note": row["decision_note"],
+        }
+
+    @staticmethod
+    def _expire_agent_proposals(conn: sqlite3.Connection) -> None:
+        now_dt = datetime.now(local_tz())
+        rows = conn.execute("SELECT id, expires_at FROM agent_proposals WHERE status='pending'").fetchall()
+        for row in rows:
+            try:
+                exp = parse_dt(row["expires_at"])
+            except Exception:
+                exp = now_dt - timedelta(seconds=1)
+            if exp <= now_dt:
+                conn.execute("UPDATE agent_proposals SET status='expired' WHERE id=? AND status='pending'", (row["id"],))
+
+    def _clean_agent_patch(self, kind: str, raw: Any) -> dict[str, Any]:
+        if raw is None:
+            raw = {}
+        if not isinstance(raw, dict):
+            raise HttpError(400, "invalid_request", "patch 必须为对象")
+        unknown = sorted(set(raw.keys()) - AGENT_PATCH_KEYS)
+        if unknown:
+            raise HttpError(400, "invalid_request", f"patch 含不支持的字段：{', '.join(unknown)}")
+        patch: dict[str, Any] = {}
+        if "title" in raw:
+            if not isinstance(raw["title"], str) or not raw["title"].strip():
+                raise HttpError(400, "invalid_request", "patch.title 必须为非空字符串")
+            patch["title"] = agent_text(raw["title"], 200)
+        for key in ("scheduled", "due"):
+            if key in raw:
+                val = raw[key]
+                if val in (None, ""):
+                    patch[key] = None
+                    continue
+                if not isinstance(val, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", val.strip()):
+                    raise HttpError(400, "invalid_request", f"patch.{key} 必须为 YYYY-MM-DD 或 null")
+                try:
+                    date_cls.fromisoformat(val.strip())
+                except ValueError:
+                    raise HttpError(400, "invalid_request", f"patch.{key} 不是有效日期")
+                patch[key] = val.strip()
+        for key in ("scheduledTime", "dueTime"):
+            if key in raw:
+                val = raw[key]
+                if val in (None, ""):
+                    patch[key] = None
+                    continue
+                if not isinstance(val, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", val.strip()):
+                    raise HttpError(400, "invalid_request", f"patch.{key} 必须为 HH:MM 或 null")
+                patch[key] = val.strip()
+        if "priority" in raw:
+            val = raw["priority"]
+            if val in (None, ""):
+                patch["priority"] = None
+            elif isinstance(val, str) and val in AGENT_PRIORITIES:
+                patch["priority"] = val
+            else:
+                raise HttpError(400, "invalid_request", "patch.priority 只能是 high / medium / low / null")
+        if "project" in raw:
+            val = raw["project"]
+            if val in (None, ""):
+                patch["project"] = None
+            elif isinstance(val, str):
+                patch["project"] = agent_text(val, 80)
+            else:
+                raise HttpError(400, "invalid_request", "patch.project 必须为字符串或 null")
+        if "tags" in raw:
+            val = raw["tags"]
+            if val is None:
+                patch["tags"] = []
+            elif isinstance(val, list) and len(val) <= 20 and all(isinstance(t, str) for t in val):
+                tags: list[str] = []
+                for tag in val:
+                    c = agent_text(tag, 40)
+                    if c and c not in tags:
+                        tags.append(c)
+                patch["tags"] = tags
+            else:
+                raise HttpError(400, "invalid_request", "patch.tags 必须为最多 20 个字符串的数组")
+        if "timeEstimate" in raw:
+            val = raw["timeEstimate"]
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0 or val > 1440:
+                raise HttpError(400, "invalid_request", "patch.timeEstimate 必须为 0–1440 的整数（分钟）")
+            patch["timeEstimate"] = val
+        if kind == "advice" and patch:
+            raise HttpError(400, "invalid_request", "advice 提案不应携带 patch")
+        if kind == "reschedule" and not any(k in patch for k in ("scheduled", "scheduledTime", "due", "dueTime")):
+            raise HttpError(400, "invalid_request", "reschedule 提案至少需要 scheduled / scheduledTime / due / dueTime 之一")
+        if kind == "prioritize" and "priority" not in patch:
+            raise HttpError(400, "invalid_request", "prioritize 提案必须包含 patch.priority")
+        if kind == "create_task" and not patch.get("title"):
+            raise HttpError(400, "invalid_request", "create_task 提案必须在 patch.title 给出任务标题")
+        return patch
+
+    def create_agent_proposal(self, payload: dict[str, Any], actor: str = "agent",
+                              default_source: str = "agent") -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise HttpError(400, "invalid_request", "请求体必须为 JSON 对象")
+        raw_text = json.dumps(payload, ensure_ascii=False)
+        if any(key in raw_text for key in AGENT_FORBIDDEN_RAW):
+            raise HttpError(400, "invalid_request", "提案不允许包含坐标、通知正文、任务备注或语音转写")
+        if len(raw_text.encode("utf-8")) > 32 * 1024:
+            raise HttpError(413, "payload_too_large", "提案内容超过 32KB")
+        allowed_top = {"kind", "task_id", "title", "rationale", "evidence", "patch", "source", "expires_at"}
+        unknown = sorted(set(payload.keys()) - allowed_top)
+        if unknown:
+            raise HttpError(400, "invalid_request", f"不支持的字段：{', '.join(unknown)}")
+        kind = str(payload.get("kind") or "").strip().lower()
+        if kind not in AGENT_PROPOSAL_KINDS:
+            raise HttpError(400, "invalid_request", "kind 只能是 reschedule / prioritize / create_task / advice")
+        task_id: str | None = None
+        raw_task_id = payload.get("task_id")
+        if raw_task_id not in (None, ""):
+            if not isinstance(raw_task_id, str) or not AGENT_TASK_ID_RE.match(raw_task_id.strip()):
+                raise HttpError(400, "invalid_request", "task_id 格式不合法")
+            task_id = raw_task_id.strip()
+        if kind in ("reschedule", "prioritize") and not task_id:
+            raise HttpError(400, "invalid_request", f"{kind} 提案必须提供 task_id")
+        if kind in ("create_task", "advice"):
+            task_id = None
+        patch = self._clean_agent_patch(kind, payload.get("patch"))
+        title_in = payload.get("title")
+        if kind == "create_task" and title_in in (None, ""):
+            title_in = patch.get("title")
+        title = agent_text(title_in, 120)
+        if not title:
+            raise HttpError(400, "invalid_request", "title 不能为空")
+        rationale = agent_text(payload.get("rationale"), 600)
+        if not rationale:
+            raise HttpError(400, "invalid_request", "rationale 不能为空")
+        raw_evidence = payload.get("evidence")
+        if (not isinstance(raw_evidence, list) or not (1 <= len(raw_evidence) <= 12)
+                or not all(isinstance(x, str) for x in raw_evidence)):
+            raise HttpError(400, "invalid_request", "evidence 必须为 1–12 条字符串的数组")
+        evidence = [agent_text(x, 160) for x in raw_evidence if agent_text(x, 160)]
+        if not evidence:
+            raise HttpError(400, "invalid_request", "evidence 不能为空")
+        source = str(payload.get("source") or default_source).strip().lower()
+        if source not in ("agent", "schedule", "api", "rule"):
+            raise HttpError(400, "invalid_request", "source 只能是 agent / schedule / api / rule")
+        now_dt = datetime.now(local_tz())
+        raw_expires = payload.get("expires_at")
+        if raw_expires in (None, ""):
+            exp_dt = now_dt + timedelta(days=AGENT_DEFAULT_TTL_DAYS)
+        else:
+            try:
+                exp_dt = parse_dt(str(raw_expires))
+            except Exception:
+                raise HttpError(400, "invalid_request", "expires_at 必须为 ISO-8601 时间")
+            if exp_dt <= now_dt + timedelta(minutes=5):
+                raise HttpError(400, "invalid_request", "expires_at 至少需晚于当前时间 5 分钟")
+            if exp_dt > now_dt + timedelta(days=AGENT_MAX_TTL_DAYS):
+                raise HttpError(400, "invalid_request", f"expires_at 最多 {AGENT_MAX_TTL_DAYS} 天")
+        expires_at = exp_dt.isoformat(timespec="seconds")
+        fp_payload: dict[str, Any] = {"kind": kind, "task_id": task_id, "patch": patch}
+        if kind == "advice":
+            fp_payload["advice"] = sha256_hex(title + "\n" + rationale)[:16]
+        fingerprint = sha256_hex(json.dumps(fp_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        created_at = now_dt.isoformat(timespec="seconds")
+        with self._lock:
+            with self._connect() as conn:
+                self._expire_agent_proposals(conn)
+                for row in conn.execute(
+                    "SELECT * FROM agent_proposals WHERE fingerprint=? ORDER BY created_at DESC, id DESC LIMIT 5",
+                    (fingerprint,),
+                ).fetchall():
+                    try:
+                        row_exp = parse_dt(row["expires_at"])
+                    except Exception:
+                        row_exp = now_dt - timedelta(seconds=1)
+                    if row_exp > now_dt and row["status"] != "expired":
+                        return {"proposal": self._proposal_from_row(row), "deduped": True}
+                pending = conn.execute(
+                    "SELECT COUNT(*) AS n FROM agent_proposals WHERE status='pending'"
+                ).fetchone()["n"]
+                if pending >= AGENT_MAX_PENDING:
+                    raise HttpError(429, "too_many_pending", f"待确认提案已达上限 {AGENT_MAX_PENDING} 条，请先在插件中处理")
+                pid = "prop_" + secrets.token_hex(6)
+                conn.execute(
+                    "INSERT INTO agent_proposals(id, kind, task_id, title, rationale, evidence_json, patch_json, source,"
+                    " fingerprint, created_at, expires_at, status) VALUES (?,?,?,?,?,?,?,?,?,?,?, 'pending')",
+                    (pid, kind, task_id, title, rationale, json.dumps(evidence, ensure_ascii=False),
+                     json.dumps(patch, ensure_ascii=False), source, fingerprint, created_at, expires_at),
+                )
+                row = conn.execute("SELECT * FROM agent_proposals WHERE id=?", (pid,)).fetchone()
+                proposal = self._proposal_from_row(row)
+        self.audit(actor, "agent.proposal.create", f"{pid} {kind} {source}")
+        return {"proposal": proposal, "deduped": False}
+
+    def list_agent_proposals(self, status: str = "pending", limit: int = 50) -> dict[str, Any]:
+        status = str(status or "pending").strip().lower()
+        if status not in ("pending", "applied", "rejected", "expired", "all"):
+            raise HttpError(400, "invalid_request", "status 只能是 pending / applied / rejected / expired / all")
+        try:
+            lim = max(1, min(int(limit), 100))
+        except (TypeError, ValueError):
+            raise HttpError(400, "invalid_request", "limit 必须为整数")
+        with self._lock:
+            with self._connect() as conn:
+                self._expire_agent_proposals(conn)
+                if status == "all":
+                    rows = conn.execute(
+                        "SELECT * FROM agent_proposals ORDER BY created_at DESC, id DESC LIMIT ?", (lim,)).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM agent_proposals WHERE status=? ORDER BY created_at DESC, id DESC LIMIT ?",
+                        (status, lim)).fetchall()
+                counts = {"pending": 0, "applied": 0, "rejected": 0, "expired": 0}
+                for row in conn.execute("SELECT status, COUNT(*) AS n FROM agent_proposals GROUP BY status").fetchall():
+                    counts[row["status"]] = row["n"]
+        return {
+            "proposals": [self._proposal_from_row(r) for r in rows],
+            "counts": counts,
+            "server_time": now_iso(),
+        }
+
+    def decide_agent_proposal(self, proposal_id: str, decision: str, note: str = "",
+                              actor: str = "agent") -> dict[str, Any]:
+        decision = str(decision or "").strip().lower()
+        if decision not in ("applied", "rejected"):
+            raise HttpError(400, "invalid_request", "decision 只能是 applied 或 rejected")
+        if not AGENT_PROPOSAL_ID_RE.match(str(proposal_id or "")):
+            raise HttpError(404, "proposal_not_found", "提案不存在")
+        note_clean = agent_text(note, 200)
+        result: dict[str, Any] | None = None
+        changed = False
+        with self._lock:
+            with self._connect() as conn:
+                self._expire_agent_proposals(conn)
+                row = conn.execute("SELECT * FROM agent_proposals WHERE id=?", (proposal_id,)).fetchone()
+                if not row:
+                    raise HttpError(404, "proposal_not_found", "提案不存在")
+                if row["status"] == decision:
+                    result = {"proposal": self._proposal_from_row(row)}
+                elif row["status"] == "expired":
+                    raise HttpError(409, "proposal_expired", "提案已过期，请让 Agent 重新生成")
+                elif row["status"] != "pending":
+                    raise HttpError(409, "already_decided", f"提案已处于 {row['status']} 状态，不能改为 {decision}")
+                else:
+                    ts = datetime.now(local_tz()).isoformat(timespec="seconds")
+                    conn.execute(
+                        "UPDATE agent_proposals SET status=?, decided_at=?, decision_note=? WHERE id=? AND status='pending'",
+                        (decision, ts, note_clean, proposal_id),
+                    )
+                    updated = conn.execute("SELECT * FROM agent_proposals WHERE id=?", (proposal_id,)).fetchone()
+                    result = {"proposal": self._proposal_from_row(updated)}
+                    changed = True
+        if changed:
+            self.audit(actor, f"agent.proposal.{decision}", proposal_id)
+        return result or {"proposal": None}
+
+    def get_agent_context(self, day: str) -> dict[str, Any]:
+        validate_date(day)
+        plan_context = self.get_plan_context()
+        reminders = self.get_reminders()
+        tl = self.get_timeline(day)
+        raw_summary = tl.get("summary") or {}
+        summary_keys = (
+            "sleep_minutes", "first_place", "last_place", "stay_minutes", "trip_minutes", "trip_modes",
+            "places_visited", "voice_count", "voice_minutes", "tasks_done", "tasks_total",
+            "workout_minutes", "reading_minutes", "pc_minutes", "phone_minutes", "notifications",
+            "sources", "headline", "overview",
+        )
+        summary = {k: raw_summary[k] for k in summary_keys if k in raw_summary}
+        sensitive_summary = {
+            "voice": "录音转写已省略（仅保留条数与时长）",
+            "notification": "通知正文已省略（仅保留条数）",
+        }
+        items: list[dict[str, Any]] = []
+        for item in (tl.get("items") or [])[:80]:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("kind") or "")
+            entry: dict[str, Any] = {
+                "id": str(item.get("id") or ""),
+                "kind": kind,
+                "start": item.get("start"),
+                "end": item.get("end"),
+                "title": agent_text(item.get("title"), 100),
+                "summary": sensitive_summary.get(kind) or agent_text(item.get("summary"), 160),
+                "important": bool(item.get("important")),
+                "confidence": item.get("confidence"),
+            }
+            if item.get("duration_minutes") is not None:
+                entry["duration_minutes"] = item.get("duration_minutes")
+            if item.get("occurrences") is not None:
+                entry["occurrences"] = item.get("occurrences")
+            items.append(entry)
+        gaps = [
+            {
+                "start": g.get("start"), "end": g.get("end"), "source": g.get("source"),
+                "reason": agent_text(g.get("reason"), 120),
+            }
+            for g in (tl.get("gaps") or [])[:20] if isinstance(g, dict)
+        ]
+        trend_keys = (
+            "sleep_minutes", "tasks_done", "tasks_total", "stay_minutes", "trip_minutes",
+            "voice_count", "voice_minutes", "workout_minutes", "reading_minutes",
+            "pc_minutes", "phone_minutes", "notifications",
+        )
+        recent_days: list[dict[str, Any]] = []
+        base_day = date_cls.fromisoformat(day)
+        for offset in range(6, -1, -1):
+            d = (base_day - timedelta(days=offset)).isoformat()
+            entry = {"date": d, "available": False}
+            day_tl = tl if d == day else self._get_stored_timeline(d)
+            if day_tl:
+                ds = day_tl.get("summary") or {}
+                entry["available"] = True
+                for key in trend_keys:
+                    if key in ds:
+                        entry[key] = ds[key]
+            recent_days.append(entry)
+        with self._connect() as conn:
+            pending = conn.execute("SELECT COUNT(*) AS n FROM agent_proposals WHERE status='pending'").fetchone()["n"]
+        return {
+            "date": day,
+            "generated_at": now_iso(),
+            "timezone": str(local_tz()),
+            "plan_context": plan_context,
+            "reminders": reminders,
+            "timeline": {
+                "date": tl.get("date", day),
+                "generated_at": tl.get("generated_at"),
+                "stale": bool(tl.get("stale")),
+                "summary": summary,
+                "items": items,
+                "gaps": gaps,
+            },
+            "recent_days": recent_days,
+            "pending_proposals": pending,
+            "privacy_note": "仅提供计划摘要、提醒、时间轴摘要与统计；不含坐标、录音转写、通知正文与任务备注。Agent 只能提交提案，由用户在插件确认后写入 Markdown。",
+        }
+
+    def generate_rule_day_plan(self, day: str, actor: str = "rule") -> dict[str, Any]:
+        validate_date(day)
+        context = self.get_agent_context(day)
+        plan_context = context.get("plan_context") or {}
+        raw_tasks = plan_context.get("tasks") if isinstance(plan_context, dict) else None
+        tasks = [t for t in (raw_tasks or []) if isinstance(t, dict) and not t.get("done") and t.get("id") and t.get("title")]
+        prio_rank = {"high": 0, "medium": 1, "low": 2}
+
+        def task_key(t: dict[str, Any]) -> tuple[Any, ...]:
+            return (
+                prio_rank.get(str(t.get("priority") or ""), 3),
+                str(t.get("due") or t.get("scheduled") or "9999-99-99"),
+                str(t.get("title") or ""),
+            )
+
+        specs: list[dict[str, Any]] = []
+        picked: set[str] = set()
+        overdue = [t for t in tasks if (t.get("due") and str(t.get("due")) < day) or bool(t.get("overdue"))]
+        for task in sorted(overdue, key=task_key)[:3]:
+            tid = str(task["id"])
+            picked.add(tid)
+            patch: dict[str, Any] = {"scheduled": day}
+            due = str(task.get("due") or "")
+            if due and due < day:
+                patch["due"] = day
+            short_title = agent_text(task.get("title"), 40)
+            reason_bits = []
+            if task.get("priority") == "high":
+                reason_bits.append("高优先级")
+            if due:
+                reason_bits.append(f"原截止 {due}")
+            specs.append({
+                "kind": "reschedule",
+                "task_id": tid,
+                "title": f"把逾期任务「{short_title}」安排到今天",
+                "rationale": f"该任务{'、'.join(reason_bits) or '仍未完成'}，已逾期；结合今天的计划，建议优先安排到今天处理。",
+                "evidence": [f"task:{tid}"] + ([f"due:{due}"] if due else []),
+                "patch": patch,
+            })
+        scheduled_today = any(str(t.get("scheduled") or "") == day or str(t.get("due") or "") == day for t in tasks)
+        if tasks and not scheduled_today:
+            candidates = [t for t in tasks if str(t["id"]) not in picked]
+            for task in sorted(candidates, key=task_key)[:2]:
+                tid = str(task["id"])
+                picked.add(tid)
+                short_title = agent_text(task.get("title"), 40)
+                due = str(task.get("due") or "")
+                why = "高优先级" if task.get("priority") == "high" else ("有明确截止日期" if due else "尚未安排日期")
+                specs.append({
+                    "kind": "reschedule",
+                    "task_id": tid,
+                    "title": f"今天还没有安排任务：建议先做「{short_title}」",
+                    "rationale": f"今天的计划里还没有任务；该任务{why}，建议安排到今天推进。",
+                    "evidence": [f"task:{tid}"] + ([f"due:{due}"] if due else []),
+                    "patch": {"scheduled": day},
+                })
+        summary = context.get("timeline", {}).get("summary", {})
+        sleep_minutes = summary.get("sleep_minutes")
+        if isinstance(sleep_minutes, (int, float)) and sleep_minutes < 360:
+            specs.append({
+                "kind": "advice",
+                "title": "昨晚睡眠不足，上午先安排轻量任务",
+                "rationale": f"昨晚睡眠约 {fmt_minutes(sleep_minutes)}，低于 6 小时；建议上午处理轻量任务，把高专注任务放到午后。",
+                "evidence": ["timeline:sleep_minutes"],
+            })
+        results: list[dict[str, Any]] = []
+        created = 0
+        limited = False
+        for spec in specs:
+            try:
+                res = self.create_agent_proposal(spec, actor=actor, default_source="rule")
+            except HttpError as exc:
+                if exc.code == "too_many_pending":
+                    limited = True
+                    break
+                raise
+            results.append(res)
+            if not res["deduped"]:
+                created += 1
+        self.audit(actor, "agent.day_plan", f"date={day} created={created} total={len(results)}")
+        return {
+            "date": day,
+            "generated_at": now_iso(),
+            "created": created,
+            "deduped": len(results) - created,
+            "limited": limited,
+            "proposals": [r["proposal"] for r in results],
+        }
 
     def backup(self) -> dict[str, Any]:
         stamp = datetime.now(local_tz()).strftime("%Y%m%d-%H%M%S")
@@ -2207,6 +2694,18 @@ class HubHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/plan-context":
                 self._auth()
                 return self._json(200, {"plan_context": self.hub.get_plan_context()})
+            if path == "/api/v1/agent/context":
+                self._auth()
+                day = (qs.get("date") or [datetime.now(local_tz()).date().isoformat()])[0]
+                return self._json(200, self.hub.get_agent_context(day))
+            if path == "/api/v1/agent/proposals":
+                self._auth()
+                status = (qs.get("status") or ["pending"])[0]
+                try:
+                    limit = int((qs.get("limit") or ["50"])[0])
+                except ValueError:
+                    raise HttpError(400, "invalid_request", "limit 必须为整数")
+                return self._json(200, self.hub.list_agent_proposals(status, limit))
             if path == "/api/v1/days":
                 self._auth()
                 try:
@@ -2300,6 +2799,25 @@ class HubHandler(BaseHTTPRequestHandler):
             if m:
                 self._auth()
                 return self._json(200, self.hub.make_brief(m.group(1), str(body.get("kind") or "rule")))
+            if path == "/api/v1/agent/proposals":
+                auth = self._auth(write=True)
+                actor = str(auth.get("device_id") or auth.get("actor") or auth.get("role") or "agent")
+                self.hub.check_rate("agent-proposals:" + actor, 60)
+                return self._json(200, self.hub.create_agent_proposal(body, actor=actor))
+            if path == "/api/v1/agent/day-plan":
+                auth = self._auth(write=True)
+                actor = str(auth.get("device_id") or auth.get("actor") or auth.get("role") or "agent")
+                self.hub.check_rate("agent-day-plan:" + actor, 30)
+                day = str(body.get("date") or datetime.now(local_tz()).date().isoformat())
+                return self._json(200, self.hub.generate_rule_day_plan(day, actor=actor))
+            m = re.fullmatch(r"/api/v1/agent/proposals/(prop_[a-f0-9]{6,24})/decision", path)
+            if m:
+                auth = self._auth(write=True)
+                actor = str(auth.get("device_id") or auth.get("actor") or auth.get("role") or "agent")
+                self.hub.check_rate("agent-decision:" + actor, 120)
+                return self._json(200, self.hub.decide_agent_proposal(
+                    m.group(1), str(body.get("decision") or body.get("status") or ""),
+                    str(body.get("note") or ""), actor=actor))
             if path == "/api/v1/backup":
                 self._auth(admin=True)
                 return self._json(200, self.hub.backup())

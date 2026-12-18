@@ -435,6 +435,105 @@ paths:
         '400': { description: invalid_request（scope 非法） }
         '401': { description: unauthorized }
         '403': { description: forbidden（仅 admin 或 source=obsidian 设备令牌） }
+  /api/v1/agent/context:
+    get:
+      summary: Agent 上下文（计划摘要 + 提醒 + 当天时间轴摘要/要点 + 近 7 天统计；不含坐标、录音转写、通知正文、任务备注）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: date
+          required: false
+          schema: { type: string, description: YYYY-MM-DD，缺省为服务器本地今天 }
+      responses:
+        '200': { description: agent_context }
+        '401': { description: unauthorized }
+  /api/v1/agent/proposals:
+    get:
+      summary: 列出 Agent 提案（默认 pending；读取前自动把过期 pending 标为 expired）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: status
+          required: false
+          schema: { type: string, enum: [pending, applied, rejected, expired, all], default: pending }
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, default: 50 }
+      responses:
+        '200': { description: '{proposals, counts, server_time}' }
+        '401': { description: unauthorized }
+    post:
+      summary: 提交待办提案（reschedule/prioritize/create_task/advice；字段白名单；内容指纹幂等；Agent 不直接写 Vault）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, title, rationale, evidence]
+              properties:
+                kind: { type: string, enum: [reschedule, prioritize, create_task, advice] }
+                task_id: { type: string, description: reschedule/prioritize 必填 }
+                title: { type: string, maxLength: 120 }
+                rationale: { type: string, maxLength: 600 }
+                evidence: { type: array, minItems: 1, maxItems: 12, items: { type: string } }
+                patch:
+                  type: object
+                  description: 白名单 title/scheduled/scheduledTime/due/dueTime/priority/project/tags/timeEstimate；advice 不得携带
+                source: { type: string, enum: [agent, schedule, api], default: agent }
+                expires_at: { type: string, format: date-time, description: 缺省 7 天，最晚 30 天 }
+      responses:
+        '200': { description: '{proposal, deduped}' }
+        '400': { description: invalid_request }
+        '401': { description: unauthorized }
+        '403': { description: forbidden（web 只读） }
+        '413': { description: payload_too_large }
+        '429': { description: too_many_pending }
+  /api/v1/agent/proposals/{proposalId}/decision:
+    post:
+      summary: 回写提案决定（applied/rejected；仅 pending 可决策，重复同一决定幂等，写审计）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: proposalId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [applied, rejected] }
+                note: { type: string, maxLength: 200 }
+      responses:
+        '200': { description: '{proposal}' }
+        '400': { description: invalid_request }
+        '401': { description: unauthorized }
+        '403': { description: forbidden（web 只读） }
+        '404': { description: proposal_not_found }
+        '409': { description: already_decided / proposal_expired }
+  /api/v1/agent/day-plan:
+    post:
+      summary: 规则兜底生成当日安排草案（逾期改期/今日空档/睡眠不足建议；走同一提案箱并幂等去重）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                date: { type: string, description: YYYY-MM-DD，缺省今天 }
+      responses:
+        '200': { description: '{date, generated_at, created, deduped, limited, proposals}' }
+        '400': { description: invalid_request }
+        '401': { description: unauthorized }
+        '403': { description: forbidden（web 只读） }
   /api/v1/agent/brief/{date}:
     post:
       summary: 生成规则/模型建议草稿（带 evidence，不自动写回）

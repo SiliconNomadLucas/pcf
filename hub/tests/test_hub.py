@@ -533,6 +533,233 @@ class HubApiTests(unittest.TestCase):
         self.assertIn("提醒 1", noti[0]["summary"])
 
 
+    def test_23_agent_context_and_proposal_inbox(self):
+            """Agent 接入闭环：上下文白名单、提案校验/幂等/过期/上限/决策、规则 day-plan、审计与重置清理。"""
+            with self.hub._connect() as conn:
+                conn.execute("DELETE FROM agent_proposals")
+            st, _ = self.req("GET", "/api/v1/agent/context")
+            self.assertEqual(st, 401)
+            st, _ = self.req("GET", "/api/v1/agent/proposals")
+            self.assertEqual(st, 401)
+            st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+            st, agent_dev = self.req("POST", "/api/v1/pair/redeem", {
+                "code": code_body["code"], "device_name": "测试 Agent", "source": "agent"})
+            self.assertEqual(st, 200, agent_dev)
+            agent = agent_dev["device_token"]
+
+            today = datetime.now().date()
+            day = (today - timedelta(days=1)).isoformat()
+            overdue_due = (today - timedelta(days=2)).isoformat()
+            base = datetime(today.year, today.month, today.day, 0, 5) - timedelta(days=1)
+            events = [
+                {"event_id": "agent-health-1", "type": "health", "ts": (base + timedelta(minutes=1)).isoformat(),
+                 "source": "android", "payload": {"hours": 5.5, "steps": 1200}},
+                {"event_id": "agent-loc-1", "type": "location", "ts": (base + timedelta(minutes=10)).isoformat(),
+                 "end_ts": (base + timedelta(minutes=40)).isoformat(), "source": "android",
+                 "payload": {"place": "家", "lat": 22.54321, "lon": 114.05787}},
+                {"event_id": "agent-voice-1", "type": "voice.segment", "ts": (base + timedelta(minutes=20)).isoformat(),
+                 "end_ts": (base + timedelta(minutes=22)).isoformat(), "source": "android",
+                 "payload": {"duration_sec": 120, "summary": "秘密转写摘要 今晚交周报", "transcript": "秘密转写全文 13800138000"}},
+                {"event_id": "agent-noti-1", "type": "notification", "ts": (base + timedelta(minutes=30)).isoformat(),
+                 "source": "android", "payload": {"app_group": "飞书", "body": "私密通知正文 验证码 123456"}},
+            ]
+            st, res = self.req("POST", "/api/v1/ingest/batch", {"events": events, "device_id": "dev_x"}, self.admin)
+            self.assertEqual(st, 200, res)
+            st, _ = self.req("GET", f"/api/v1/timeline/{day}?refresh=1", token=self.admin)
+            self.assertEqual(st, 200)
+            self.req("PUT", "/api/v1/plan-context", {
+                "generated_at": day + "T08:00:00+08:00", "source": "obsidian-plugin",
+                "summary": {"total": 3, "open": 2, "done": 1, "overdue": 1, "today": 0, "upcoming_7d": 0, "high_priority_open": 1},
+                "tasks": [
+                    {"id": "tsk_overdue", "title": "写周报", "project": "工作", "priority": "high", "scheduled": None,
+                     "due": overdue_due, "scheduled_time": None, "due_time": None, "tags": [], "done": False, "overdue": True},
+                    {"id": "tsk_open", "title": "整理读书笔记", "project": None, "priority": "medium", "scheduled": None,
+                     "due": None, "scheduled_time": None, "due_time": None, "tags": ["阅读"], "done": False, "overdue": False},
+                    {"id": "tsk_done", "title": "已完成任务", "project": None, "priority": None, "scheduled": None,
+                     "due": None, "scheduled_time": None, "due_time": None, "tags": [], "done": True, "overdue": False},
+                ],
+                "projects": ["工作"], "tags": ["阅读"],
+            }, self.admin)
+            self.req("PUT", "/api/v1/reminders", {
+                "window_start": day + "T00:00:00+08:00", "window_end": day + "T23:59:59+08:00",
+                "items": [{"id": "tsk_overdue:due", "task_id": "tsk_overdue", "kind": "due",
+                           "at": overdue_due + "T18:00:00+08:00", "title": "写周报"}],
+            }, self.admin)
+
+            # 1) Agent 上下文：汇总计划/提醒/时间轴/近 7 天，且不泄露敏感内容
+            st, ctx = self.req("GET", f"/api/v1/agent/context?date={day}", token=agent)
+            self.assertEqual(st, 200, ctx)
+            self.assertEqual(ctx["date"], day)
+            self.assertEqual(ctx["plan_context"]["tasks"][0]["id"], "tsk_overdue")
+            self.assertEqual(ctx["reminders"]["items"][0]["task_id"], "tsk_overdue")
+            self.assertEqual(ctx["timeline"]["summary"]["sleep_minutes"], 330)
+            kinds = {i["kind"] for i in ctx["timeline"]["items"]}
+            self.assertIn("voice", kinds)
+            self.assertIn("notification", kinds)
+            self.assertEqual(len(ctx["recent_days"]), 7)
+            self.assertEqual(ctx["recent_days"][-1]["date"], day)
+            self.assertTrue(ctx["recent_days"][-1]["available"])
+            self.assertEqual(ctx["pending_proposals"], 0)
+            raw_ctx = json.dumps(ctx, ensure_ascii=False)
+            for secret in ("秘密转写摘要", "秘密转写全文", "13800138000", "私密通知正文", "22.54321", "114.05787"):
+                self.assertNotIn(secret, raw_ctx)
+            self.assertNotIn('"transcript"', raw_ctx)
+            self.assertNotIn('"lat"', raw_ctx)
+            self.assertNotIn('"lon"', raw_ctx)
+
+            # 2) 提案校验：鉴权、敏感字段、类型/字段白名单
+            self.assertEqual(self.req("POST", "/api/v1/agent/proposals", {"kind": "advice"}, None)[0], 401)
+            base_prop = {"task_id": "tsk_overdue", "title": "改期周报",
+                         "rationale": "昨天睡眠不足，安排今天上午处理。", "evidence": ["task:tsk_overdue", "timeline:sleep_minutes"]}
+            st, _ = self.req("POST", "/api/v1/agent/proposals", {**base_prop, "kind": "reschedule",
+                                                              "patch": {"scheduled": day}}, None)
+            self.assertEqual(st, 401)
+            st, err = self.req("POST", "/api/v1/agent/proposals", {**base_prop, "kind": "unknown", "patch": {}}, agent)
+            self.assertEqual(st, 400)
+            self.assertEqual(err["error"]["code"], "invalid_request")
+            no_task = {k: v for k, v in base_prop.items() if k != "task_id"}
+            st, _ = self.req("POST", "/api/v1/agent/proposals", {**no_task, "kind": "reschedule",
+                                                               "patch": {"scheduled": day}}, agent)
+            self.assertEqual(st, 400)
+            bad_patch = {**base_prop, "kind": "reschedule", "patch": {"scheduled": day, "notes": "不允许"}}
+            st, _ = self.req("POST", "/api/v1/agent/proposals", bad_patch, agent)
+            self.assertEqual(st, 400)
+            bad_kind_patch = {**base_prop, "kind": "prioritize", "patch": {"scheduled": day}}
+            st, _ = self.req("POST", "/api/v1/agent/proposals", bad_kind_patch, agent)
+            self.assertEqual(st, 400)
+            bad_sensitive = {**base_prop, "kind": "reschedule", "patch": {"scheduled": day}, "lat": 22.5}
+            st, _ = self.req("POST", "/api/v1/agent/proposals", bad_sensitive, agent)
+            self.assertEqual(st, 400)
+            st, _ = self.req("POST", "/api/v1/agent/proposals", {
+                "kind": "create_task", "title": "新建", "rationale": "缺少 patch.title", "evidence": ["x"], "patch": {"scheduled": day}}, agent)
+            self.assertEqual(st, 400)
+            st, _ = self.req("POST", "/api/v1/agent/proposals", {
+                "kind": "advice", "title": "建议", "rationale": "advice 不应带 patch", "evidence": ["x"], "patch": {"priority": "high"}}, agent)
+            self.assertEqual(st, 400)
+            st, _ = self.req("POST", "/api/v1/agent/proposals", {**base_prop, "kind": "reschedule",
+                                                               "patch": {"scheduled": "2026/12/19"}}, agent)
+            self.assertEqual(st, 400)
+
+            # 3) 创建 + 内容指纹幂等
+            reschedule_payload = {**base_prop, "kind": "reschedule", "patch": {"scheduled": day, "due": day}}
+            st, created = self.req("POST", "/api/v1/agent/proposals", reschedule_payload, agent)
+            self.assertEqual(st, 200, created)
+            self.assertFalse(created["deduped"])
+            p1 = created["proposal"]
+            self.assertTrue(p1["id"].startswith("prop_"))
+            self.assertEqual(p1["status"], "pending")
+            self.assertEqual(p1["source"], "agent")
+            self.assertEqual(p1["patch"], {"scheduled": day, "due": day})
+            st, dup = self.req("POST", "/api/v1/agent/proposals", reschedule_payload, agent)
+            self.assertEqual(st, 200, dup)
+            self.assertTrue(dup["deduped"])
+            self.assertEqual(dup["proposal"]["id"], p1["id"])
+            st, created2 = self.req("POST", "/api/v1/agent/proposals", {
+                "kind": "prioritize", "task_id": "tsk_open", "title": "提高读书笔记优先级",
+                "rationale": "本周阅读目标落后。", "evidence": ["task:tsk_open"], "patch": {"priority": "high"}}, agent)
+            self.assertEqual(st, 200, created2)
+            p2 = created2["proposal"]
+            st, created3 = self.req("POST", "/api/v1/agent/proposals", {
+                "kind": "create_task", "title": "整理周报模板", "rationale": "每周重复，先建模板。",
+                "evidence": ["timeline:task-1"], "patch": {"title": "整理周报模板", "scheduled": day, "priority": "medium", "tags": ["工作"]}}, agent)
+            self.assertEqual(st, 200, created3)
+            p3 = created3["proposal"]
+            advice_payload = {"kind": "advice", "title": "上午先做轻量任务",
+                              "rationale": "昨晚睡眠不足 6 小时。", "evidence": ["timeline:sleep_minutes"]}
+            st, created4 = self.req("POST", "/api/v1/agent/proposals", advice_payload, agent)
+            self.assertEqual(st, 200, created4)
+            p4 = created4["proposal"]
+            st, dup_advice = self.req("POST", "/api/v1/agent/proposals", advice_payload, agent)
+            self.assertTrue(dup_advice["deduped"])
+            self.assertEqual(dup_advice["proposal"]["id"], p4["id"])
+
+            st, listed = self.req("GET", "/api/v1/agent/proposals?status=pending", token=agent)
+            self.assertEqual(st, 200, listed)
+            self.assertEqual(listed["counts"]["pending"], 4)
+            self.assertEqual({p["id"] for p in listed["proposals"]}, {p1["id"], p2["id"], p3["id"], p4["id"]})
+
+            # 4) 决策状态机 + 审计
+            st, bad = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "maybe"}, agent)
+            self.assertEqual(st, 400)
+            self.assertEqual(self.req("POST", "/api/v1/agent/proposals/prop_deadbeef/decision",
+                                      {"decision": "applied"}, agent)[0], 404)
+            st, dec = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "applied", "note": "已写入"}, agent)
+            self.assertEqual(st, 200, dec)
+            self.assertEqual(dec["proposal"]["status"], "applied")
+            self.assertIsNotNone(dec["proposal"]["decided_at"])
+            self.assertEqual(dec["proposal"]["decision_note"], "已写入")
+            st, again = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "applied"}, agent)
+            self.assertEqual(st, 200)
+            self.assertEqual(again["proposal"]["status"], "applied")
+            st, conflict = self.req("POST", f"/api/v1/agent/proposals/{p1['id']}/decision", {"decision": "rejected"}, agent)
+            self.assertEqual(st, 409)
+            self.assertEqual(conflict["error"]["code"], "already_decided")
+            st, rej = self.req("POST", f"/api/v1/agent/proposals/{p2['id']}/decision", {"decision": "rejected"}, agent)
+            self.assertEqual(st, 200)
+            self.assertEqual(rej["proposal"]["status"], "rejected")
+            with self.hub._connect() as conn:
+                actions = [r["action"] for r in conn.execute("SELECT action FROM audit WHERE action LIKE 'agent.%'").fetchall()]
+            self.assertIn("agent.proposal.create", actions)
+            self.assertIn("agent.proposal.applied", actions)
+            self.assertIn("agent.proposal.rejected", actions)
+
+            # 5) 过期与待处理上限
+            st, exp_created = self.req("POST", "/api/v1/agent/proposals", {
+                "kind": "advice", "title": "即将过期的建议", "rationale": "用于过期测试。", "evidence": ["test:expire"]}, agent)
+            self.assertEqual(st, 200, exp_created)
+            exp_id = exp_created["proposal"]["id"]
+            with self.hub._connect() as conn:
+                conn.execute("UPDATE agent_proposals SET expires_at=? WHERE id=?",
+                             ((datetime.now() - timedelta(days=1)).isoformat(timespec="seconds"), exp_id))
+            st, listed = self.req("GET", "/api/v1/agent/proposals?status=pending", token=agent)
+            self.assertEqual(st, 200)
+            self.assertNotIn(exp_id, {p["id"] for p in listed["proposals"]})
+            self.assertGreaterEqual(listed["counts"]["expired"], 1)
+            st, err = self.req("POST", f"/api/v1/agent/proposals/{exp_id}/decision", {"decision": "applied"}, agent)
+            self.assertEqual(st, 409)
+            self.assertEqual(err["error"]["code"], "proposal_expired")
+            old_cap = pfc_hub.AGENT_MAX_PENDING
+            try:
+                pfc_hub.AGENT_MAX_PENDING = 3  # 当前 pending：p3、p4 共 2 条
+                st, cap_prop = self.req("POST", "/api/v1/agent/proposals", {
+                    "kind": "advice", "title": "第三条待确认", "rationale": "占满上限。", "evidence": ["test:cap"]}, agent)
+                self.assertEqual(st, 200, cap_prop)
+                st, capped = self.req("POST", "/api/v1/agent/proposals", {
+                    "kind": "advice", "title": "第四条待确认", "rationale": "应被上限拒绝。", "evidence": ["test:cap"]}, agent)
+                self.assertEqual(st, 429, capped)
+                self.assertEqual(capped["error"]["code"], "too_many_pending")
+            finally:
+                pfc_hub.AGENT_MAX_PENDING = old_cap
+
+            # 6) 规则 day-plan：生成可去重、走同一提案箱
+            with self.hub._connect() as conn:
+                conn.execute("DELETE FROM agent_proposals")
+            st, plan = self.req("POST", "/api/v1/agent/day-plan", {"date": day}, agent)
+            self.assertEqual(st, 200, plan)
+            self.assertEqual(plan["created"], 3, plan)
+            self.assertEqual(plan["deduped"], 0)
+            by_kind = {}
+            for p in plan["proposals"]:
+                by_kind.setdefault(p["kind"], []).append(p)
+                self.assertEqual(p["source"], "rule")
+            self.assertEqual(len(by_kind.get("reschedule", [])), 2)
+            overdue_prop = next(p for p in by_kind["reschedule"] if p["task_id"] == "tsk_overdue")
+            self.assertEqual(overdue_prop["patch"], {"scheduled": day, "due": day})
+            open_prop = next(p for p in by_kind["reschedule"] if p["task_id"] == "tsk_open")
+            self.assertEqual(open_prop["patch"], {"scheduled": day})
+            self.assertEqual(len(by_kind.get("advice", [])), 1)
+            st, plan2 = self.req("POST", "/api/v1/agent/day-plan", {"date": day}, agent)
+            self.assertEqual(st, 200, plan2)
+            self.assertEqual(plan2["created"], 0)
+            self.assertEqual(plan2["deduped"], 3)
+
+            # 7) 云端重置清理提案
+            st, reset = self.req("POST", "/api/v1/admin/reset", {"scope": "data"}, self.admin)
+            self.assertEqual(st, 200, reset)
+            self.assertGreaterEqual(reset["removed"]["agent_proposals"], 3)
+            with self.hub._connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM agent_proposals").fetchone()["n"], 0)
+
 class MifitAdapterTests(unittest.TestCase):
     """非 demo 模式下，用假 mifit 桥验证二维码登录状态机与导出入库。"""
 
@@ -918,6 +1145,7 @@ class MifitAdapterTests(unittest.TestCase):
         st, leg = self.req("POST", "/api/v1/web/login", {"username": "legacy", "password": "LegacyPass-1"})
         self.assertEqual(st, 200, leg)
         self.assertEqual(leg["username"], "legacy")
+
 
 
 FAKE_BRIDGE = r'''
