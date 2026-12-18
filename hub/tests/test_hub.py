@@ -1365,6 +1365,166 @@ class HubApiTests(unittest.TestCase):
                     conn.execute("DELETE FROM agent_proposals")
                     conn.execute("DELETE FROM plan_context")
 
+    def test_28_day_budget_and_capacity_aware_day_plan(self):
+        """时间预算：合并日程占用、任务估时、无估时按 30 分钟、环境变量容量、上下文/状态暴露与排满降级。"""
+        day = datetime.now().date().isoformat()
+        overdue_d1 = (datetime.now().date() - timedelta(days=3)).isoformat()
+        overdue_d2 = (datetime.now().date() - timedelta(days=2)).isoformat()
+        tz = pfc_hub.local_tz()
+
+        def iso_at(hhmm: str) -> str:
+            h, m = [int(x) for x in hhmm.split(":")]
+            return datetime.fromisoformat(f"{day}T{h:02d}:{m:02d}:00").replace(tzinfo=tz).isoformat(timespec="seconds")
+
+        now_iso = datetime.now(tz).isoformat(timespec="seconds")
+        calendar_items = [
+            {"id": "cal_1", "kind": "calendar", "start": iso_at("09:00"), "end": iso_at("10:30"), "title": "评审会"},
+            {"id": "cal_2", "kind": "calendar", "start": iso_at("10:00"), "end": iso_at("11:00"), "title": "重叠会议"},
+            {"id": "cal_3", "kind": "calendar", "start": iso_at("14:00"), "end": iso_at("15:00"), "title": "复盘会"},
+            {"id": "task_item", "kind": "task", "start": iso_at("16:00"), "end": iso_at("18:00"), "title": "非日程不计入固定占用"},
+        ]
+        payload = {
+            "date": day,
+            "generated_at": now_iso,
+            "next_refresh_at": (datetime.now(tz) + timedelta(hours=1)).isoformat(timespec="seconds"),
+            "summary": {"aggregation_version": pfc_hub.TIMELINE_AGG_VERSION},
+            "items": calendar_items,
+            "gaps": [],
+        }
+        with self.hub._connect() as conn:
+            for table in ("agent_proposals", "plan_context", "profile_context", "agent_runs"):
+                conn.execute(f"DELETE FROM {table}")
+            conn.execute("DELETE FROM timeline_days WHERE date=?", (day,))
+            conn.execute(
+                "INSERT OR REPLACE INTO timeline_days(date, generated_at, payload_json, stale, error) VALUES (?,?,?,0,NULL)",
+                (day, now_iso, json.dumps(payload, ensure_ascii=False)),
+            )
+
+        # 直接校验：重叠日程区间合并去重 = 90 + 30 + 60 = 180 分钟；缺 end 的 duration_minutes 可回退
+        self.assertEqual(pfc_hub.calendar_busy_minutes(calendar_items), 180)
+        self.assertEqual(pfc_hub.calendar_busy_minutes([
+            {"kind": "calendar", "start": iso_at("09:00"), "duration_minutes": 45},
+        ]), 45)
+        self.assertEqual(pfc_hub.task_estimate_minutes({"time_estimate": 90}), 90)
+        self.assertIsNone(pfc_hub.task_estimate_minutes({"time_estimate": 0}))
+        self.assertIsNone(pfc_hub.task_estimate_minutes({"time_estimate": "90"}))
+
+        old_cap = os.environ.get(pfc_hub.AGENT_DAY_CAPACITY_ENV)
+        os.environ[pfc_hub.AGENT_DAY_CAPACITY_ENV] = "360"
+        try:
+            self.assertEqual(pfc_hub.day_capacity_minutes(), 360)
+            os.environ[pfc_hub.AGENT_DAY_CAPACITY_ENV] = "10"
+            self.assertEqual(pfc_hub.day_capacity_minutes(), 480, "超出 60–1440 时回退默认 480")
+            os.environ[pfc_hub.AGENT_DAY_CAPACITY_ENV] = "360"
+
+            st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+            self.assertEqual(st, 200, code_body)
+            st, agent_dev = self.req("POST", "/api/v1/pair/redeem", {
+                "code": code_body["code"], "device_name": "预算测试 Agent", "source": "agent"})
+            self.assertEqual(st, 200, agent_dev)
+            agent = agent_dev["device_token"]
+            st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+            self.assertEqual(st, 200, code_body)
+            st, obs_dev = self.req("POST", "/api/v1/pair/redeem", {
+                "code": code_body["code"], "device_name": "预算测试 Obsidian", "source": "obsidian"})
+            self.assertEqual(st, 200, obs_dev)
+            obs = obs_dev["device_token"]
+
+            # 无 plan_context 时状态不臆造预算
+            st, status0 = self.req("GET", f"/api/v1/agent/status?date={day}", token=agent)
+            self.assertEqual(st, 200, status0)
+            self.assertIsNone(status0["day_budget"])
+
+            plan = {
+                "generated_at": now_iso, "source": "obsidian-plugin",
+                "summary": {"total": 6, "open": 5, "done": 1, "overdue": 2, "today": 2, "upcoming_7d": 0,
+                            "high_priority_open": 1},
+                "tasks": [
+                    {"id": "t_today", "title": "今日评审", "project": "PFC", "priority": "high",
+                     "scheduled": day, "due": None, "scheduled_time": "09:00", "due_time": None,
+                     "tags": [], "done": False, "overdue": False, "time_estimate": 60},
+                    {"id": "t_due_today", "title": "今天截止的未估时任务", "project": None, "priority": "medium",
+                     "scheduled": None, "due": day, "scheduled_time": None, "due_time": "18:00",
+                     "tags": [], "done": False, "overdue": False, "time_estimate": None},
+                    {"id": "t_overdue_fit", "title": "逾期小任务", "project": "PFC", "priority": "high",
+                     "scheduled": None, "due": overdue_d1, "scheduled_time": None, "due_time": None,
+                     "tags": [], "done": False, "overdue": True, "time_estimate": 60},
+                    {"id": "t_overdue_big", "title": "逾期大任务", "project": "PFC", "priority": "medium",
+                     "scheduled": None, "due": overdue_d2, "scheduled_time": None, "due_time": None,
+                     "tags": [], "done": False, "overdue": True, "time_estimate": 90},
+                    {"id": "t_unsched_small", "title": "未排期小任务", "project": None, "priority": "low",
+                     "scheduled": None, "due": None, "scheduled_time": None, "due_time": None,
+                     "tags": [], "done": False, "overdue": False, "time_estimate": 30},
+                    {"id": "t_done", "title": "已完成的今日任务", "project": None, "priority": "low",
+                     "scheduled": day, "due": None, "scheduled_time": None, "due_time": None,
+                     "tags": [], "done": True, "overdue": False, "time_estimate": 120},
+                ],
+                "projects": ["PFC"], "tags": [],
+            }
+            st, body = self.req("PUT", "/api/v1/plan-context", plan, obs)
+            self.assertEqual(st, 200, body)
+
+            expected_budget = {
+                "date": day,
+                "capacity_minutes": 360,
+                "calendar_minutes": 180,
+                "scheduled_task_minutes": 90,
+                "scheduled_task_count": 2,
+                "untimed_scheduled_tasks": 1,
+                "remaining_minutes": 90,
+                "overdue_open_minutes": 150,
+                "unscheduled_open_minutes": 30,
+                "untimed_open_tasks": 1,
+                "default_task_minutes": 30,
+            }
+            st, ctx = self.req("GET", f"/api/v1/agent/context?date={day}", token=agent)
+            self.assertEqual(st, 200, ctx)
+            self.assertEqual(ctx["day_budget"], expected_budget)
+            self.assertEqual(ctx["plan_context"]["tasks"][0]["time_estimate"], 60)
+            self.assertEqual(ctx["plan_context"]["tasks"][1]["time_estimate"], None)
+            st, status = self.req("GET", f"/api/v1/agent/status?date={day}", token=agent)
+            self.assertEqual(st, 200, status)
+            self.assertEqual(status["day_budget"], expected_budget)
+
+            # 规则 day-plan：360 - 180 - 90 = 剩余 90；逾期小任务 60 放得下，逾期大任务 90 放不下 → 顺延建议
+            st, plan_res = self.req("POST", "/api/v1/agent/day-plan", {"date": day}, agent)
+            self.assertEqual(st, 200, plan_res)
+            props = plan_res["proposals"]
+            reschedules = [p for p in props if p["kind"] == "reschedule"]
+            self.assertEqual([p["task_id"] for p in reschedules], ["t_overdue_fit"], props)
+            fit = reschedules[0]
+            self.assertEqual(fit["patch"], {"scheduled": day, "due": day})
+            self.assertIn("当前剩余约 1 小时 30 分", fit["rationale"])
+            self.assertIn("该任务预计约 1 小时", fit["rationale"])
+            self.assertIn("day_budget:remaining", fit["evidence"])
+            self.assertIn("timeline:calendar_minutes", fit["evidence"])
+            self.assertIn("day_budget:scheduled_tasks", fit["evidence"])
+            capacity_advice = next((p for p in props if p["kind"] == "advice" and "时间预算不足" in p["title"]), None)
+            self.assertIsNotNone(capacity_advice, props)
+            self.assertIn("今日可用预算约 6 小时", capacity_advice["rationale"])
+            self.assertIn("逾期大任务", capacity_advice["rationale"])
+            self.assertIn("无法放进今天剩余预算", capacity_advice["rationale"])
+            self.assertIn("建议顺延到明天", capacity_advice["rationale"])
+            self.assertIn("day_budget:remaining", capacity_advice["evidence"])
+            self.assertNotIn("t_overdue_big", {p.get("task_id") for p in reschedules})
+            self.assertNotIn("t_unsched_small", {p.get("task_id") for p in props}, "今天已有已排任务，不再推荐新任务")
+
+            # 清理 plan_context 后状态回到 null
+            with self.hub._connect() as conn:
+                conn.execute("DELETE FROM plan_context")
+            st, status_after = self.req("GET", f"/api/v1/agent/status?date={day}", token=agent)
+            self.assertEqual(st, 200, status_after)
+            self.assertIsNone(status_after["day_budget"])
+        finally:
+            if old_cap is None:
+                os.environ.pop(pfc_hub.AGENT_DAY_CAPACITY_ENV, None)
+            else:
+                os.environ[pfc_hub.AGENT_DAY_CAPACITY_ENV] = old_cap
+            with self.hub._connect() as conn:
+                conn.execute("DELETE FROM timeline_days WHERE date=?", (day,))
+                for table in ("agent_proposals", "plan_context", "profile_context", "agent_runs"):
+                    conn.execute(f"DELETE FROM {table}")
+
 class MifitAdapterTests(unittest.TestCase):
     """非 demo 模式下，用假 mifit 桥验证二维码登录状态机与导出入库。"""
 

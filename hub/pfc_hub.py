@@ -15,6 +15,7 @@ import hashlib
 from contextlib import closing, contextmanager
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -64,6 +65,9 @@ AGENT_DEFAULT_TTL_DAYS = 7
 AGENT_PLAN_DEFAULT_HOUR = 6
 AGENT_PLAN_DEFAULT_MINUTE = 30
 AGENT_AUTO_PLAN_KIND = "auto_day_plan"
+AGENT_DEFAULT_TASK_MINUTES = 30
+AGENT_DAY_CAPACITY_DEFAULT_MINUTES = 480
+AGENT_DAY_CAPACITY_ENV = "PFC_DAY_CAPACITY_MINUTES"
 AGENT_FORBIDDEN_RAW = ("\"lat\"", "\"lon\"", "\"transcript\"", "\"coordinates\"", "\"body\"", "\"audio\"")
 PROFILE_MAX_DOCS = 10
 PROFILE_MAX_SECTIONS = 12
@@ -89,6 +93,126 @@ def parse_dt(value: str) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=local_tz())
     return dt.astimezone(local_tz())
+
+
+def day_capacity_minutes() -> int:
+    """每日可安排专注时间预算（分钟）：默认 480，可用 PFC_DAY_CAPACITY_MINUTES 在 60–1440 调整。"""
+    raw = os.environ.get(AGENT_DAY_CAPACITY_ENV)
+    if raw is not None and str(raw).strip() != "":
+        try:
+            val = int(str(raw).strip())
+            if 60 <= val <= 1440:
+                return val
+        except (TypeError, ValueError):
+            pass
+    return AGENT_DAY_CAPACITY_DEFAULT_MINUTES
+
+
+def task_estimate_minutes(task: Any) -> int | None:
+    """从 plan_context 任务读取有效估时（1–1440 分钟）；缺失/非法返回 None。"""
+    if not isinstance(task, dict):
+        return None
+    raw = task.get("time_estimate")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if not math.isfinite(float(raw)):
+        return None
+    minutes = int(round(float(raw)))
+    return minutes if 1 <= minutes <= 1440 else None
+
+
+def calendar_busy_minutes(items: Any) -> int:
+    """合并当天时间轴 calendar 条目的时间区间，返回去重后的固定日程占用分钟数。"""
+    if not isinstance(items, list):
+        return 0
+    intervals: list[tuple[float, float]] = []
+    for item in items:
+        if not isinstance(item, dict) or str(item.get("kind") or "") != "calendar":
+            continue
+        start = end = None
+        try:
+            start = parse_dt(item.get("start")).timestamp()
+        except Exception:
+            start = None
+        try:
+            end = parse_dt(item.get("end")).timestamp()
+        except Exception:
+            end = None
+        if start is not None and end is not None and end > start:
+            intervals.append((start, end))
+            continue
+        dur = item.get("duration_minutes")
+        if start is not None and isinstance(dur, (int, float)) and not isinstance(dur, bool) and dur > 0:
+            intervals.append((start, start + float(dur) * 60.0))
+    if not intervals:
+        return 0
+    intervals.sort()
+    total_sec = 0.0
+    cur_start, cur_end = intervals[0]
+    for start, end in intervals[1:]:
+        if start <= cur_end:
+            cur_end = max(cur_end, end)
+        else:
+            total_sec += cur_end - cur_start
+            cur_start, cur_end = start, end
+    total_sec += cur_end - cur_start
+    return int(round(total_sec / 60.0))
+
+
+def compute_day_budget(
+    day: str,
+    timeline: dict[str, Any] | None,
+    plan_context: dict[str, Any] | None,
+    capacity_minutes: int | None = None,
+) -> dict[str, Any]:
+    """计算某日时间预算：固定日程 + 今日已排任务占用后的剩余可安排分钟数。"""
+    capacity = capacity_minutes if isinstance(capacity_minutes, int) and 60 <= capacity_minutes <= 1440 else day_capacity_minutes()
+    items = timeline.get("items") if isinstance(timeline, dict) else []
+    calendar_minutes = calendar_busy_minutes(items)
+    raw_tasks = plan_context.get("tasks") if isinstance(plan_context, dict) else None
+    tasks = [
+        t for t in (raw_tasks if isinstance(raw_tasks, list) else [])
+        if isinstance(t, dict) and not t.get("done") and t.get("id") and t.get("title")
+    ]
+    scheduled_task_minutes = 0
+    scheduled_task_count = 0
+    untimed_scheduled_tasks = 0
+    overdue_open_minutes = 0
+    unscheduled_open_minutes = 0
+    untimed_open_tasks = 0
+    seen_today: set[str] = set()
+    for task in tasks:
+        est = task_estimate_minutes(task)
+        effective = est if est is not None else AGENT_DEFAULT_TASK_MINUTES
+        if est is None:
+            untimed_open_tasks += 1
+        tid = str(task.get("id") or "")
+        is_today = str(task.get("scheduled") or "") == day or str(task.get("due") or "") == day
+        if is_today and tid not in seen_today:
+            seen_today.add(tid)
+            scheduled_task_minutes += effective
+            scheduled_task_count += 1
+            if est is None:
+                untimed_scheduled_tasks += 1
+        due = str(task.get("due") or "")
+        if (due and due < day) or bool(task.get("overdue")):
+            overdue_open_minutes += effective
+        if not task.get("scheduled") and not task.get("due"):
+            unscheduled_open_minutes += effective
+    remaining = max(0, capacity - calendar_minutes - scheduled_task_minutes)
+    return {
+        "date": day,
+        "capacity_minutes": capacity,
+        "calendar_minutes": calendar_minutes,
+        "scheduled_task_minutes": scheduled_task_minutes,
+        "scheduled_task_count": scheduled_task_count,
+        "untimed_scheduled_tasks": untimed_scheduled_tasks,
+        "remaining_minutes": remaining,
+        "overdue_open_minutes": overdue_open_minutes,
+        "unscheduled_open_minutes": unscheduled_open_minutes,
+        "untimed_open_tasks": untimed_open_tasks,
+        "default_task_minutes": AGENT_DEFAULT_TASK_MINUTES,
+    }
 
 
 def date_of(value: str) -> str:
@@ -2628,8 +2752,9 @@ class PfcHub:
                 "gaps": gaps,
             },
             "recent_days": recent_days,
+            "day_budget": compute_day_budget(day, tl, plan_context),
             "pending_proposals": pending,
-            "privacy_note": "仅提供计划摘要、提醒、时间轴摘要与统计、PFC/user 画像摘要与提案决策反馈；不含坐标、录音转写、通知正文与任务备注。Agent 只能提交提案，由用户在插件确认后写入 Markdown。",
+            "privacy_note": "仅提供计划摘要、提醒、时间轴摘要与统计、PFC/user 画像摘要、提案决策反馈与时间预算摘要；不含坐标、录音转写、通知正文与任务备注。Agent 只能提交提案，由用户在插件确认后写入 Markdown。",
         }
 
     @staticmethod
@@ -2762,12 +2887,71 @@ class PfcHub:
         completion_pct = int(round((completion_rate or 0) * 100))
         overdue_limit = 2 if low_completion else 3
 
+        budget = context.get("day_budget") if isinstance(context.get("day_budget"), dict) else {}
+
+        def _budget_int(key: str, fallback: int = 0) -> int:
+            val = budget.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                return int(round(val))
+            return fallback
+
+        capacity_minutes = _budget_int("capacity_minutes", day_capacity_minutes())
+        calendar_minutes = _budget_int("calendar_minutes", 0)
+        scheduled_task_minutes = _budget_int("scheduled_task_minutes", 0)
+        budget_remaining = _budget_int(
+            "remaining_minutes",
+            max(0, capacity_minutes - calendar_minutes - scheduled_task_minutes),
+        )
+
+        def _task_minutes(task: dict[str, Any]) -> int:
+            est = task_estimate_minutes(task)
+            return est if est is not None else AGENT_DEFAULT_TASK_MINUTES
+
+        def _budget_evidence() -> list[str]:
+            ev = ["day_budget:remaining"]
+            if calendar_minutes > 0:
+                ev.append("timeline:calendar_minutes")
+            if scheduled_task_minutes > 0:
+                ev.append("day_budget:scheduled_tasks")
+            return ev
+
+        def _budget_rationale(est: int, remaining_minutes: int, already_today: bool = False) -> str:
+            bits = []
+            if calendar_minutes > 0:
+                bits.append(f"日程占用约 {fmt_minutes(calendar_minutes)}")
+            if scheduled_task_minutes > 0:
+                bits.append(f"今日已排任务约 {fmt_minutes(scheduled_task_minutes)}")
+            occupied = f"（{'，'.join(bits)}）" if bits else ""
+            if already_today:
+                return f"今日可用预算约 {fmt_minutes(capacity_minutes)}{occupied}，该任务已在今日安排中，不重复占用预算。"
+            return (
+                f"今日可用预算约 {fmt_minutes(capacity_minutes)}{occupied}，"
+                f"当前剩余约 {fmt_minutes(remaining_minutes)}，该任务预计约 {fmt_minutes(est)}。"
+            )
+
         specs: list[dict[str, Any]] = []
         picked: set[str] = set()
+        capacity_skips: list[dict[str, Any]] = []
+        capacity_skip_count = 0
+
+        def note_capacity_skip(task: dict[str, Any], est: int) -> None:
+            nonlocal capacity_skip_count
+            capacity_skip_count += 1
+            if len(capacity_skips) < 2:
+                capacity_skips.append({"title": agent_text(task.get("title"), 18), "minutes": est})
+
         overdue = [t for t in tasks if (t.get("due") and str(t.get("due")) < day) or bool(t.get("overdue"))]
         overdue_ids = {str(t.get("id")) for t in overdue}
         for task in sorted(overdue, key=task_key)[:overdue_limit]:
             tid = str(task["id"])
+            est = _task_minutes(task)
+            already_today = str(task.get("scheduled") or "") == day or str(task.get("due") or "") == day
+            consume = 0 if already_today else est
+            if consume > budget_remaining:
+                note_capacity_skip(task, est)
+                continue
+            rem_before = budget_remaining
+            budget_remaining = rem_before - consume
             picked.add(tid)
             patch: dict[str, Any] = {"scheduled": day}
             due = str(task.get("due") or "")
@@ -2786,20 +2970,31 @@ class PfcHub:
                 )
             else:
                 rationale = f"该任务{'、'.join(reason_bits) or '仍未完成'}，已逾期；结合今天的计划，建议优先安排到今天处理。"
+            rationale += _budget_rationale(est, rem_before, already_today=already_today)
             spec = {
                 "kind": "reschedule",
                 "task_id": tid,
                 "title": f"把逾期任务「{short_title}」安排到今天",
                 "rationale": rationale,
-                "evidence": [f"task:{tid}"] + ([f"due:{due}"] if due else []),
+                "evidence": [f"task:{tid}"] + ([f"due:{due}"] if due else []) + _budget_evidence(),
                 "patch": patch,
             }
             specs.append(with_focus(spec, task))
         scheduled_today = any(str(t.get("scheduled") or "") == day or str(t.get("due") or "") == day for t in tasks)
         if tasks and not scheduled_today:
             candidates = [t for t in tasks if str(t["id"]) not in picked and str(t["id"]) not in overdue_ids]
-            for task in sorted(candidates, key=lambda t: task_key(t, use_focus_first=True))[:2]:
+            recommended = 0
+            for task in sorted(candidates, key=lambda t: task_key(t, use_focus_first=True)):
+                if recommended >= 2:
+                    break
                 tid = str(task["id"])
+                est = _task_minutes(task)
+                if est > budget_remaining:
+                    note_capacity_skip(task, est)
+                    continue
+                rem_before = budget_remaining
+                budget_remaining = rem_before - est
+                recommended += 1
                 picked.add(tid)
                 short_title = agent_text(task.get("title"), 40)
                 due = str(task.get("due") or "")
@@ -2808,11 +3003,32 @@ class PfcHub:
                     "kind": "reschedule",
                     "task_id": tid,
                     "title": f"今天还没有安排任务：建议先做「{short_title}」",
-                    "rationale": f"今天的计划里还没有任务；该任务{why}，建议安排到今天推进。",
-                    "evidence": [f"task:{tid}"] + ([f"due:{due}"] if due else []),
+                    "rationale": f"今天的计划里还没有任务；该任务{why}，建议安排到今天推进。" + _budget_rationale(est, rem_before),
+                    "evidence": [f"task:{tid}"] + ([f"due:{due}"] if due else []) + _budget_evidence(),
                     "patch": {"scheduled": day},
                 }
                 specs.append(with_focus(spec, task))
+        if capacity_skip_count > 0:
+            skip_names = "、".join(
+                f"「{s['title']}」约 {fmt_minutes(s['minutes'])}" for s in capacity_skips
+            )
+            if capacity_skip_count > len(capacity_skips):
+                skip_names += f" 等共 {capacity_skip_count} 项"
+            occ_bits = []
+            if calendar_minutes > 0:
+                occ_bits.append(f"日程占用约 {fmt_minutes(calendar_minutes)}")
+            if scheduled_task_minutes > 0:
+                occ_bits.append(f"今日已排任务约 {fmt_minutes(scheduled_task_minutes)}")
+            occ = f"（{'，'.join(occ_bits)}）" if occ_bits else ""
+            specs.append({
+                "kind": "advice",
+                "title": "今日时间预算不足，未把更多任务排进今天",
+                "rationale": (
+                    f"今日可用预算约 {fmt_minutes(capacity_minutes)}{occ}，安排后剩余约 {fmt_minutes(budget_remaining)}；"
+                    f"{skip_names}无法放进今天剩余预算，建议顺延到明天，避免今日清单超载。"
+                ),
+                "evidence": ["day_budget:remaining"] + (["timeline:calendar_minutes"] if calendar_minutes > 0 else []),
+            })
         if low_sleep:
             if sleep_n >= 2 and sleep_avg is not None:
                 last_bits = f"，昨晚约 {fmt_minutes(sleep_last)}" if sleep_last is not None else ""
@@ -2938,6 +3154,11 @@ class PfcHub:
             if today_row is not None or now >= target_today:
                 target_today = target_today + timedelta(days=1)
             next_run_at = target_today.isoformat(timespec="seconds")
+        plan_context = self.get_plan_context()
+        day_budget = (
+            compute_day_budget(day, self.get_timeline(day), plan_context)
+            if isinstance(plan_context, dict) else None
+        )
         return {
             "date": day,
             "enabled": schedule["enabled"],
@@ -2946,6 +3167,7 @@ class PfcHub:
             "today_run": self._agent_run_from_row(row) if row else None,
             "pending_proposals": int(pending or 0),
             "profile": self.profile_context_status(),
+            "day_budget": day_budget,
             "server_time": now_iso(),
         }
 

@@ -202,6 +202,21 @@
 - **`GET /api/v1/agent/status?date=YYYY-MM-DD`**（`admin`/`obsidian`/`agent`/`web` 可读，缺省今天）：先处理过期 pending 提案；返回 `{"date","enabled","schedule":{"enabled","hour","minute","label":"06:30","timezone":"UTC+08:00"},"next_run_at","today_run":{day,kind,trigger,ran_at,created,deduped,limited,proposal_ids}|null,"pending_proposals","profile":{"available":bool,"documents":N,"updated_at":"..."|null},"server_time"}`。`next_run_at` 在关闭时或今天已运行/已过点时取下一次计划时刻；`date` 非法返回 `400 invalid_request`。
 - **插件行为（`src/core/agent-inbox.ts` + `src/core/profile-context.ts` + 时间轴侧栏「Agent 建议」）**：拉取 `pending` 展示 title/rationale/diff/evidence；`buildAgentProposalDiff` 优先用提案 `base` 作为变更前值（旧提案 `base=null` 回退当前任务值）；`findAgentProposalConflict` 比较当前任务值与 `base`（空值、标签顺序归一化），存在冲突时卡片显示警告与「仍然写入 / 拒绝」，普通「接受并写入」被阻止且不写入 Vault，用户点「仍然写入」才应用 patch；写入成功后调用 decision `applied`；「拒绝」不改文件并调用 decision `rejected`；Hub 暂时不可达时保留本地决定并在下次刷新自动重试同步。面板另拉取 `GET /api/v1/agent/proposals?status=applied&limit=5` 显示「最近已应用」区（`reschedule/prioritize` 且有完整 `base` 时才显示「撤销」）：`buildAgentUndoPatch` 生成恢复 `base` 的反向 patch，`assessAgentProposalUndo` 先确认任务存在且当前值仍等于提案写入的 `patch` 值（任务应用后再次被修改或缺失时显示警告并停用自动撤销，不覆盖用户最新修改）；点击撤销后先写 Vault 恢复 `base`，再调用 decision `undone`（同步失败沿用本地决定重试机制）；撤销不改变 pending 计数。时间轴 Agent 面板状态行同时显示画像同步状态（`画像 N 篇` / `画像未同步`）；`PFC/user` 创建/修改/删除后防抖重新构建并推送画像摘要（失败不阻断本地保存）。提案不绑定日期，始终显示全局待处理收件箱。
 
+## 6.3 时间预算感知排期（2026-12-19 增量七，向后兼容）
+
+目标：让规则计划与外部 Agent 在安排待办前看到「今天还剩多少可安排时间」，避免把逾期任务无限塞进已有日程与已排任务的一天。只新增可选字段与计算值，不改数据库结构、不改既有请求必填项。
+
+- **`plan_context.tasks[]` 新增 `time_estimate`**：分钟整数（1–1440）或 `null`；由插件 `Task.timeEstimate` 映射（非正数/缺省输出 `null`），不包含备注、附件、坐标等敏感字段。旧版插件不发送该字段时按 `null` 处理。
+- **`day_budget` 对象**（`GET /api/v1/agent/context` 恒返回对象；`GET /api/v1/agent/status` 在无 `plan_context` 时为 `null`，有计划摘要时返回同一对象）：
+  `{"date","capacity_minutes","calendar_minutes","scheduled_task_minutes","scheduled_task_count","untimed_scheduled_tasks","remaining_minutes","overdue_open_minutes","unscheduled_open_minutes","untimed_open_tasks","default_task_minutes"}`。
+  - `capacity_minutes` 默认 480（8 小时），环境变量 `PFC_DAY_CAPACITY_MINUTES` 可在 60–1440 调整；非法值回退 480。
+  - `calendar_minutes`：合并当天时间轴 `kind=calendar` 条目 `start–end` 区间并去重（缺 `end` 时回退 `duration_minutes`），重叠会议不重复计时。
+  - `scheduled_task_minutes` / `scheduled_task_count`：计划摘要中未完成且 `scheduled==当天` 或 `due==当天` 的任务（同任务只计一次）；有 `time_estimate` 用估时，无估时按 `default_task_minutes`（30）估算；`untimed_scheduled_tasks` 记录其中无估时任务数。
+  - `remaining_minutes = max(0, capacity_minutes - calendar_minutes - scheduled_task_minutes)`。
+  - `overdue_open_minutes`：逾期未完成任务的估算总量（`due < 当天` 或 `overdue=true`）；`unscheduled_open_minutes`：无 `scheduled` 且无 `due` 的未完成任务估算总量；`untimed_open_tasks`：全部未完成任务中无估时的数量。
+- **规则 day-plan 容量约束**：逾期改期按原排序逐条检查剩余预算，任务估时 ≤ 剩余才生成 `reschedule` 并扣减；放不下则跳过；今日无安排时的推荐同样受剩余预算约束（最多 2 条）。若因预算跳过任何任务，追加一条 `advice`（标题「今日时间预算不足，未把更多任务排进今天」），说明可用预算、安排后剩余、哪些任务放不下并建议顺延到明天；相关提案 `evidence` 含 `day_budget:remaining`（有日程占用时加 `timeline:calendar_minutes`，有今日已排任务时加 `day_budget:scheduled_tasks`），`rationale` 写明预算与任务估时。预算充足且任务都放得下时保持原提案数量与行为。
+- **插件展示**：`AgentStatusResponse.day_budget` 可选解析（老 Hub 无字段为 `null` 且隐藏）；时间轴 Agent 面板状态行下方显示 `data-role="tl-agent-budget"`：「今日剩余可安排约 X（日程约 A / 已排任务约 B；N 项今日/未完成任务无估时，按 30 分钟估算）」，并带 `data-remaining-minutes` 属性。
+
 ## 7. 安全与错误码
 
 - 首次 `POST /api/v1/bootstrap` 使用一次 `setup_secret`（env `PFC_SETUP_SECRET`）创建 owner 并返回 admin token，随后返回 `409 already_bootstrapped`。setup 接口关闭。
