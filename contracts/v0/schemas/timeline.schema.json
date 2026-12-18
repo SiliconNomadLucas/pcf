@@ -22,7 +22,8 @@
             "type": "object",
             "properties": {
               "label": { "type": "string" },
-              "value": { "type": "string" }
+              "text": { "type": "string", "description": "该行的展示文案（当前实现使用此字段）" },
+              "value": { "type": "string", "description": "兼容字段，客户端可回退读取" }
             }
           }
         }
