@@ -28,6 +28,7 @@ import {
   buildAgentProposalDiff,
   fetchAgentProposals,
   fetchAgentStatus,
+  findAgentProposalConflict,
   generateAgentDayPlan,
   isAgentProposalExpired,
   submitAgentDecision,
@@ -870,6 +871,10 @@ export class PfcTimelinePanel {
       void this.decideAgent(actionEl.dataset.proposalId || '', 'accept');
       return;
     }
+    if (action === 'tl-agent-force') {
+      void this.decideAgent(actionEl.dataset.proposalId || '', 'accept', true);
+      return;
+    }
     if (action === 'tl-agent-reject') {
       void this.decideAgent(actionEl.dataset.proposalId || '', 'reject');
     }
@@ -1259,7 +1264,7 @@ export class PfcTimelinePanel {
     }
   }
 
-  private async decideAgent(proposalId: string, action: 'accept' | 'reject'): Promise<void> {
+  private async decideAgent(proposalId: string, action: 'accept' | 'reject', force = false): Promise<void> {
     const agent = this.state.agent;
     if (agent.busyId) return;
     const proposal = agent.proposals.find((p) => p.id === proposalId);
@@ -1321,10 +1326,22 @@ export class PfcTimelinePanel {
         const taskId = proposal.task_id || '';
         const task = (taskStore.snapshot?.().tasks ?? []).find((t) => t.pfcId === taskId);
         if (!task) throw new Error('目标任务不存在或已被删除');
+        const conflicts = findAgentProposalConflict(proposal, [task]);
+        if (conflicts.length > 0 && !force) {
+          const detail = conflicts.map((c) => `${c.label}：生成时为 ${c.base}，当前为 ${c.current}`).join('；');
+          this.state.agent = {
+            ...this.state.agent,
+            busyId: '',
+            error: `提案生成后任务已被修改（${detail}），未写入 Vault。请确认后点「仍然写入」或「拒绝」。`,
+            notice: '',
+          };
+          this.renderAgentPanel();
+          return;
+        }
         const patch = proposal.patch as TaskPatch | null;
         if (!patch || Object.keys(patch).length === 0) throw new Error('提案缺少可应用的修改');
         await taskStore.updateTask(taskId, patch);
-        notice = '已应用提案并写入 Vault';
+        notice = force ? '已按你的确认覆盖写入 Vault' : '已应用提案并写入 Vault';
       }
     } catch (err) {
       if (this.state.disposed) return;
@@ -1472,14 +1489,31 @@ export class PfcTimelinePanel {
       if (proposal.evidence.length > 0) {
         item.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-evidence', text: `证据：${proposal.evidence.join('、')}` }));
       }
+      const conflicts = findAgentProposalConflict(proposal, tasks);
+      if (conflicts.length > 0) {
+        const conflictEl = createEl(doc, 'div', {
+          cls: 'pfc-tl-ai-conflict',
+          attrs: { 'data-role': 'tl-agent-conflict' },
+        });
+        conflictEl.appendChild(createEl(doc, 'div', { text: '任务在提案生成后已被修改，直接写入会覆盖你的最新设置：' }));
+        for (const c of conflicts) {
+          conflictEl.appendChild(createEl(doc, 'div', { text: `${c.label}：生成时为 ${c.base}，当前为 ${c.current}` }));
+        }
+        item.appendChild(conflictEl);
+      }
       const row = createEl(doc, 'div', { cls: 'pfc-tl-ai-decision' });
       if (expired) {
         row.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-badge is-expired', text: '已过期' }));
       } else {
+        const hasConflict = conflicts.length > 0;
         const accept = createEl(doc, 'button', {
           cls: 'pfc-tl-btn pfc-tl-btn--sm pfc-tl-btn--primary',
-          text: busy ? '处理中…' : proposal.kind === 'advice' ? '采纳建议' : '接受并写入',
-          attrs: { type: 'button', 'data-action': 'tl-agent-accept', 'data-proposal-id': proposal.id },
+          text: busy ? '处理中…' : proposal.kind === 'advice' ? '采纳建议' : hasConflict ? '仍然写入' : '接受并写入',
+          attrs: {
+            type: 'button',
+            'data-action': hasConflict ? 'tl-agent-force' : 'tl-agent-accept',
+            'data-proposal-id': proposal.id,
+          },
         }) as HTMLButtonElement;
         accept.disabled = Boolean(agent.busyId);
         row.appendChild(accept);
@@ -1496,7 +1530,7 @@ export class PfcTimelinePanel {
     }
     body.appendChild(createEl(doc, 'div', {
       cls: 'pfc-tl-muted pfc-tl-ai-hint',
-      text: 'Agent 只提交提案；接受后由插件写入 Markdown，拒绝则不改任何文件。',
+      text: 'Agent 只提交提案；接受后由插件写入 Markdown，若任务在提案生成后已被修改会先拦截并让你确认。',
     }));
   }
 

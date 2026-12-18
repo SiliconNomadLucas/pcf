@@ -60,6 +60,52 @@ test('Agent 提案核心：解析容错、diff 展示与过期判断', () => {
   assert.equal(inbox.agentSourceLabel('rule'), '规则');
 });
 
+test('Agent 提案基线：解析 base、按基线展示 diff、冲突检测与归一化', () => {
+  const full = inbox.normalizeAgentProposal({
+    id: 'prop_base', kind: 'reschedule', task_id: 't1', title: '改期', rationale: '理由', evidence: ['e1'],
+    patch: { scheduled: '2026-12-19', tags: ['focus'], priority: 'low' },
+    base: { scheduled: null, tags: ['work', 'AI'], priority: 'high', bogus: 'drop', scheduledTime: 'bad' },
+    source: 'rule', created_at: '2026-12-19T06:30:00+08:00', expires_at: FUTURE, status: 'pending',
+  });
+  assert.deepEqual(full.base, { scheduled: null, tags: ['work', 'AI'], priority: 'high' });
+  const legacy = inbox.normalizeAgentProposal({
+    id: 'prop_legacy', kind: 'reschedule', task_id: 't1', title: '旧提案', rationale: '理由', evidence: ['e1'],
+    patch: { scheduled: '2026-12-19' }, source: 'rule', expires_at: FUTURE, status: 'pending',
+  });
+  assert.equal(legacy.base, null);
+
+  const changedTask = {
+    pfcId: 't1', title: '写周报', project: null, priority: 'medium', scheduled: '2026-12-20', due: null,
+    scheduledTime: null, dueTime: null, tags: ['AI', 'work', 'AI'], timeEstimate: 30, done: false,
+  };
+  // diff 使用生成时基线，不随当前任务伪造
+  const diff = inbox.buildAgentProposalDiff(full, [changedTask]);
+  assert.ok(diff.includes('计划日期：未设置 → 2026-12-19'));
+  assert.ok(diff.includes('标签：work、AI → focus'), '基线标签展示按原顺序');
+  assert.ok(diff.includes('优先级：高 → 低'));
+  // 冲突检测：计划日期、优先级冲突；标签集合顺序/重复归一化后不冲突
+  const conflicts = inbox.findAgentProposalConflict(full, [changedTask]);
+  assert.deepEqual(conflicts.map((c) => c.key), ['scheduled', 'priority']);
+  assert.deepEqual(conflicts[0], { key: 'scheduled', label: '计划日期', base: '未设置', current: '2026-12-20' });
+  assert.deepEqual(conflicts[1], { key: 'priority', label: '优先级', base: '高', current: '中' });
+  // 与基线一致（含标签顺序不同）→ 无冲突
+  const same = { ...changedTask, scheduled: null, priority: 'high', tags: ['work', 'AI'] };
+  assert.deepEqual(inbox.findAgentProposalConflict(full, [same]), []);
+  // 空串/undefined 与 null 归一化相等
+  const emptyBase = inbox.normalizeAgentProposal({
+    id: 'p', kind: 'reschedule', task_id: 't1', title: 'x', rationale: 'y', evidence: ['e'],
+    patch: { project: 'PFC' }, base: { project: null }, expires_at: FUTURE, status: 'pending',
+  });
+  assert.deepEqual(inbox.findAgentProposalConflict(emptyBase, [{ ...changedTask, project: '' }]), []);
+  // 旧提案无 base、非改期、任务不存在均不报冲突
+  assert.deepEqual(inbox.findAgentProposalConflict(legacy, [changedTask]), []);
+  assert.deepEqual(inbox.findAgentProposalConflict(full, []), []);
+  const advice = inbox.normalizeAgentProposal({
+    id: 'p2', kind: 'advice', title: '建议', rationale: 'y', evidence: ['e'], base: { scheduled: null }, expires_at: FUTURE, status: 'pending',
+  });
+  assert.deepEqual(inbox.findAgentProposalConflict(advice, [changedTask]), []);
+});
+
 test('Agent 状态核心：解析调度配置与运行记录，请求失败返回 null', async () => {
   assert.equal(inbox.parseAgentStatus(null), null);
   assert.equal(inbox.parseAgentStatus({ date: '2026-12-19' }), null, '缺少 schedule 的对象不是状态响应');
@@ -290,6 +336,99 @@ test('时间轴「Agent 建议」：加载、接受写入、拒绝、同步失�
     assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 1);
     assert.ok(root.querySelector('[data-agent-proposal-id="prop_ddd444"]'));
     assert.match(root.querySelector('[data-role="tl-agent-body"]').textContent, /新建任务：整理周报模板/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (view) await view.onClose();
+    await env.cleanup();
+  }
+});
+
+test('时间轴「Agent 建议」：任务在提案生成后被修改 → 冲突提示阻止普通写入 → 仍然写入成功', async () => {
+  const date = localDate();
+  const env = await openPlugin({
+    files: { 'PFC/Todo.md': '' },
+    pluginData: { hubUrl: 'http://hub.test', hubToken: 'pfc_test_token', hubAutoArchive: false, hubAutoSync: false },
+  });
+  const added = await env.plugin.services.taskStore.addTask({ title: '写周报' });
+  const taskId = added.task.pfcId;
+  // 用户在提案生成后手动把任务改到了很远的日期
+  await env.plugin.services.taskStore.updateTask(taskId, { scheduled: '2099-12-25' });
+  const timeline = {
+    date, schema_version: 1, generated_at: `${date}T10:00:00+08:00`, refresh_interval_minutes: 15,
+    next_refresh_at: FUTURE, stale: false, summary: { sources: {} }, items: [], gaps: [],
+  };
+  const proposal = {
+    id: 'prop_conflict1', kind: 'reschedule', task_id: taskId, title: '把周报安排到今天',
+    rationale: '今天没有安排任务', evidence: [`task:${taskId}`, 'profile:goals'],
+    patch: { scheduled: date }, base: { scheduled: null }, source: 'rule',
+    created_at: `${date}T06:30:00+08:00`, expires_at: FUTURE, status: 'pending',
+  };
+  const decisionCalls = [];
+  const originalFetch = globalThis.fetch;
+  const ok = (body) => ({ ok: true, status: 200, json: async () => body });
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = String(init.method || 'GET').toUpperCase();
+    if (u.includes('/api/v1/timeline/')) return ok(timeline);
+    if (u.includes('/api/v1/days')) return ok({ days: [] });
+    if (u.includes('/api/v1/sources')) return ok({ sources: [], adapters: {} });
+    if (u.includes('/api/v1/map/')) return ok({ date, points: [], segments: [] });
+    if (u.includes('/api/v1/agent/proposals/') && u.endsWith('/decision') && method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}'));
+      decisionCalls.push(body);
+      proposal.status = body.decision;
+      return ok({ proposal: { ...proposal } });
+    }
+    if (u.includes('/api/v1/agent/status')) {
+      return ok({
+        date, enabled: true,
+        schedule: { enabled: true, hour: 6, minute: 30, label: '06:30', timezone: 'UTC+08:00' },
+        next_run_at: FUTURE, today_run: null, pending_proposals: proposal.status === 'pending' ? 1 : 0,
+        profile: { available: false, documents: 0, updated_at: null }, server_time: `${date}T10:00:00+08:00`,
+      });
+    }
+    if (u.includes('/api/v1/agent/proposals')) {
+      const pending = proposal.status === 'pending' ? [{ ...proposal }] : [];
+      return ok({
+        proposals: pending,
+        counts: { pending: pending.length, applied: proposal.status === 'applied' ? 1 : 0,
+          rejected: proposal.status === 'rejected' ? 1 : 0, expired: 0 },
+        server_time: `${date}T10:00:00+08:00`,
+      });
+    }
+    return ok({});
+  };
+  let view;
+  try {
+    const factory = env.plugin._views.get('pfc-timeline-view');
+    view = factory(env.app.workspace.getLeaf('tab'));
+    await view.onOpen();
+    await flush(8);
+    const root = view.contentEl;
+    const card = root.querySelector('[data-agent-proposal-id="prop_conflict1"]');
+    assert.ok(card, '冲突提案仍显示在列表中让用户决定');
+    const conflict = card.querySelector('[data-role="tl-agent-conflict"]');
+    assert.ok(conflict, '卡片显示冲突警告');
+    assert.match(conflict.textContent, /任务在提案生成后已被修改/);
+    assert.match(conflict.textContent, /计划日期：生成时为 未设置，当前为 2099-12-25/);
+    // diff 仍按生成时基线展示
+    assert.match(card.textContent, /计划日期：未设置 → /);
+    // 普通接受按钮被替换为显式「仍然写入」
+    assert.equal(card.querySelector('[data-action="tl-agent-accept"]'), null);
+    const forceBtn = card.querySelector('[data-action="tl-agent-force"]');
+    assert.ok(forceBtn);
+    assert.match(forceBtn.textContent, /仍然写入/);
+    assert.equal(env.plugin.services.taskStore.snapshot().tasks.find((t) => t.pfcId === taskId).scheduled, '2099-12-25', '确认前不改写任务');
+    assert.equal(decisionCalls.length, 0);
+
+    click(forceBtn, env.win);
+    await flush(8);
+    const updated = env.plugin.services.taskStore.snapshot().tasks.find((t) => t.pfcId === taskId);
+    assert.equal(updated.scheduled, date, '显式仍然写入后应用 patch');
+    assert.equal(decisionCalls.length, 1);
+    assert.equal(decisionCalls[0].decision, 'applied');
+    assert.match(root.querySelector('[data-role="tl-agent-body"]').textContent, /已按你的确认覆盖写入 Vault/);
+    assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 0);
   } finally {
     globalThis.fetch = originalFetch;
     if (view) await view.onClose();

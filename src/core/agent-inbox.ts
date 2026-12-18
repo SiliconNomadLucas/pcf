@@ -10,6 +10,9 @@ import type { Task } from '../domain/task';
 
 export type AgentProposalStatus = 'pending' | 'applied' | 'rejected' | 'expired';
 
+export type AgentProposalBaseValue = string | string[] | number | null;
+export type AgentProposalBase = Partial<Record<keyof AiPatch, AgentProposalBaseValue>>;
+
 export interface AgentProposal {
   id: string;
   kind: AiProposalAction;
@@ -18,6 +21,8 @@ export interface AgentProposal {
   rationale: string;
   evidence: string[];
   patch: AiPatch | null;
+  /** Hub 在提案创建时从 plan_context 快照的相关字段（旧提案/非改期提案为 null） */
+  base: AgentProposalBase | null;
   source: string;
   created_at: string;
   expires_at: string;
@@ -170,6 +175,46 @@ function normalizePatch(raw: unknown): AiPatch | null {
   return hasAny ? patch : null;
 }
 
+function normalizeBase(raw: unknown): AgentProposalBase | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  const base: Record<string, AgentProposalBaseValue> = {};
+  if (typeof src.title === 'string' && src.title.trim()) base.title = asString(src.title, 200);
+  for (const key of ['scheduled', 'due'] as const) {
+    if (!(key in src)) continue;
+    const val = src[key];
+    if (val === null || val === '') base[key] = null;
+    else if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val)) base[key] = val;
+  }
+  for (const key of ['scheduledTime', 'dueTime'] as const) {
+    if (!(key in src)) continue;
+    const val = src[key];
+    if (val === null || val === '') base[key] = null;
+    else if (typeof val === 'string' && /^\d{2}:\d{2}$/.test(val)) base[key] = val;
+  }
+  if ('priority' in src) {
+    const val = src.priority;
+    if (val === null || val === '') base.priority = null;
+    else if (val === 'high' || val === 'medium' || val === 'low') base.priority = val;
+  }
+  if ('project' in src) {
+    const val = src.project;
+    if (val === null || val === '') base.project = null;
+    else if (typeof val === 'string') base.project = asString(val, 80);
+  }
+  if ('tags' in src) {
+    if (Array.isArray(src.tags)) {
+      base.tags = src.tags.filter((t): t is string => typeof t === 'string').map((t) => asString(t, 40)).filter(Boolean);
+    } else if (src.tags === null) {
+      base.tags = [];
+    }
+  }
+  if ('timeEstimate' in src && typeof src.timeEstimate === 'number' && Number.isFinite(src.timeEstimate)) {
+    base.timeEstimate = Math.max(0, Math.min(1440, Math.round(src.timeEstimate)));
+  }
+  return Object.keys(base).length ? (base as AgentProposalBase) : null;
+}
+
 export function normalizeAgentProposal(raw: unknown): AgentProposal | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const src = raw as Record<string, unknown>;
@@ -186,6 +231,7 @@ export function normalizeAgentProposal(raw: unknown): AgentProposal | null {
     rationale: asString(src.rationale, 800),
     evidence: Array.isArray(src.evidence) ? src.evidence.filter((e): e is string => typeof e === 'string').map((e) => asString(e, 200)) : [],
     patch: normalizePatch(src.patch),
+    base: normalizeBase(src.base),
     source: asString(src.source, 30) || 'agent',
     created_at: asString(src.created_at, 40),
     expires_at: asString(src.expires_at, 40),
@@ -231,8 +277,11 @@ function fmtPatchedValue(key: keyof AiPatch, value: unknown): string {
   return String(value);
 }
 
-/** 生成给用户确认前查看的变更 diff（纯展示，不参与写入）。 */
-export function buildAgentProposalDiff(proposal: Pick<AgentProposal, 'kind' | 'task_id' | 'title' | 'patch'>, tasks: readonly Task[]): string[] {
+/** 生成给用户确认前查看的变更 diff（纯展示，不参与写入）；有基线快照时用生成时值作为变更前值。 */
+export function buildAgentProposalDiff(
+  proposal: Pick<AgentProposal, 'kind' | 'task_id' | 'title' | 'patch'> & { base?: AgentProposalBase | null },
+  tasks: readonly Task[],
+): string[] {
   const patch = proposal.patch;
   if (!patch) return [];
   if (proposal.kind === 'create_task') {
@@ -250,15 +299,68 @@ export function buildAgentProposalDiff(proposal: Pick<AgentProposal, 'kind' | 't
   }
   if (proposal.kind === 'advice') return [];
   const task = proposal.task_id ? tasks.find((t) => t.pfcId === proposal.task_id) : undefined;
+  const base = (proposal.base ?? null) as Record<string, unknown> | null;
   const lines: string[] = [];
   if (proposal.task_id && !task) lines.push(`目标任务：${proposal.task_id}（当前任务列表中未找到）`);
   for (const key of PATCH_KEYS) {
     if (!(key in patch)) continue;
-    const prev = task ? (task as unknown as Record<string, unknown>)[key] : undefined;
+    const prev = base && key in base ? base[key] : task ? (task as unknown as Record<string, unknown>)[key] : undefined;
     const next = (patch as Record<string, unknown>)[key];
     lines.push(`${PATCH_LABELS[key]}：${fmtPatchedValue(key, prev)} → ${fmtPatchedValue(key, next)}`);
   }
   return lines;
+}
+
+export interface AgentProposalConflict {
+  key: keyof AiPatch;
+  label: string;
+  base: string;
+  current: string;
+}
+
+function normalizedConflictValue(key: keyof AiPatch, value: unknown): string {
+  if (key === 'tags') {
+    const list = Array.isArray(value)
+      ? value.filter((x): x is string => typeof x === 'string').map((x) => x.trim()).filter(Boolean)
+      : [];
+    return JSON.stringify([...new Set(list)].sort());
+  }
+  if (key === 'timeEstimate') {
+    return typeof value === 'number' && Number.isFinite(value) ? String(Math.max(0, Math.min(1440, Math.round(value)))) : '';
+  }
+  if (value === null || value === undefined) return '';
+  return String(value).trim();
+}
+
+/** 比较当前任务与提案生成时基线；仅 reschedule/prioritize 且带 base 时检测。 */
+export function findAgentProposalConflict(
+  proposal: Pick<AgentProposal, 'kind' | 'task_id' | 'patch' | 'base'>,
+  tasks: readonly Task[],
+): AgentProposalConflict[] {
+  if (proposal.kind !== 'reschedule' && proposal.kind !== 'prioritize') return [];
+  const patch = proposal.patch;
+  const base = proposal.base;
+  if (!patch || !base || !proposal.task_id) return [];
+  const task = tasks.find((t) => t.pfcId === proposal.task_id);
+  if (!task) return [];
+  const current = task as unknown as Record<string, unknown>;
+  const patchRec = patch as Record<string, unknown>;
+  const baseRec = base as Record<string, unknown>;
+  const conflicts: AgentProposalConflict[] = [];
+  for (const key of PATCH_KEYS) {
+    if (!(key in patchRec) || !(key in baseRec)) continue;
+    const baseVal = baseRec[key];
+    const curVal = current[key];
+    if (normalizedConflictValue(key, baseVal) !== normalizedConflictValue(key, curVal)) {
+      conflicts.push({
+        key,
+        label: PATCH_LABELS[key],
+        base: fmtPatchedValue(key, baseVal),
+        current: fmtPatchedValue(key, curVal),
+      });
+    }
+  }
+  return conflicts;
 }
 
 async function hubJson<T>(
