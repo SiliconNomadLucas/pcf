@@ -1525,6 +1525,168 @@ class HubApiTests(unittest.TestCase):
                 for table in ("agent_proposals", "plan_context", "profile_context", "agent_runs"):
                     conn.execute(f"DELETE FROM {table}")
 
+    def test_29_external_agent_onboarding_guide_and_managed_clients(self):
+        """外部 Agent 接入包：仅 admin/obsidian 签发/列表/撤销专用令牌，guide 可读，撤销立即 401，旧权限不放宽。"""
+        day = datetime.now().date().isoformat()
+
+        def redeem(name: str, source: str) -> dict:
+            st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+            self.assertEqual(st, 200, code_body)
+            st, dev = self.req("POST", "/api/v1/pair/redeem", {
+                "code": code_body["code"], "device_name": name, "source": source})
+            self.assertEqual(st, 200, dev)
+            return dev
+
+        phone = redeem("外部接入测试手机", "android")
+        obs = redeem("外部接入测试 Obsidian", "obsidian")
+        phone_token, obs_token = phone["device_token"], obs["device_token"]
+
+        # 未认证 401；普通设备（非 admin/obsidian）403；agent 令牌访问管理接口 403 agent_scope_limited
+        st, _ = self.req("GET", "/api/v1/agent/clients")
+        self.assertEqual(st, 401)
+        st, _ = self.req("GET", "/api/v1/agent/clients", token=phone_token)
+        self.assertEqual(st, 403)
+        st, _ = self.req("POST", "/api/v1/agent/clients", {"name": "不应该成功"}, token=phone_token)
+        self.assertEqual(st, 403)
+        st, _ = self.req("GET", "/api/v1/agent/clients", token=self.admin)
+        self.assertEqual(st, 200)
+
+        # Obsidian 插件令牌可为豆包工作签发专用 source=agent 令牌（明文只返回一次）
+        st, created = self.req("POST", "/api/v1/agent/clients", {"name": "豆包工作"}, token=obs_token)
+        self.assertEqual(st, 200, created)
+        self.assertEqual(created["client"]["name"], "豆包工作")
+        self.assertEqual(created["client"]["source"], "agent")
+        self.assertTrue(created["token"].startswith("pfc_dev_"))
+        self.assertIn("只显示这一次", created["notice"])
+        self.assertNotIn("token_hash", created["client"])
+        agent_token = created["token"]
+        client_id = created["client"]["id"]
+
+        # admin 亦可签发另一个外部 Agent（WorkBuddy）
+        st, created2 = self.req("POST", "/api/v1/agent/clients", {"name": "WorkBuddy"}, token=self.admin)
+        self.assertEqual(st, 200, created2)
+        client2_id = created2["client"]["id"]
+        self.assertEqual(created2["client"]["name"], "WorkBuddy")
+
+        # 列表不泄露任何明文令牌或哈希
+        st, listing = self.req("GET", "/api/v1/agent/clients", token=obs_token)
+        self.assertEqual(st, 200, listing)
+        self.assertIn(client_id, [c["id"] for c in listing["clients"]])
+        self.assertIn(client2_id, [c["id"] for c in listing["clients"]])
+        raw_listing = json.dumps(listing, ensure_ascii=False)
+        self.assertNotIn(agent_token, raw_listing)
+        self.assertNotIn(created2["token"], raw_listing)
+        self.assertNotIn("token_hash", raw_listing)
+        for c in listing["clients"]:
+            self.assertEqual(set(c.keys()), {"id", "name", "source", "created_at", "last_seen_at"})
+
+        # Agent 令牌访问管理接口仍被最小权限拦截
+        st, err = self.req("GET", "/api/v1/agent/clients", token=agent_token)
+        self.assertEqual(st, 403)
+        self.assertEqual(err["error"]["code"], "agent_scope_limited")
+        st, err = self.req("POST", "/api/v1/agent/clients", {"name": "自扩容"}, token=agent_token)
+        self.assertEqual(st, 403)
+        self.assertEqual(err["error"]["code"], "agent_scope_limited")
+
+        # 指南：任何已认证角色可读，JSON/Markdown 均可用，且不含真实令牌/用户数据
+        st, _ = self.req("GET", "/api/v1/agent/guide")
+        self.assertEqual(st, 401)
+        st, guide = self.req("GET", "/api/v1/agent/guide", token=agent_token)
+        self.assertEqual(st, 200, guide)
+        self.assertEqual(guide["name"], "PFC 外部 Agent 接入指南")
+        self.assertEqual(guide["api_version"], pfc_hub.API_VERSION)
+        paths = {e["path"] for e in guide["endpoints"]}
+        self.assertIn("/api/v1/agent/guide", paths)
+        self.assertIn("/api/v1/agent/context", paths)
+        self.assertIn("/api/v1/agent/proposals", paths)
+        self.assertIn("/api/v1/agent/day-plan", paths)
+        workflow_text = "\n".join(guide["workflow"])
+        self.assertIn("day_budget", workflow_text)
+        self.assertIn("最多 5 条", workflow_text)
+        self.assertIn("pending", workflow_text)
+        self.assertIn("decision", "\n".join(guide["safety"]["forbidden_actions"]))
+        self.assertIn("Vault", guide["safety"]["boundary"])
+        self.assertIn("<PFC_HUB_URL>", guide["schedule_prompt_template"])
+        self.assertIn("<专用_AGENT_令牌>", guide["schedule_prompt_template"])
+        self.assertIn("timeEstimate", "\n".join(guide["proposal_fields"]["patch_keys"]))
+        self.assertTrue(guide["markdown"].startswith("# PFC 外部 Agent 接入指南"))
+        self.assertIn("/api/v1/agent/guide?format=markdown", guide["markdown"])
+        self.assertIn("remaining_minutes", guide["markdown"])
+        self.assertIn("decision", guide["markdown"])
+        serialized_guide = json.dumps(guide, ensure_ascii=False)
+        self.assertNotIn(agent_token, serialized_guide)
+        self.assertNotIn(created2["token"], serialized_guide)
+
+        # Markdown 格式返回纯文本
+        md_req = urllib.request.Request(self.base + "/api/v1/agent/guide?format=markdown")
+        md_req.add_header("Authorization", f"Bearer {agent_token}")
+        with urllib.request.urlopen(md_req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("text/markdown", resp.headers.get("Content-Type", ""))
+            md = resp.read().decode("utf-8")
+        self.assertTrue(md.startswith("# PFC 外部 Agent 接入指南"))
+        self.assertIn("## 每次定时任务的标准流程", md)
+
+        # 专用 Agent 令牌：guide/context/proposals/status 的正常路径可用，原始数据仍 403
+        st, ctx = self.req("GET", f"/api/v1/agent/context?date={day}", token=agent_token)
+        self.assertEqual(st, 200, ctx)
+        self.assertIn("day_budget", ctx)
+        st, st_body = self.req("GET", f"/api/v1/agent/status?date={day}", token=agent_token)
+        self.assertEqual(st, 200, st_body)
+        st, err = self.req("GET", f"/api/v1/timeline/{day}", token=agent_token)
+        self.assertEqual(st, 403)
+        self.assertEqual(err["error"]["code"], "agent_scope_limited")
+
+        st, prop = self.req("POST", "/api/v1/agent/proposals", {
+            "kind": "advice",
+            "title": "外部 Agent 测试建议",
+            "rationale": "读取 day_budget 后提醒用户留出余量。",
+            "evidence": ["day_budget:remaining_minutes"],
+        }, agent_token)
+        self.assertEqual(st, 200, prop)
+        self.assertEqual(prop["proposal"]["source"], "agent")
+        self.assertEqual(prop["proposal"]["status"], "pending")
+        prop_id = prop["proposal"]["id"]
+        # agent 不能替用户决策
+        st, err = self.req("POST", f"/api/v1/agent/proposals/{prop_id}/decision", {"decision": "applied"}, agent_token)
+        self.assertEqual(st, 403)
+
+        # 撤销：仅可撤销 source=agent 的客户端；不得误伤其他设备
+        st, err = self.req("DELETE", f"/api/v1/agent/clients/{phone['device_id']}", token=obs_token)
+        self.assertEqual(st, 404, err)
+        st, _ = self.req("GET", "/api/v1/auth/me", token=phone_token)
+        self.assertEqual(st, 200, "撤销外部 Agent 不得影响普通设备")
+        st, rev = self.req("DELETE", f"/api/v1/agent/clients/{client_id}", token=obs_token)
+        self.assertEqual(st, 200, rev)
+        self.assertEqual(rev["client_id"], client_id)
+        self.assertTrue(rev["revoked"])
+        st, rev_again = self.req("DELETE", f"/api/v1/agent/clients/{client_id}", token=obs_token)
+        self.assertEqual(st, 200, rev_again)
+        self.assertFalse(rev_again["revoked"])
+        st, listing2 = self.req("GET", "/api/v1/agent/clients", token=obs_token)
+        self.assertEqual(st, 200)
+        self.assertNotIn(client_id, [c["id"] for c in listing2["clients"]])
+        self.assertIn(client2_id, [c["id"] for c in listing2["clients"]])
+        # 旧令牌立即失效
+        st, _ = self.req("GET", f"/api/v1/agent/context?date={day}", token=agent_token)
+        self.assertEqual(st, 401)
+        st, _ = self.req("GET", "/api/v1/agent/guide", token=agent_token)
+        self.assertEqual(st, 401)
+        st, _ = self.req("POST", "/api/v1/agent/proposals", {
+            "kind": "advice", "title": "撤销后的请求", "rationale": "应失败", "evidence": ["x"]}, agent_token)
+        self.assertEqual(st, 401)
+        # 另一个外部客户端不受影响；清理测试提案与客户端
+        st, _ = self.req("GET", "/api/v1/agent/context", token=created2["token"])
+        self.assertEqual(st, 200)
+        st, _ = self.req("DELETE", f"/api/v1/agent/clients/{client2_id}", token=self.admin)
+        self.assertEqual(st, 200)
+        st, _ = self.req("POST", f"/api/v1/agent/proposals/{prop_id}/decision", {"decision": "rejected"}, self.admin)
+        self.assertEqual(st, 200)
+        with self.hub._connect() as conn:
+            conn.execute("DELETE FROM agent_proposals WHERE id=?", (prop_id,))
+            conn.execute("DELETE FROM devices WHERE id IN (?,?,?,?)", (
+                phone["device_id"], obs["device_id"], client_id, client2_id))
+
 class MifitAdapterTests(unittest.TestCase):
     """非 demo 模式下，用假 mifit 桥验证二维码登录状态机与导出入库。"""
 

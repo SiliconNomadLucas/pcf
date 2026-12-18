@@ -68,6 +68,8 @@ AGENT_AUTO_PLAN_KIND = "auto_day_plan"
 AGENT_DEFAULT_TASK_MINUTES = 30
 AGENT_DAY_CAPACITY_DEFAULT_MINUTES = 480
 AGENT_DAY_CAPACITY_ENV = "PFC_DAY_CAPACITY_MINUTES"
+AGENT_GUIDE_VERSION = "2026-12-19.1"
+AGENT_CLIENT_MAX = 20
 AGENT_FORBIDDEN_RAW = ("\"lat\"", "\"lon\"", "\"transcript\"", "\"coordinates\"", "\"body\"", "\"audio\"")
 PROFILE_MAX_DOCS = 10
 PROFILE_MAX_SECTIONS = 12
@@ -1172,6 +1174,220 @@ class PfcHub:
             conn.execute("UPDATE devices SET revoked_at=? WHERE id=?", (now_iso(), device_id))
         self.audit(actor, "device.revoke", device_id)
         return {"ok": True, "device_id": device_id}
+
+    # ---------------- external agents (豆包工作 / WorkBuddy 等) ----------------
+    def create_agent_client(self, name: Any, actor: str) -> dict[str, Any]:
+        """为外部 Agent 签发专用 source=agent 令牌；明文只返回这一次，库内仅存哈希。"""
+        client_name = agent_text(name, 60) or "外部 Agent"
+        with self._lock:
+            with self._connect() as conn:
+                active = conn.execute(
+                    "SELECT COUNT(*) AS n FROM devices WHERE source='agent' AND revoked_at IS NULL"
+                ).fetchone()["n"]
+                if active >= AGENT_CLIENT_MAX:
+                    raise HttpError(409, "too_many_agent_clients", f"外部 Agent 客户端已达上限 {AGENT_CLIENT_MAX} 个，请先撤销不用的客户端")
+                device_id = "dev_" + secrets.token_hex(6)
+                token = "pfc_dev_" + secrets.token_hex(32)
+                created = now_iso()
+                conn.execute(
+                    "INSERT INTO devices(id, name, source, token_hash, created_at) VALUES (?,?,?,?,?)",
+                    (device_id, client_name, "agent", sha256_hex(token), created),
+                )
+        self.audit(actor, "agent.client.create", f"{device_id}:{client_name}")
+        client = {
+            "id": device_id,
+            "name": client_name,
+            "source": "agent",
+            "created_at": created,
+            "last_seen_at": None,
+        }
+        return {
+            "client": client,
+            "token": token,
+            "notice": "专用 Agent 令牌只显示这一次，请立即复制定时任务指令；如泄露或不再使用，请在插件中撤销。",
+        }
+
+    def list_agent_clients(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, name, source, created_at, last_seen_at FROM devices "
+                "WHERE source='agent' AND revoked_at IS NULL ORDER BY created_at DESC, id DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def revoke_agent_client(self, client_id: str, actor: str) -> dict[str, Any]:
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT id, source, revoked_at FROM devices WHERE id=?", (client_id,)
+                ).fetchone()
+                if not row or row["source"] != "agent":
+                    raise HttpError(404, "not_found", "外部 Agent 客户端不存在")
+                changed = row["revoked_at"] is None
+                if changed:
+                    conn.execute("UPDATE devices SET revoked_at=? WHERE id=?", (now_iso(), client_id))
+        if changed:
+            self.audit(actor, "agent.client.revoke", client_id)
+        return {"ok": True, "client_id": client_id, "revoked": bool(changed)}
+
+    def get_agent_guide(self) -> dict[str, Any]:
+        """返回给豆包工作/WorkBuddy 等外部 Agent 阅读的机器可读接入规范（无任何真实令牌或用户数据）。"""
+        endpoints = [
+            {"method": "GET", "path": "/api/v1/agent/guide", "query": "format=markdown 可返回纯文本",
+             "purpose": "阅读最新接入规范"},
+            {"method": "GET", "path": "/api/v1/agent/context", "query": "date=YYYY-MM-DD（可选，默认今天）",
+             "purpose": "读取 plan_context、profile_context、feedback、timeline、recent_days、day_budget、pending_proposals"},
+            {"method": "GET", "path": "/api/v1/agent/status", "query": "date=YYYY-MM-DD（可选）",
+             "purpose": "查看每日自动计划状态与今日时间预算"},
+            {"method": "GET", "path": "/api/v1/agent/proposals", "query": "status=pending|applied|rejected|expired|undone|all&limit=50",
+             "purpose": "查看已有提案与计数，避免重复提交"},
+            {"method": "POST", "path": "/api/v1/agent/proposals",
+             "purpose": "提交 1 条待用户确认的提案（单次定时任务最多提交 5 条）"},
+            {"method": "POST", "path": "/api/v1/agent/day-plan", "body": {"date": "YYYY-MM-DD"},
+             "purpose": "可选：让 Hub 规则引擎按上下文与时间预算生成今日规则提案"},
+        ]
+        workflow = [
+            "读取本指南：GET /api/v1/agent/guide?format=markdown（每次执行先读，字段以最新指南为准）。",
+            "读取上下文：GET /api/v1/agent/context?date=YYYY-MM-DD，重点关注 plan_context.tasks、day_budget、profile_context、feedback、recent_days、pending_proposals。",
+            "在 day_budget 内规划：新安排任务估时合计不得超过 remaining_minutes；单个任务估时大于剩余时间时不要排进今天，改为建议顺延或给出 advice。",
+            "遵循画像与反馈：优先当前重点、高优先级与逾期任务；参考 profile_context 的长期目标/偏好与 feedback 中的正负反馈；不要重复 pending_proposals 中已有提案。",
+            "提交提案：POST /api/v1/agent/proposals，单次最多 5 条；kind 只能为 reschedule / prioritize / create_task / advice；evidence 必须来自上下文事实（如 task:<id>、day_budget:remaining_minutes、profile:<section>、timeline:...）。",
+            "回读确认并汇报：GET /api/v1/agent/proposals?status=pending 核对已提交结果，向用户用中文简报「已提交 N 条待确认提案」，提醒用户打开 Obsidian 行程时间轴「Agent 建议」逐条确认。",
+        ]
+        proposal_fields = {
+            "allowed_top_level": ["kind", "task_id", "title", "rationale", "evidence", "patch", "expires_at"],
+            "kind_rules": {
+                "reschedule": "必须提供 task_id，patch 至少包含 scheduled / scheduledTime / due / dueTime 之一",
+                "prioritize": "必须提供 task_id，patch.priority 为 high / medium / low",
+                "create_task": "task_id 必须为空，patch.title 必填",
+                "advice": "task_id 必须为空，且不能携带 patch",
+            },
+            "patch_keys": ["title", "scheduled", "scheduledTime", "due", "dueTime", "priority", "project", "tags", "timeEstimate"],
+            "date_format": "scheduled / due 为 YYYY-MM-DD 或 null；scheduledTime / dueTime 为 HH:MM 或 null",
+            "time_estimate": "patch.timeEstimate 为 0–1440 的整数分钟",
+            "evidence": "1–12 条字符串；rationale 必填；title 必填",
+            "forbidden": ["坐标/经纬度", "通知正文", "任务备注", "语音转写", "原始事件数据"],
+        }
+        safety = {
+            "boundary": "只提交待确认提案，不直接写入 Vault；所有写入由用户在 Obsidian 插件确认。插件会检测提案基线冲突，并支持撤销最近已应用提案。",
+            "forbidden_actions": [
+                "调用 POST /api/v1/agent/proposals/{id}/decision（仅 Obsidian/admin 可决策）",
+                "修改 plan-context / profile-context 或读取原始事件接口",
+                "把令牌写入日志、公开聊天或外部仓库",
+                "在提案未确认时声称任务已写入或已完成",
+            ],
+            "rate_limit": "单次任务最多提交 5 条提案；待确认提案上限 50 条；触发限流（429）时停止本次执行并告知用户。",
+            "errors": {
+                "401": "令牌无效或已被撤销，请用户回到 Obsidian「Agent 建议 → 外部 Agent 接入」重新生成令牌并更新定时任务指令。",
+                "403 agent_scope_limited": "该令牌为专用 Agent 令牌，只能访问 /api/v1/agent 下的指南、上下文、状态与提案接口。",
+            },
+        }
+        version = AGENT_GUIDE_VERSION
+        md: list[str] = [
+            "# PFC 外部 Agent 接入指南",
+            "",
+            f"版本：{version}（PFC API v{API_VERSION}）。本指南由 Hub 在线提供，字段与边界以最新版本为准。",
+            "",
+            "## 你是谁、能做什么",
+            "",
+            "你可以由豆包工作、WorkBuddy 或其他支持 HTTP 与定时任务的 Agent 调用。你的职责是读取用户授权提供的 PFC 上下文，在今日时间预算内提交日程与待办**提案**；你不能替用户做最终决定，也不能直接修改 Vault。",
+            "",
+            "## 认证",
+            "",
+            "- 请求头：`Authorization: Bearer <专用 Agent 令牌>`。",
+            "- 专用令牌由用户在 PFC Obsidian 插件「行程时间轴 → Agent 建议 → 外部 Agent 接入」生成（形如 `pfc_dev_...`）。**不要使用 Obsidian 插件令牌、管理员令牌或网页登录令牌**。",
+            "- 专用 Agent 令牌仅可访问 `/api/v1/agent/*` 下的指南、上下文、状态、提案接口；不能决策、不能修改画像或计划上下文、不能读取原始事件数据。",
+            "",
+            "## 端点",
+            "",
+        ]
+        for ep in endpoints:
+            extra = ""
+            if ep.get("query"):
+                extra += f"（query: {ep['query']}）"
+            if ep.get("body"):
+                extra += f"（body: `{json.dumps(ep['body'], ensure_ascii=False)}`）"
+            md.append(f"- `{ep['method']} {ep['path']}`{extra}：{ep['purpose']}。")
+        md += [
+            "",
+            "## 每次定时任务的标准流程",
+            "",
+        ]
+        for idx, step in enumerate(workflow, 1):
+            md.append(f"{idx}. {step}")
+        md += [
+            "",
+            "## 提案字段与约束",
+            "",
+            "- 允许的顶层字段：" + "、".join(f"`{x}`" for x in proposal_fields["allowed_top_level"]) + "。",
+        ]
+        for kind, rule in proposal_fields["kind_rules"].items():
+            md.append(f"- `{kind}`：{rule}。")
+        md += [
+            "- `patch` 允许字段：" + "、".join(f"`{x}`" for x in proposal_fields["patch_keys"]) + "。",
+            "- 日期时间：" + proposal_fields["date_format"] + "。",
+            "- 估时：" + proposal_fields["time_estimate"] + "。",
+            "- 证据：" + proposal_fields["evidence"] + "。",
+            "- 禁止出现在提案中的原始内容：" + "、".join(proposal_fields["forbidden"]) + "。",
+            "",
+            "## 安全边界",
+            "",
+            f"- {safety['boundary']}",
+            "- 禁止事项：",
+        ]
+        for item in safety["forbidden_actions"]:
+            md.append(f"  - {item}")
+        md += [
+            f"- 频率与上限：{safety['rate_limit']}",
+            "- 鉴权错误：401 表示令牌无效或已撤销，请让用户回插件重新生成；403 `agent_scope_limited` 表示试图访问专用令牌范围之外的接口。",
+            "",
+            "## 可复制的定时任务指令模板",
+            "",
+            "把下面整段粘贴到豆包工作 / WorkBuddy 的定时任务提示词中，并替换 `<PFC_HUB_URL>` 与 `<专用_AGENT_令牌>`：",
+            "",
+            "```text",
+            "你是我授权的 PFC 外部规划 Agent。请按以下步骤执行本次定时任务：",
+            "1. 先阅读接入规范：GET <PFC_HUB_URL>/api/v1/agent/guide?format=markdown（请求头 Authorization: Bearer <专用_AGENT_令牌>）。",
+            "2. 读取今日上下文：GET <PFC_HUB_URL>/api/v1/agent/context?date=YYYY-MM-DD（日期用今天，北京时间）。",
+            "3. 在 day_budget.remaining_minutes 内安排；优先高优先级、逾期且估时放得下的任务；参考 profile_context 的重点与偏好、feedback 的正负反馈；不要重复 pending_proposals。",
+            "4. 最多提交 5 条待确认提案：POST <PFC_HUB_URL>/api/v1/agent/proposals，每条包含 kind、task_id、title、rationale、evidence 与合法 patch。",
+            "5. 只提交提案，不要调用 decision、不要修改 plan-context/profile-context、不要直接改 Vault；不要输出或记录令牌。",
+            "6. 用中文向我简报：「已提交 N 条待确认提案」，并提醒我到 Obsidian 行程时间轴「Agent 建议」确认。",
+            "如果接口失败或上下文缺失，请直接告诉我失败原因，不要编造任务和日期。",
+            "```",
+            "",
+            "## 示例提案",
+            "",
+            "```json",
+            json.dumps({
+                "kind": "reschedule",
+                "task_id": "<来自 plan_context.tasks 的 task id>",
+                "title": "把周报整理安排到今天 15:00 前",
+                "rationale": "该任务已逾期且估时 45 分钟；今日剩余预算约 90 分钟，安排后仍留有余量。",
+                "evidence": ["task:<id>", "day_budget:remaining_minutes=90"],
+                "patch": {"scheduled": "YYYY-MM-DD", "scheduledTime": "14:15"},
+            }, ensure_ascii=False, indent=2),
+            "```",
+        ]
+        return {
+            "name": "PFC 外部 Agent 接入指南",
+            "version": version,
+            "api_version": API_VERSION,
+            "audience": ["豆包工作", "WorkBuddy", "其他支持 HTTP 与定时任务的 Agent"],
+            "summary": "外部 Agent 读取 PFC 上下文并在时间预算内提交待办提案；所有写入由用户在 Obsidian 确认。",
+            "auth": {
+                "header": "Authorization: Bearer <专用 Agent 令牌>",
+                "token_prefix": "pfc_dev_",
+                "token_source": "由 PFC Obsidian 插件「Agent 建议 → 外部 Agent 接入」生成",
+                "scope": "仅限 /api/v1/agent 下的指南、上下文、状态、提案接口",
+            },
+            "endpoints": endpoints,
+            "workflow": workflow,
+            "proposal_fields": proposal_fields,
+            "safety": safety,
+            "schedule_prompt_template": "\n".join(md[md.index("```text") + 1:md.index("```", md.index("```text") + 1)]),
+            "markdown": "\n".join(md) + "\n",
+        }
 
     # ---------------- ingest ----------------
     def ingest_batch(self, auth: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
@@ -3393,6 +3609,12 @@ class HubHandler(BaseHTTPRequestHandler):
         self.hub.check_rate(key, 300)
         return a
 
+    def _require_agent_owner(self, auth: dict[str, str]) -> None:
+        """外部 Agent 客户端管理仅允许 admin 或 Obsidian 插件设备令牌；web/agent/其它设备一律 403。"""
+        role = auth.get("role")
+        if role != "admin" and not (role == "device" and auth.get("source") == "obsidian"):
+            raise HttpError(403, "forbidden", "外部 Agent 管理仅允许 admin 或 Obsidian 插件设备令牌")
+
     def _read_json(self) -> dict[str, Any]:
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -3461,6 +3683,18 @@ class HubHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/profile-context":
                 self._auth()
                 return self._json(200, {"profile_context": self.hub.get_profile_context()})
+            if path == "/api/v1/agent/guide":
+                self._auth(allow_agent=True)
+                guide = self.hub.get_agent_guide()
+                fmt = (qs.get("format") or ["json"])[0].strip().lower()
+                if fmt in ("markdown", "md", "text"):
+                    return self._send(200, guide["markdown"].encode("utf-8"), "text/markdown; charset=utf-8")
+                return self._json(200, guide)
+            if path == "/api/v1/agent/clients":
+                auth = self._auth()
+                self._require_agent_owner(auth)
+                clients = self.hub.list_agent_clients()
+                return self._json(200, {"clients": clients, "count": len(clients), "server_time": now_iso()})
             if path == "/api/v1/agent/context":
                 self._auth(allow_agent=True)
                 day = (qs.get("date") or [datetime.now(local_tz()).date().isoformat()])[0]
@@ -3570,6 +3804,12 @@ class HubHandler(BaseHTTPRequestHandler):
             if m:
                 self._auth()
                 return self._json(200, self.hub.make_brief(m.group(1), str(body.get("kind") or "rule")))
+            if path == "/api/v1/agent/clients":
+                auth = self._auth(write=True)
+                self._require_agent_owner(auth)
+                actor = str(auth.get("device_id") or auth.get("actor") or auth.get("role") or "admin")
+                self.hub.check_rate("agent-clients:" + actor, 30)
+                return self._json(200, self.hub.create_agent_client(body.get("name"), actor))
             if path == "/api/v1/agent/proposals":
                 auth = self._auth(write=True, allow_agent=True)
                 actor = str(auth.get("device_id") or auth.get("actor") or auth.get("role") or "agent")
@@ -3670,6 +3910,12 @@ class HubHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/profile-context":
                 self._auth(admin=True)
                 return self._json(200, self.hub.clear_profile_context())
+            m = re.fullmatch(r"/api/v1/agent/clients/(dev_[a-f0-9]{6,24})", path)
+            if m:
+                auth = self._auth(write=True)
+                self._require_agent_owner(auth)
+                actor = str(auth.get("device_id") or auth.get("actor") or auth.get("role") or "admin")
+                return self._json(200, self.hub.revoke_agent_client(m.group(1), actor))
             m = re.fullmatch(r"/api/v1/devices/([A-Za-z0-9_\-]+)", path)
             if m:
                 auth = self._auth(admin=True)
