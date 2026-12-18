@@ -25,12 +25,15 @@ import {
 import {
   agentKindLabel,
   agentSourceLabel,
+  assessAgentProposalUndo,
   buildAgentProposalDiff,
   fetchAgentProposals,
   fetchAgentStatus,
+  fetchAppliedAgentProposals,
   findAgentProposalConflict,
   generateAgentDayPlan,
   isAgentProposalExpired,
+  isAgentProposalUndoable,
   submitAgentDecision,
   type AgentInboxCounts,
   type AgentProposal,
@@ -123,7 +126,7 @@ function initialAiState(): AiUiState {
 const AI_PROPOSAL_TTL_MS = 30 * 60 * 1000;
 
 interface AgentDecisionState {
-  status: 'accepted' | 'rejected';
+  status: 'accepted' | 'rejected' | 'undone';
   synced: boolean;
   at: number;
 }
@@ -132,6 +135,7 @@ interface AgentUiState {
   status: 'idle' | 'loading' | 'ready' | 'error';
   loadedOnce: boolean;
   proposals: AgentProposal[];
+  recentApplied: AgentProposal[];
   counts: AgentInboxCounts;
   statusInfo: AgentStatusResponse | null;
   decisions: Record<string, AgentDecisionState>;
@@ -146,7 +150,8 @@ function initialAgentState(): AgentUiState {
     status: 'idle',
     loadedOnce: false,
     proposals: [],
-    counts: { pending: 0, applied: 0, rejected: 0, expired: 0 },
+    recentApplied: [],
+    counts: { pending: 0, applied: 0, rejected: 0, expired: 0, undone: 0 },
     statusInfo: null,
     decisions: {},
     busyId: '',
@@ -877,6 +882,10 @@ export class PfcTimelinePanel {
     }
     if (action === 'tl-agent-reject') {
       void this.decideAgent(actionEl.dataset.proposalId || '', 'reject');
+      return;
+    }
+    if (action === 'tl-agent-undo') {
+      void this.undoAgent(actionEl.dataset.proposalId || '');
     }
   }
 
@@ -1152,18 +1161,36 @@ export class PfcTimelinePanel {
       this.renderAgentPanel();
     }
     try {
-      const [inbox, statusInfo] = await Promise.all([
+      const [inbox, statusInfo, appliedInbox] = await Promise.all([
         fetchAgentProposals(settings.hubUrl, settings.hubToken),
         fetchAgentStatus(settings.hubUrl, settings.hubToken),
+        fetchAppliedAgentProposals(settings.hubUrl, settings.hubToken, 5).catch(() => null),
       ]);
       if (this.state.disposed) return;
       const decisions = this.state.agent.decisions;
       const visible = inbox.proposals.filter((p) => !decisions[p.id] && !isAgentProposalExpired(p));
+      const blocked = new Set(
+        Object.entries(decisions).filter(([, d]) => d.status === 'undone').map(([id]) => id),
+      );
+      let recentApplied: AgentProposal[];
+      if (appliedInbox) {
+        const fetched = appliedInbox.proposals.filter(
+          (p) => p.status === 'applied' && isAgentProposalUndoable(p) && !blocked.has(p.id),
+        );
+        const ids = new Set(fetched.map((p) => p.id));
+        const localExtra = this.state.agent.recentApplied.filter(
+          (p) => !ids.has(p.id) && !blocked.has(p.id) && decisions[p.id]?.status === 'accepted' && isAgentProposalUndoable(p),
+        );
+        recentApplied = [...localExtra, ...fetched].slice(0, 5);
+      } else {
+        recentApplied = this.state.agent.recentApplied.filter((p) => !blocked.has(p.id)).slice(0, 5);
+      }
       this.state.agent = {
         ...this.state.agent,
         status: 'ready',
         loadedOnce: true,
         proposals: visible,
+        recentApplied,
         counts: inbox.counts,
         statusInfo: statusInfo ?? this.state.agent.statusInfo,
         error: '',
@@ -1197,7 +1224,8 @@ export class PfcTimelinePanel {
     let failed = 0;
     for (const [id, decision] of pending) {
       try {
-        await submitAgentDecision(settings.hubUrl, settings.hubToken, id, decision.status === 'accepted' ? 'applied' : 'rejected');
+        const hubDecision = decision.status === 'accepted' ? 'applied' : decision.status === 'undone' ? 'undone' : 'rejected';
+        await submitAgentDecision(settings.hubUrl, settings.hubToken, id, hubDecision);
         if (this.state.disposed) return;
         const cur = this.state.agent.decisions[id];
         if (cur) {
@@ -1209,7 +1237,7 @@ export class PfcTimelinePanel {
       } catch (err) {
         if (this.state.disposed) return;
         const msg = err instanceof Error ? err.message : String(err);
-        if (/过期|已处于|不存在|expired/i.test(msg)) {
+        if (/过期|已处于|不存在|expired|无法自动撤销|未保存基线/i.test(msg)) {
           const cur = this.state.agent.decisions[id];
           if (cur) {
             this.state.agent = {
@@ -1353,15 +1381,74 @@ export class PfcTimelinePanel {
     if (this.state.disposed) return;
     const cur = this.state.agent;
     const remaining = cur.proposals.filter((p) => p.id !== proposalId);
+    const appliedProposal: AgentProposal = { ...proposal, status: 'applied', decided_at: new Date().toISOString() };
+    const recentApplied = isAgentProposalUndoable(appliedProposal)
+      ? [appliedProposal, ...cur.recentApplied.filter((p) => p.id !== proposalId)].slice(0, 5)
+      : cur.recentApplied;
     this.state.agent = {
       ...cur,
       busyId: '',
       proposals: remaining,
+      recentApplied,
       decisions: { ...cur.decisions, [proposalId]: { status: 'accepted', synced: false, at: Date.now() } },
       error: '',
       notice,
     };
     this.notifyAgentPending(remaining.length);
+    this.services.refreshTaskViews?.();
+    await this.syncPendingAgentDecisions();
+    if (this.state.disposed) return;
+    this.renderAgentPanel();
+  }
+
+  private async undoAgent(proposalId: string): Promise<void> {
+    const agent = this.state.agent;
+    if (agent.busyId) return;
+    const proposal = agent.recentApplied.find((p) => p.id === proposalId);
+    if (!proposal) return;
+    const assessment = assessAgentProposalUndo(proposal, this.services.taskStore.snapshot?.().tasks ?? []);
+    if (!assessment.ok) {
+      let message = '该提案缺少完整基线快照，无法自动撤销，请手动调整任务。';
+      if (assessment.reason === 'task_missing') {
+        message = '目标任务已不存在，无需撤销。';
+      } else if (assessment.reason === 'task_changed') {
+        const detail = assessment.conflicts
+          .map((c) => `${c.label}：应用后为 ${c.base}，当前为 ${c.current}`)
+          .join('；');
+        message = `任务在应用后又被修改（${detail}），已暂停自动撤销，以免覆盖你的最新修改。`;
+      }
+      this.state.agent = { ...agent, error: message, notice: '' };
+      this.renderAgentPanel();
+      return;
+    }
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      this.state.agent = { ...agent, error: '未配置 Hub，无法同步撤销。', notice: '' };
+      this.renderAgentPanel();
+      return;
+    }
+    if (!assessment.patch || !proposal.task_id) return;
+    this.state.agent = { ...agent, busyId: proposalId, error: '', notice: '' };
+    this.renderAgentPanel();
+    try {
+      await this.services.taskStore.updateTask(proposal.task_id, assessment.patch as TaskPatch);
+    } catch (err) {
+      if (this.state.disposed) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.state.agent = { ...this.state.agent, busyId: '', error: `撤销失败：${message}`, notice: '' };
+      this.renderAgentPanel();
+      return;
+    }
+    if (this.state.disposed) return;
+    const cur = this.state.agent;
+    this.state.agent = {
+      ...cur,
+      busyId: '',
+      recentApplied: cur.recentApplied.filter((p) => p.id !== proposalId),
+      decisions: { ...cur.decisions, [proposalId]: { status: 'undone', synced: false, at: Date.now() } },
+      error: '',
+      notice: '已撤销并恢复任务原值',
+    };
     this.services.refreshTaskViews?.();
     await this.syncPendingAgentDecisions();
     if (this.state.disposed) return;
@@ -1455,7 +1542,7 @@ export class PfcTimelinePanel {
     }
     if (agent.error) body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-error', text: agent.error }));
     if (agent.notice) body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-notice', text: agent.notice }));
-    if (agent.status === 'loading' && agent.proposals.length === 0) {
+    if (agent.status === 'loading' && agent.proposals.length === 0 && agent.recentApplied.length === 0) {
       body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted', text: '正在读取 Agent 建议…' }));
       return;
     }
@@ -1466,7 +1553,6 @@ export class PfcTimelinePanel {
           ? '暂时无法读取 Agent 建议，可点“刷新”重试。'
           : '暂无待确认的 Agent 提案。可点“生成今日安排”让规则先给一版；外部 Agent 或定时任务也能通过 Hub API 提交提案。',
       }));
-      return;
     }
     const tasks = this.services.taskStore.snapshot?.().tasks ?? [];
     for (const proposal of agent.proposals) {
@@ -1528,9 +1614,66 @@ export class PfcTimelinePanel {
       item.appendChild(row);
       body.appendChild(item);
     }
+    if (agent.recentApplied.length > 0) {
+      body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-agent-section-title', text: '最近已应用' }));
+      for (const proposal of agent.recentApplied) {
+        const busy = agent.busyId === proposal.id;
+        const item = createEl(doc, 'div', {
+          cls: 'pfc-tl-ai-item pfc-tl-ai-item--applied',
+          attrs: { 'data-agent-applied-id': proposal.id },
+        });
+        const head = createEl(doc, 'div', { cls: 'pfc-tl-ai-head' });
+        head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-kind', text: agentKindLabel(proposal.kind) }));
+        head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-title', text: proposal.title }));
+        head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-badge is-accepted', text: '已应用' }));
+        item.appendChild(head);
+        const diff = buildAgentProposalDiff(proposal, tasks);
+        if (diff.length > 0) {
+          const diffEl = createEl(doc, 'div', { cls: 'pfc-tl-ai-diff' });
+          for (const line of diff) diffEl.appendChild(createEl(doc, 'div', { text: line }));
+          item.appendChild(diffEl);
+        }
+        const assessment = assessAgentProposalUndo(proposal, tasks);
+        if (assessment.reason === 'task_changed') {
+          const warn = createEl(doc, 'div', {
+            cls: 'pfc-tl-ai-conflict',
+            attrs: { 'data-role': 'tl-agent-undo-conflict' },
+          });
+          warn.appendChild(createEl(doc, 'div', { text: '任务在应用后又被修改，已暂停自动撤销以免覆盖你的最新修改：' }));
+          for (const c of assessment.conflicts) {
+            warn.appendChild(createEl(doc, 'div', { text: `${c.label}：应用后为 ${c.base}，当前为 ${c.current}` }));
+          }
+          item.appendChild(warn);
+        } else if (assessment.reason === 'task_missing') {
+          item.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-hint', text: '目标任务已不存在，无需撤销。' }));
+        }
+        const row = createEl(doc, 'div', { cls: 'pfc-tl-ai-decision' });
+        if (assessment.ok) {
+          const undo = createEl(doc, 'button', {
+            cls: 'pfc-tl-btn pfc-tl-btn--sm',
+            text: busy ? '撤销中…' : '撤销',
+            attrs: { type: 'button', 'data-action': 'tl-agent-undo', 'data-proposal-id': proposal.id },
+          }) as HTMLButtonElement;
+          undo.disabled = Boolean(agent.busyId);
+          row.appendChild(undo);
+        } else if (assessment.reason === 'task_changed') {
+          const blocked = createEl(doc, 'button', {
+            cls: 'pfc-tl-btn pfc-tl-btn--sm',
+            text: '无法自动撤销',
+            attrs: { type: 'button', 'data-role': 'tl-agent-undo-disabled' },
+          }) as HTMLButtonElement;
+          blocked.disabled = true;
+          row.appendChild(blocked);
+        } else if (assessment.reason === 'not_undoable') {
+          row.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-ai-badge', text: '缺少基线，无法自动撤销' }));
+        }
+        if (row.childNodes.length > 0) item.appendChild(row);
+        body.appendChild(item);
+      }
+    }
     body.appendChild(createEl(doc, 'div', {
       cls: 'pfc-tl-muted pfc-tl-ai-hint',
-      text: 'Agent 只提交提案；接受后由插件写入 Markdown，若任务在提案生成后已被修改会先拦截并让你确认。',
+      text: 'Agent 只提交提案；接受后由插件写入 Markdown，若任务在提案生成后已被修改会先拦截并让你确认；最近已应用的改期/优先级可在任务未被再次修改时一键撤销。',
     }));
   }
 

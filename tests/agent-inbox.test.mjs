@@ -17,7 +17,7 @@ function localDate() {
 const FUTURE = '2099-01-01T00:00:00+08:00';
 
 test('Agent 提案核心：解析容错、diff 展示与过期判断', () => {
-  assert.deepEqual(inbox.parseAgentInbox(null), { proposals: [], counts: { pending: 0, applied: 0, rejected: 0, expired: 0 }, server_time: '' });
+  assert.deepEqual(inbox.parseAgentInbox(null), { proposals: [], counts: { pending: 0, applied: 0, rejected: 0, expired: 0, undone: 0 }, server_time: '' });
   assert.deepEqual(inbox.parseAgentInbox({ date: '2026-12-19', items: [] }).proposals, [], '时间轴响应不会被误当成提案');
   const parsed = inbox.parseAgentInbox({
     proposals: [
@@ -104,6 +104,59 @@ test('Agent 提案基线：解析 base、按基线展示 diff、冲突检测与�
     id: 'p2', kind: 'advice', title: '建议', rationale: 'y', evidence: ['e'], base: { scheduled: null }, expires_at: FUTURE, status: 'pending',
   });
   assert.deepEqual(inbox.findAgentProposalConflict(advice, [changedTask]), []);
+});
+
+test('Agent 提案撤销：恢复 base 的反向 patch、任务缺失/应用后再次修改拦截', () => {
+  const applied = inbox.normalizeAgentProposal({
+    id: 'prop_undo', kind: 'reschedule', task_id: 't1', title: '改期', rationale: '理由', evidence: ['e1'],
+    patch: { scheduled: '2026-12-19', scheduledTime: '09:00', tags: ['focus', 'AI'] },
+    base: { scheduled: null, scheduledTime: null, tags: ['work', 'AI'] },
+    source: 'rule', expires_at: FUTURE, status: 'applied',
+  });
+  assert.equal(applied.status, 'applied');
+  assert.equal(inbox.isAgentProposalUndoable(applied), true);
+  assert.deepEqual(inbox.buildAgentUndoPatch(applied), { scheduled: null, scheduledTime: null, tags: ['work', 'AI'] });
+
+  const matchingTask = {
+    pfcId: 't1', title: '写周报', project: null, priority: null, scheduled: '2026-12-19', due: null,
+    scheduledTime: '09:00', dueTime: null, tags: ['AI', 'focus', 'AI'], timeEstimate: 0, done: false,
+  };
+  const ok = inbox.assessAgentProposalUndo(applied, [matchingTask]);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.reason, 'ok');
+  assert.deepEqual(ok.patch, { scheduled: null, scheduledTime: null, tags: ['work', 'AI'] });
+
+  // 应用后用户又把计划日期改到 2099-12-26 → 不允许自动撤销覆盖最新修改
+  const changed = { ...matchingTask, scheduled: '2099-12-26' };
+  const drift = inbox.assessAgentProposalUndo(applied, [changed]);
+  assert.equal(drift.ok, false);
+  assert.equal(drift.reason, 'task_changed');
+  assert.deepEqual(drift.conflicts, [
+    { key: 'scheduled', label: '计划日期', base: '2026-12-19', current: '2099-12-26' },
+  ]);
+  assert.equal(inbox.assessAgentProposalUndo(applied, []).reason, 'task_missing');
+
+  // patch 某些字段缺少 base、旧提案、新建任务/建议均不可自动撤销
+  const partial = inbox.normalizeAgentProposal({
+    id: 'prop_partial', kind: 'prioritize', task_id: 't1', title: '调优先级', rationale: 'y', evidence: ['e'],
+    patch: { priority: 'high', scheduled: '2026-12-19' }, base: { priority: 'high' }, expires_at: FUTURE, status: 'applied',
+  });
+  assert.equal(inbox.buildAgentUndoPatch(partial), null);
+  assert.equal(inbox.isAgentProposalUndoable(partial), false);
+  const legacy = inbox.normalizeAgentProposal({
+    id: 'prop_old', kind: 'reschedule', task_id: 't1', title: '旧', rationale: 'y', evidence: ['e'],
+    patch: { scheduled: '2026-12-19' }, base: null, expires_at: FUTURE, status: 'applied',
+  });
+  assert.equal(inbox.buildAgentUndoPatch(legacy), null);
+  assert.equal(inbox.assessAgentProposalUndo(legacy, [matchingTask]).reason, 'not_undoable');
+  const created = inbox.normalizeAgentProposal({
+    id: 'prop_new', kind: 'create_task', task_id: null, title: '新建', rationale: 'y', evidence: ['e'],
+    patch: { title: '新建', scheduled: '2026-12-19' }, base: { title: '新建' }, expires_at: FUTURE, status: 'applied',
+  });
+  assert.equal(inbox.buildAgentUndoPatch(created), null);
+  // pending 状态的提案即便带 base 也不能撤销
+  const pending = { ...applied, status: 'pending' };
+  assert.equal(inbox.isAgentProposalUndoable(pending), false);
 });
 
 test('Agent 状态核心：解析调度配置与运行记录，请求失败返回 null', async () => {
@@ -429,6 +482,175 @@ test('时间轴「Agent 建议」：任务在提案生成后被修改 → 冲突
     assert.equal(decisionCalls[0].decision, 'applied');
     assert.match(root.querySelector('[data-role="tl-agent-body"]').textContent, /已按你的确认覆盖写入 Vault/);
     assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (view) await view.onClose();
+    await env.cleanup();
+  }
+});
+
+test('时间轴「最近已应用」：接受改期后出现撤销 → 恢复原值并回写 Hub undone', async () => {
+  const date = localDate();
+  const env = await openPlugin({
+    files: { 'PFC/Todo.md': '' },
+    pluginData: { hubUrl: 'http://hub.test', hubToken: 'pfc_test_token', hubAutoArchive: false, hubAutoSync: false },
+  });
+  const added = await env.plugin.services.taskStore.addTask({ title: '写周报' });
+  const taskId = added.task.pfcId;
+  const timeline = {
+    date, schema_version: 1, generated_at: `${date}T10:00:00+08:00`, refresh_interval_minutes: 15,
+    next_refresh_at: FUTURE, stale: false, summary: { sources: {} }, items: [], gaps: [],
+  };
+  const proposal = {
+    id: 'prop_undo1', kind: 'reschedule', task_id: taskId, title: '把周报安排到今天',
+    rationale: '今天还没有安排重点任务', evidence: [`task:${taskId}`],
+    patch: { scheduled: date }, base: { scheduled: null }, source: 'rule',
+    created_at: `${date}T06:30:00+08:00`, expires_at: FUTURE, status: 'pending',
+  };
+  const decisionCalls = [];
+  const originalFetch = globalThis.fetch;
+  const ok = (body) => ({ ok: true, status: 200, json: async () => body });
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = String(init.method || 'GET').toUpperCase();
+    if (u.includes('/api/v1/timeline/')) return ok(timeline);
+    if (u.includes('/api/v1/days')) return ok({ days: [] });
+    if (u.includes('/api/v1/sources')) return ok({ sources: [], adapters: {} });
+    if (u.includes('/api/v1/map/')) return ok({ date, points: [], segments: [] });
+    if (u.includes('/api/v1/agent/proposals/') && u.endsWith('/decision') && method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}'));
+      decisionCalls.push({ id: proposal.id, ...body });
+      proposal.status = body.decision;
+      return ok({ proposal: { ...proposal } });
+    }
+    if (u.includes('/api/v1/agent/status')) {
+      return ok({
+        date, enabled: true,
+        schedule: { enabled: true, hour: 6, minute: 30, label: '06:30', timezone: 'UTC+08:00' },
+        next_run_at: FUTURE, today_run: null,
+        pending_proposals: proposal.status === 'pending' ? 1 : 0,
+        profile: { available: false, documents: 0, updated_at: null }, server_time: `${date}T10:00:00+08:00`,
+      });
+    }
+    if (u.includes('/api/v1/agent/proposals')) {
+      const status = new URL(u).searchParams.get('status') || 'pending';
+      const list = status === 'all' ? [proposal] : [proposal].filter((p) => p.status === status);
+      return ok({
+        proposals: list.map((p) => ({ ...p })),
+        counts: { pending: proposal.status === 'pending' ? 1 : 0, applied: proposal.status === 'applied' ? 1 : 0,
+          rejected: 0, expired: 0, undone: proposal.status === 'undone' ? 1 : 0 },
+        server_time: `${date}T10:00:00+08:00`,
+      });
+    }
+    return ok({});
+  };
+  let view;
+  try {
+    const factory = env.plugin._views.get('pfc-timeline-view');
+    view = factory(env.app.workspace.getLeaf('tab'));
+    await view.onOpen();
+    await flush(8);
+    const root = view.contentEl;
+    const taskValue = () => env.plugin.services.taskStore.snapshot().tasks.find((t) => t.pfcId === taskId).scheduled;
+    assert.equal(taskValue(), null);
+    assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 1);
+
+    click(root.querySelector('[data-agent-proposal-id="prop_undo1"] [data-action="tl-agent-accept"]'), env.win);
+    await flush(8);
+    assert.equal(taskValue(), date, '接受后写入计划日期');
+    assert.equal(decisionCalls[0].decision, 'applied');
+    assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 0);
+    const appliedCard = root.querySelector('[data-agent-applied-id="prop_undo1"]');
+    assert.ok(appliedCard, '接受后立即出现在「最近已应用」');
+    assert.match(root.querySelector('[data-role="tl-agent-body"]').textContent, /最近已应用/);
+    const undoBtn = appliedCard.querySelector('[data-action="tl-agent-undo"]');
+    assert.ok(undoBtn, '最近已应用卡片提供撤销按钮');
+    assert.match(undoBtn.textContent, /撤销/);
+
+    click(undoBtn, env.win);
+    await flush(8);
+    assert.equal(taskValue(), null, '撤销恢复 base 中的未设置');
+    assert.ok(decisionCalls.some((c) => c.decision === 'undone'), '撤销决定回写 Hub undone');
+    assert.equal(root.querySelector('[data-agent-applied-id="prop_undo1"]'), null, '撤销后从最近已应用移除');
+    assert.match(root.querySelector('[data-role="tl-agent-body"]').textContent, /已撤销并恢复任务原值/);
+    assert.equal(proposal.status, 'undone');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (view) await view.onClose();
+    await env.cleanup();
+  }
+});
+
+test('时间轴「最近已应用」：任务在应用后再次被修改 → 显示警告并停用自动撤销', async () => {
+  const date = localDate();
+  const env = await openPlugin({
+    files: { 'PFC/Todo.md': '' },
+    pluginData: { hubUrl: 'http://hub.test', hubToken: 'pfc_test_token', hubAutoArchive: false, hubAutoSync: false },
+  });
+  const added = await env.plugin.services.taskStore.addTask({ title: '写周报' });
+  const taskId = added.task.pfcId;
+  await env.plugin.services.taskStore.updateTask(taskId, { scheduled: date });
+  const timeline = {
+    date, schema_version: 1, generated_at: `${date}T10:00:00+08:00`, refresh_interval_minutes: 15,
+    next_refresh_at: FUTURE, stale: false, summary: { sources: {} }, items: [], gaps: [],
+  };
+  const appliedProposal = {
+    id: 'prop_drift1', kind: 'reschedule', task_id: taskId, title: '把周报安排到今天',
+    rationale: '今天还没有安排重点任务', evidence: [`task:${taskId}`],
+    patch: { scheduled: date }, base: { scheduled: null }, source: 'rule',
+    created_at: `${date}T06:30:00+08:00`, expires_at: FUTURE, status: 'applied',
+  };
+  const decisionCalls = [];
+  const originalFetch = globalThis.fetch;
+  const ok = (body) => ({ ok: true, status: 200, json: async () => body });
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('/api/v1/timeline/')) return ok(timeline);
+    if (u.includes('/api/v1/days')) return ok({ days: [] });
+    if (u.includes('/api/v1/sources')) return ok({ sources: [], adapters: {} });
+    if (u.includes('/api/v1/map/')) return ok({ date, points: [], segments: [] });
+    if (u.includes('/api/v1/agent/proposals/') && u.endsWith('/decision')) {
+      decisionCalls.push(JSON.parse(String(init.body || '{}')));
+      return ok({ proposal: { ...appliedProposal } });
+    }
+    if (u.includes('/api/v1/agent/status')) {
+      return ok({
+        date, enabled: true,
+        schedule: { enabled: true, hour: 6, minute: 30, label: '06:30', timezone: 'UTC+08:00' },
+        next_run_at: FUTURE, today_run: null, pending_proposals: 0,
+        profile: { available: false, documents: 0, updated_at: null }, server_time: `${date}T10:00:00+08:00`,
+      });
+    }
+    if (u.includes('/api/v1/agent/proposals')) {
+      const status = new URL(u).searchParams.get('status') || 'pending';
+      const list = status === 'applied' ? [appliedProposal] : [];
+      return ok({ proposals: list.map((p) => ({ ...p })), counts: { pending: 0, applied: list.length, rejected: 0, expired: 0, undone: 0 }, server_time: `${date}T10:00:00+08:00` });
+    }
+    return ok({});
+  };
+  let view;
+  try {
+    const factory = env.plugin._views.get('pfc-timeline-view');
+    view = factory(env.app.workspace.getLeaf('tab'));
+    await view.onOpen();
+    await flush(8);
+    const root = view.contentEl;
+    assert.ok(root.querySelector('[data-agent-applied-id="prop_drift1"] [data-action="tl-agent-undo"]'), '应用后未修改时可撤销');
+
+    await env.plugin.services.taskStore.updateTask(taskId, { scheduled: '2099-12-26' });
+    click(root.querySelector('[data-action="tl-agent-refresh"]'), env.win);
+    await flush(8);
+    const card = root.querySelector('[data-agent-applied-id="prop_drift1"]');
+    assert.ok(card);
+    const warn = card.querySelector('[data-role="tl-agent-undo-conflict"]');
+    assert.ok(warn, '应用后再次修改显示停用撤销警告');
+    assert.match(warn.textContent, /任务在应用后又被修改/);
+    assert.match(warn.textContent, new RegExp(`计划日期：应用后为 ${date}，当前为 2099-12-26`));
+    assert.equal(card.querySelector('[data-action="tl-agent-undo"]'), null, '不存在可点击的撤销按钮');
+    const disabled = card.querySelector('[data-role="tl-agent-undo-disabled"]');
+    assert.ok(disabled && /无法自动撤销/.test(disabled.textContent));
+    assert.equal(env.plugin.services.taskStore.snapshot().tasks.find((t) => t.pfcId === taskId).scheduled, '2099-12-26', '不覆盖用户最新修改');
+    assert.equal(decisionCalls.length, 0);
   } finally {
     globalThis.fetch = originalFetch;
     if (view) await view.onClose();

@@ -8,7 +8,7 @@ import type { Task } from '../domain/task';
  * - 写入/拒绝结果通过 decision 接口回写 Hub（失败可在界面重试同步）。
  */
 
-export type AgentProposalStatus = 'pending' | 'applied' | 'rejected' | 'expired';
+export type AgentProposalStatus = 'pending' | 'applied' | 'rejected' | 'expired' | 'undone';
 
 export type AgentProposalBaseValue = string | string[] | number | null;
 export type AgentProposalBase = Partial<Record<keyof AiPatch, AgentProposalBaseValue>>;
@@ -36,6 +36,7 @@ export interface AgentInboxCounts {
   applied: number;
   rejected: number;
   expired: number;
+  undone: number;
 }
 
 export interface AgentInboxResponse {
@@ -88,7 +89,7 @@ export interface AgentStatusResponse {
   server_time: string;
 }
 
-export type AgentDecision = 'applied' | 'rejected';
+export type AgentDecision = 'applied' | 'rejected' | 'undone';
 export type FetchLike = (input: string, init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{
   ok: boolean;
   status: number;
@@ -222,7 +223,7 @@ export function normalizeAgentProposal(raw: unknown): AgentProposal | null {
   const kind = asString(src.kind, 30) as AiProposalAction;
   if (!id || !KINDS.has(kind)) return null;
   const statusRaw = asString(src.status, 20) as AgentProposalStatus;
-  const status: AgentProposalStatus = ['pending', 'applied', 'rejected', 'expired'].includes(statusRaw) ? statusRaw : 'pending';
+  const status: AgentProposalStatus = ['pending', 'applied', 'rejected', 'expired', 'undone'].includes(statusRaw) ? statusRaw : 'pending';
   return {
     id,
     kind,
@@ -252,6 +253,7 @@ export function parseAgentInbox(data: unknown): AgentInboxResponse {
     applied: num(countsRaw.applied),
     rejected: num(countsRaw.rejected),
     expired: num(countsRaw.expired),
+    undone: num(countsRaw.undone),
   };
   return {
     proposals,
@@ -363,6 +365,74 @@ export function findAgentProposalConflict(
   return conflicts;
 }
 
+/** 生成恢复 base 的反向 patch；只有 reschedule/prioritize、带任务 id 且 patch 每个字段都存在基线时才能安全撤销。 */
+export function buildAgentUndoPatch(
+  proposal: Pick<AgentProposal, 'kind' | 'task_id' | 'patch' | 'base'>,
+): AiPatch | null {
+  if (proposal.kind !== 'reschedule' && proposal.kind !== 'prioritize') return null;
+  const patch = proposal.patch;
+  const base = proposal.base;
+  if (!patch || !base || !proposal.task_id) return null;
+  const patchRec = patch as Record<string, unknown>;
+  const baseRec = base as Record<string, unknown>;
+  const undo: Record<string, unknown> = {};
+  let any = false;
+  for (const key of PATCH_KEYS) {
+    if (!(key in patchRec)) continue;
+    if (!(key in baseRec)) return null;
+    undo[key] = baseRec[key];
+    any = true;
+  }
+  return any ? (undo as unknown as AiPatch) : null;
+}
+
+export function isAgentProposalUndoable(
+  proposal: Pick<AgentProposal, 'kind' | 'task_id' | 'patch' | 'base' | 'status'>,
+): boolean {
+  return proposal.status === 'applied' && buildAgentUndoPatch(proposal) !== null;
+}
+
+export type AgentUndoReason = 'ok' | 'not_undoable' | 'task_missing' | 'task_changed';
+
+export interface AgentUndoAssessment {
+  ok: boolean;
+  reason: AgentUndoReason;
+  patch: AiPatch | null;
+  conflicts: AgentProposalConflict[];
+}
+
+/** 撤销前检查：目标任务仍在、且当前值仍等于提案写入值（未被用户再次修改）才允许自动恢复 base。 */
+export function assessAgentProposalUndo(
+  proposal: Pick<AgentProposal, 'kind' | 'task_id' | 'patch' | 'base'>,
+  tasks: readonly Task[],
+): AgentUndoAssessment {
+  const patch = buildAgentUndoPatch(proposal);
+  if (!patch || !proposal.task_id || !proposal.patch) {
+    return { ok: false, reason: 'not_undoable', patch: null, conflicts: [] };
+  }
+  const task = tasks.find((t) => t.pfcId === proposal.task_id);
+  if (!task) return { ok: false, reason: 'task_missing', patch, conflicts: [] };
+  const patchRec = proposal.patch as Record<string, unknown>;
+  const current = task as unknown as Record<string, unknown>;
+  const conflicts: AgentProposalConflict[] = [];
+  for (const key of PATCH_KEYS) {
+    if (!(key in patchRec)) continue;
+    const appliedVal = patchRec[key];
+    const curVal = current[key];
+    if (normalizedConflictValue(key, appliedVal) !== normalizedConflictValue(key, curVal)) {
+      conflicts.push({
+        key,
+        label: PATCH_LABELS[key],
+        base: fmtPatchedValue(key, appliedVal),
+        current: fmtPatchedValue(key, curVal),
+      });
+    }
+  }
+  return conflicts.length
+    ? { ok: false, reason: 'task_changed', patch, conflicts }
+    : { ok: true, reason: 'ok', patch, conflicts: [] };
+}
+
 async function hubJson<T>(
   base: string,
   token: string,
@@ -398,6 +468,18 @@ async function hubJson<T>(
 
 export async function fetchAgentProposals(base: string, token: string, fetchFn?: FetchLike): Promise<AgentInboxResponse> {
   const data = await hubJson<unknown>(base, token, '/api/v1/agent/proposals?status=pending&limit=50', {}, fetchFn);
+  return parseAgentInbox(data);
+}
+
+/** 拉取最近已应用的提案（用于面板「最近已应用」与安全撤销）。 */
+export async function fetchAppliedAgentProposals(
+  base: string,
+  token: string,
+  limit = 5,
+  fetchFn?: FetchLike,
+): Promise<AgentInboxResponse> {
+  const capped = Math.max(1, Math.min(20, Math.round(limit)));
+  const data = await hubJson<unknown>(base, token, `/api/v1/agent/proposals?status=applied&limit=${capped}`, {}, fetchFn);
   return parseAgentInbox(data);
 }
 
