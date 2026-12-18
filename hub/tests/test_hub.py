@@ -788,6 +788,109 @@ class HubApiTests(unittest.TestCase):
             with self.hub._connect() as conn:
                 self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM agent_proposals").fetchone()["n"], 0)
 
+    def test_24_agent_auto_day_plan_and_status(self):
+        """每日自动计划：环境变量调度、无 plan_context 跳过、每天一次、agent_runs 记录、/agent/status、重置清理。"""
+        today_date = datetime.now().date()
+        today = today_date.isoformat()
+        overdue = (today_date - timedelta(days=2)).isoformat()
+        st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+        self.assertEqual(st, 200, code_body)
+        st, dev = self.req("POST", "/api/v1/pair/redeem", {
+            "code": code_body["code"], "device_name": "自动计划测试 Agent", "source": "agent"})
+        self.assertEqual(st, 200, dev)
+        agent = dev["device_token"]
+        keys = ("PFC_AGENT_PLAN_ENABLED", "PFC_AGENT_PLAN_HOUR", "PFC_AGENT_PLAN_MINUTE")
+        saved = {k: os.environ.get(k) for k in keys}
+        try:
+            for k in keys:
+                os.environ.pop(k, None)
+            with self.hub._connect() as conn:
+                conn.execute("DELETE FROM agent_runs")
+                conn.execute("DELETE FROM agent_proposals")
+                conn.execute("DELETE FROM plan_context")
+            sched = self.hub.agent_plan_schedule()
+            self.assertTrue(sched["enabled"])
+            self.assertEqual((sched["hour"], sched["minute"], sched["label"]), (6, 30, "06:30"))
+            self.assertTrue(sched["timezone"].startswith("UTC"))
+
+            # Agent 令牌可读 /agent/status（最小权限白名单内）
+            st, status0 = self.req("GET", f"/api/v1/agent/status?date={today}", token=agent)
+            self.assertEqual(st, 200, status0)
+            self.assertEqual(status0["date"], today)
+            self.assertTrue(status0["enabled"])
+            self.assertEqual(status0["schedule"]["label"], "06:30")
+            self.assertIsNone(status0["today_run"])
+            self.assertEqual(status0["pending_proposals"], 0)
+            self.assertTrue(status0["next_run_at"])
+            st, _ = self.req("GET", "/api/v1/agent/status?date=bad-date", token=agent)
+            self.assertEqual(st, 400)
+
+            before = datetime.fromisoformat(f"{today}T05:00:00").replace(tzinfo=pfc_hub.local_tz())
+            after = datetime.fromisoformat(f"{today}T07:00:00").replace(tzinfo=pfc_hub.local_tz())
+            self.assertIsNone(self.hub._maybe_auto_agent_plan(before), "未到 06:30 不应运行")
+            self.assertIsNone(self.hub._maybe_auto_agent_plan(after), "没有 plan_context 时跳过且不记 run")
+            with self.hub._connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM agent_runs").fetchone()["n"], 0)
+
+            st, _ = self.req("PUT", "/api/v1/plan-context", {
+                "generated_at": f"{today}T06:00:00+08:00", "source": "obsidian-plugin",
+                "summary": {"total": 1, "open": 1, "done": 0, "overdue": 1, "today": 0,
+                            "upcoming_7d": 0, "high_priority_open": 1},
+                "tasks": [{"id": "tsk_auto_overdue", "title": "自动计划逾期任务", "project": None,
+                           "priority": "high", "scheduled": None, "due": overdue, "scheduled_time": None,
+                           "due_time": None, "tags": [], "done": False, "overdue": True}],
+                "projects": [], "tags": [],
+            }, self.admin)
+            self.assertEqual(st, 200)
+            run = self.hub._maybe_auto_agent_plan(after)
+            self.assertIsNotNone(run)
+            self.assertEqual(run["day"], today)
+            self.assertEqual(run["kind"], "auto_day_plan")
+            self.assertEqual(run["trigger"], "schedule")
+            self.assertEqual(run["created"], 1, run)
+            self.assertEqual(len(run["proposal_ids"]), 1)
+            self.assertIsNone(self.hub._maybe_auto_agent_plan(after), "当天第二次调用应直接跳过")
+            with self.hub._connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM agent_runs").fetchone()["n"], 1)
+                audit_rows = [(r["actor"], r["action"]) for r in conn.execute("SELECT actor, action FROM audit").fetchall()]
+            self.assertIn(("scheduler", "agent.day_plan"), audit_rows)
+
+            st, status1 = self.req("GET", f"/api/v1/agent/status?date={today}", token=agent)
+            self.assertEqual(st, 200, status1)
+            self.assertIsNotNone(status1["today_run"])
+            self.assertEqual(status1["today_run"]["created"], 1)
+            self.assertEqual(status1["today_run"]["proposal_ids"], run["proposal_ids"])
+            self.assertEqual(status1["pending_proposals"], 1)
+
+            # 关闭开关与自定义时间
+            os.environ["PFC_AGENT_PLAN_ENABLED"] = "0"
+            self.assertFalse(self.hub.agent_plan_schedule()["enabled"])
+            st, status_off = self.req("GET", f"/api/v1/agent/status?date={today}", token=agent)
+            self.assertEqual(st, 200)
+            self.assertFalse(status_off["enabled"])
+            self.assertIsNone(status_off["next_run_at"])
+            self.assertIsNone(self.hub._maybe_auto_agent_plan(before))
+            os.environ["PFC_AGENT_PLAN_ENABLED"] = "1"
+            os.environ["PFC_AGENT_PLAN_HOUR"] = "7"
+            os.environ["PFC_AGENT_PLAN_MINUTE"] = "15"
+            self.assertEqual(self.hub.agent_plan_schedule()["label"], "07:15")
+
+            # 云端重置清理 agent_runs 与提案
+            st, reset = self.req("POST", "/api/v1/admin/reset", {"scope": "data"}, self.admin)
+            self.assertEqual(st, 200, reset)
+            self.assertGreaterEqual(reset["removed"]["agent_runs"], 1)
+            self.assertGreaterEqual(reset["removed"]["agent_proposals"], 1)
+            st, status2 = self.req("GET", f"/api/v1/agent/status?date={today}", token=agent)
+            self.assertEqual(st, 200)
+            self.assertIsNone(status2["today_run"])
+            self.assertEqual(status2["pending_proposals"], 0)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
 class MifitAdapterTests(unittest.TestCase):
     """非 demo 模式下，用假 mifit 桥验证二维码登录状态机与导出入库。"""
 

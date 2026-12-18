@@ -447,6 +447,19 @@ paths:
       responses:
         '200': { description: agent_context }
         '401': { description: unauthorized }
+  /api/v1/agent/status:
+    get:
+      summary: Agent 运行状态（每日自动计划开关/时间/下次运行、今日运行记录、待确认提案数）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: date
+          required: false
+          schema: { type: string, description: YYYY-MM-DD，缺省为服务器本地今天 }
+      responses:
+        '200': { description: '{date, enabled, schedule:{enabled,hour,minute,label,timezone}, next_run_at, today_run, pending_proposals, server_time}' }
+        '400': { description: invalid_request }
+        '401': { description: unauthorized }
   /api/v1/agent/proposals:
     get:
       summary: 列出 Agent 提案（默认 pending；读取前自动把过期 pending 标为 expired）

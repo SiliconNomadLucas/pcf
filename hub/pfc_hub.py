@@ -52,6 +52,9 @@ AGENT_PRIORITIES = {"high", "medium", "low"}
 AGENT_MAX_PENDING = 50
 AGENT_MAX_TTL_DAYS = 30
 AGENT_DEFAULT_TTL_DAYS = 7
+AGENT_PLAN_DEFAULT_HOUR = 6
+AGENT_PLAN_DEFAULT_MINUTE = 30
+AGENT_AUTO_PLAN_KIND = "auto_day_plan"
 AGENT_FORBIDDEN_RAW = ("\"lat\"", "\"lon\"", "\"transcript\"", "\"coordinates\"", "\"body\"", "\"audio\"")
 AGENT_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,120}$")
 AGENT_PROPOSAL_ID_RE = re.compile(r"^prop_[a-f0-9]{6,24}$")
@@ -574,6 +577,19 @@ class PfcHub:
                 );
                 CREATE INDEX IF NOT EXISTS idx_agent_proposals_status ON agent_proposals(status, created_at);
                 CREATE INDEX IF NOT EXISTS idx_agent_proposals_fp ON agent_proposals(fingerprint, created_at);
+                CREATE TABLE IF NOT EXISTS agent_runs (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  day TEXT NOT NULL,
+                  kind TEXT NOT NULL,
+                  trigger TEXT NOT NULL DEFAULT 'schedule',
+                  ran_at TEXT NOT NULL,
+                  created INTEGER NOT NULL DEFAULT 0,
+                  deduped INTEGER NOT NULL DEFAULT 0,
+                  limited INTEGER NOT NULL DEFAULT 0,
+                  proposal_ids_json TEXT NOT NULL DEFAULT '[]',
+                  UNIQUE(day, kind)
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_runs_day ON agent_runs(day);
                 """
             )
 
@@ -610,6 +626,8 @@ class PfcHub:
             cutoff_ts = (datetime.now(local_tz()) - timedelta(days=keep)).isoformat(timespec="seconds")
             cur = conn.execute("DELETE FROM agent_proposals WHERE status<>'pending' AND created_at < ?", (cutoff_ts,))
             counts["agent_proposals"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+            cur = conn.execute("DELETE FROM agent_runs WHERE day < ?", (cutoff_day,))
+            counts["agent_runs"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
             conn.execute("DELETE FROM web_sessions WHERE expires_at < ? OR revoked_at IS NOT NULL", (now_iso(),))
         removed_files = 0
         for f in self.files_dir.glob("*.json"):
@@ -1907,7 +1925,7 @@ class PfcHub:
                     if row[col]:
                         touched_days.add(str(row[col]))
             for table in ("events", "timeline_days", "daily_snapshots", "drafts",
-                          "reminders", "plan_context", "source_status", "agent_proposals"):
+                          "reminders", "plan_context", "source_status", "agent_proposals", "agent_runs"):
                 cur = conn.execute(f"DELETE FROM {table}")
                 counts[table] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
             if scope == "full":
@@ -2453,6 +2471,125 @@ class PfcHub:
             "proposals": [r["proposal"] for r in results],
         }
 
+    @staticmethod
+    def _agent_run_from_row(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            ids = json.loads(row["proposal_ids_json"] or "[]")
+        except Exception:
+            ids = []
+        return {
+            "day": row["day"],
+            "kind": row["kind"],
+            "trigger": row["trigger"],
+            "ran_at": row["ran_at"],
+            "created": int(row["created"] or 0),
+            "deduped": int(row["deduped"] or 0),
+            "limited": bool(row["limited"]),
+            "proposal_ids": ids if isinstance(ids, list) else [],
+        }
+
+    def agent_plan_schedule(self) -> dict[str, Any]:
+        """每日自动计划调度配置（环境变量可调；默认每天 06:30 本地时间开启）。"""
+        raw_enabled = os.environ.get("PFC_AGENT_PLAN_ENABLED")
+        enabled = True if raw_enabled is None else raw_enabled.strip().lower() not in ("0", "false", "off", "no", "")
+        try:
+            hour = int(os.environ.get("PFC_AGENT_PLAN_HOUR") or AGENT_PLAN_DEFAULT_HOUR)
+        except (TypeError, ValueError):
+            hour = AGENT_PLAN_DEFAULT_HOUR
+        if not 0 <= hour <= 23:
+            hour = AGENT_PLAN_DEFAULT_HOUR
+        try:
+            minute = int(os.environ.get("PFC_AGENT_PLAN_MINUTE") or AGENT_PLAN_DEFAULT_MINUTE)
+        except (TypeError, ValueError):
+            minute = AGENT_PLAN_DEFAULT_MINUTE
+        if not 0 <= minute <= 59:
+            minute = AGENT_PLAN_DEFAULT_MINUTE
+        offset = int((datetime.now(local_tz()).utcoffset() or timedelta(0)).total_seconds())
+        sign = "+" if offset >= 0 else "-"
+        offset = abs(offset)
+        return {
+            "enabled": enabled,
+            "hour": hour,
+            "minute": minute,
+            "label": f"{hour:02d}:{minute:02d}",
+            "timezone": f"UTC{sign}{offset // 3600:02d}:{(offset % 3600) // 60:02d}",
+        }
+
+    def get_agent_status(self, day: str) -> dict[str, Any]:
+        validate_date(day)
+        schedule = self.agent_plan_schedule()
+        now = datetime.now(local_tz())
+        today = now.date().isoformat()
+        with self._lock:
+            with self._connect() as conn:
+                self._expire_agent_proposals(conn)
+                row = conn.execute(
+                    "SELECT * FROM agent_runs WHERE day=? AND kind=? ORDER BY ran_at DESC, id DESC LIMIT 1",
+                    (day, AGENT_AUTO_PLAN_KIND),
+                ).fetchone()
+                today_row = conn.execute(
+                    "SELECT 1 FROM agent_runs WHERE day=? AND kind=? LIMIT 1",
+                    (today, AGENT_AUTO_PLAN_KIND),
+                ).fetchone()
+                pending = conn.execute(
+                    "SELECT COUNT(*) AS n FROM agent_proposals WHERE status='pending'"
+                ).fetchone()["n"]
+        next_run_at: str | None = None
+        if schedule["enabled"]:
+            target_today = now.replace(hour=schedule["hour"], minute=schedule["minute"], second=0, microsecond=0)
+            if today_row is not None or now >= target_today:
+                target_today = target_today + timedelta(days=1)
+            next_run_at = target_today.isoformat(timespec="seconds")
+        return {
+            "date": day,
+            "enabled": schedule["enabled"],
+            "schedule": schedule,
+            "next_run_at": next_run_at,
+            "today_run": self._agent_run_from_row(row) if row else None,
+            "pending_proposals": int(pending or 0),
+            "server_time": now_iso(),
+        }
+
+    def _maybe_auto_agent_plan(self, now: datetime | None = None) -> dict[str, Any] | None:
+        """调度器调用的每日自动计划：到点且存在 plan_context 时每天最多生成一次规则提案。"""
+        schedule = self.agent_plan_schedule()
+        if not schedule["enabled"]:
+            return None
+        current = now or datetime.now(local_tz())
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=local_tz())
+        else:
+            current = current.astimezone(local_tz())
+        day = current.date().isoformat()
+        target = current.replace(hour=schedule["hour"], minute=schedule["minute"], second=0, microsecond=0)
+        if current < target:
+            return None
+        with self._connect() as conn:
+            if conn.execute("SELECT 1 FROM agent_runs WHERE day=? AND kind=? LIMIT 1",
+                            (day, AGENT_AUTO_PLAN_KIND)).fetchone():
+                return None
+        if self.get_plan_context() is None:
+            return None
+        try:
+            result = self.generate_rule_day_plan(day, actor="scheduler")
+        except Exception as exc:
+            self.audit("scheduler", "agent.day_plan.error", str(exc)[:200])
+            return None
+        ids = [p["id"] for p in (result.get("proposals") or [])
+               if isinstance(p, dict) and isinstance(p.get("id"), str)]
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO agent_runs(day, kind, trigger, ran_at, created, deduped, limited, proposal_ids_json)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    (day, AGENT_AUTO_PLAN_KIND, "schedule", now_iso(),
+                     int(result.get("created") or 0), int(result.get("deduped") or 0),
+                     1 if result.get("limited") else 0, json.dumps(ids, ensure_ascii=False)),
+                )
+                row = conn.execute("SELECT * FROM agent_runs WHERE day=? AND kind=?",
+                                   (day, AGENT_AUTO_PLAN_KIND)).fetchone()
+        return self._agent_run_from_row(row) if row else None
+
     def backup(self) -> dict[str, Any]:
         stamp = datetime.now(local_tz()).strftime("%Y%m%d-%H%M%S")
         dest = self.backups_dir / f"pfc-backup-{stamp}.zip"
@@ -2544,6 +2681,7 @@ class PfcHub:
                 now2 = datetime.now(local_tz())
                 if now2 >= nxt:
                     self.run_aggregation_once()
+                    self._maybe_auto_agent_plan(now2)
         t = threading.Thread(target=loop, name="pfc-scheduler", daemon=True)
         t.start()
         return t
@@ -2711,6 +2849,10 @@ class HubHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     raise HttpError(400, "invalid_request", "limit 必须为整数")
                 return self._json(200, self.hub.list_agent_proposals(status, limit))
+            if path == "/api/v1/agent/status":
+                self._auth(allow_agent=True)
+                day = (qs.get("date") or [datetime.now(local_tz()).date().isoformat()])[0]
+                return self._json(200, self.hub.get_agent_status(day))
             if path == "/api/v1/days":
                 self._auth()
                 try:
