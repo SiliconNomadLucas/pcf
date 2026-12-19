@@ -58,6 +58,22 @@ class UiStyleParityTests(unittest.TestCase):
         self.assertIn("已配对 · ", desktop)
         self.assertIn("重新配对 / 更换设备", desktop)
 
+    def test_desktop_ui_copy_is_concise(self):
+        desktop = DESKTOP.read_text(encoding="utf-8")
+        for removed in [
+            "外置前额叶 · Windows 桌面采集器",
+            "设备令牌使用 Windows DPAPI 加密保存在本机",
+            "不截屏、不记键鼠；URL 去参数",
+            "关闭窗口会隐藏到系统托盘，采集继续在后台运行",
+            "最近采样：",
+            "等待 Hub 状态",
+            "Edge / Chrome / Brave / Chromium / Firefox，仅域名与标题",
+        ]:
+            self.assertNotIn(removed, desktop, f"desktop 界面仍残留解释性小字：{removed}")
+        self.assertIn('text="窗口：—"', desktop)
+        self.assertIn('text="记录浏览器历史"', desktop)
+        self.assertIn("已上传 0 · 队列 0 · 暂停：否", desktop)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -190,9 +190,6 @@ class DesktopApp:
         title_col = ctk.CTkFrame(header, fg_color="transparent")
         title_col.pack(side="left", padx=(12, 0))
         ctk.CTkLabel(title_col, text="PFC Desktop", font=self.f_title, text_color=TEXT, anchor="w").pack(anchor="w")
-        self.sub_label = ctk.CTkLabel(title_col, text=f"外置前额叶 · Windows 桌面采集器 · v{APP_VERSION}",
-                                      font=self.f_subtitle, text_color=MUTED, anchor="w")
-        self.sub_label.pack(anchor="w", pady=(1, 0))
         self.pill = ctk.CTkLabel(header, text="● 正在连接…", width=148, height=28, corner_radius=14,
                                  fg_color=ACCENT_SOFT, text_color=ACCENT, font=self.f_small_bold)
         self.pill.pack(side="right", padx=(12, 0))
@@ -202,10 +199,10 @@ class DesktopApp:
         self.device_label = ctk.CTkLabel(status_card, text="未配对", font=self.f_body_bold,
                                          text_color=TEXT, anchor="w")
         self.device_label.pack(fill="x")
-        self.current_label = ctk.CTkLabel(status_card, text="当前窗口：—", font=self.f_body,
-                                          text_color=TEXT, anchor="w", justify="left")
+        self.current_label = ctk.CTkLabel(status_card, text="窗口：—", font=self.f_body,
+                                          text_color=TEXT, anchor="w", justify="left", wraplength=640)
         self.current_label.pack(fill="x", pady=(5, 0))
-        self.stats_label = ctk.CTkLabel(status_card, text="最近采样：— · 已上传 0 · 队列 0 · 暂停：否",
+        self.stats_label = ctk.CTkLabel(status_card, text="已上传 0 · 队列 0 · 暂停：否",
                                         font=self.f_small, text_color=MUTED, anchor="w", justify="left")
         self.stats_label.pack(fill="x", pady=(2, 0))
 
@@ -225,7 +222,7 @@ class DesktopApp:
                 side="left", padx=(4, 0))
             state = ctk.CTkLabel(top, text="读取中…", font=self.f_small, text_color=MUTED, anchor="e")
             state.pack(side="right")
-            detail = ctk.CTkLabel(cell, text="等待 Hub 状态", font=self.f_small, text_color=FAINT,
+            detail = ctk.CTkLabel(cell, text="", font=self.f_small, text_color=FAINT,
                                   anchor="w", justify="left", wraplength=196)
             detail.pack(fill="x", padx=10, pady=(0, 7))
             self._online_cells[key] = {"dot": dot, "state": state, "detail": detail}
@@ -266,9 +263,6 @@ class DesktopApp:
         self.pair_btn.pack(side="left")
         conn_footer = ctk.CTkFrame(conn_card, fg_color="transparent")
         conn_footer.pack(fill="x", padx=16, pady=(0, 8))
-        self.conn_hint = ctk.CTkLabel(conn_footer, text="设备令牌使用 Windows DPAPI 加密保存在本机；不写入日志。",
-                                      font=self.f_small, text_color=MUTED, anchor="w")
-        self.conn_hint.pack(side="left", fill="x", expand=True)
         self.open_btn = self._button(conn_footer, "打开移动端时间轴", lambda: webbrowser.open(self._timeline_url()),
                                      "secondary", width=132, height=32, font=self.f_button_small)
         self.open_btn.pack(side="right", padx=(8, 0))
@@ -309,7 +303,7 @@ class DesktopApp:
         self._entry(pgrid, self.exclude_domains_var, width=200).grid(row=3, column=1, columnspan=3, sticky="ew")
         self.browser_var = tk.BooleanVar(value=True)
         self.browser_switch = ctk.CTkSwitch(
-            pgrid, text="记录浏览器历史（Edge / Chrome / Brave / Chromium / Firefox，仅域名与标题）",
+            pgrid, text="记录浏览器历史",
             variable=self.browser_var, font=self.f_label, text_color=TEXT, fg_color="#DDD8EA",
             progress_color=ACCENT, button_color="#FFFFFF", button_hover_color="#FFFFFF",
             switch_width=36, switch_height=19,
@@ -317,8 +311,6 @@ class DesktopApp:
         self.browser_switch.grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
         save_row = ctk.CTkFrame(pref, fg_color="transparent")
         save_row.pack(fill="x", pady=(8, 0))
-        ctk.CTkLabel(save_row, text="不截屏、不记键鼠；URL 去参数；敏感/排除项不采集。",
-                     font=self.f_small, text_color=MUTED, anchor="w").pack(side="left", fill="x", expand=True)
         self._button(save_row, "保存设置", self.save_settings, "primary", width=92, height=34).pack(side="right")
 
         # 操作按钮
@@ -342,10 +334,6 @@ class DesktopApp:
         self.log_label = ctk.CTkLabel(log_box, text="启动中…", font=self.f_mono, text_color=MUTED,
                                       anchor="w", justify="left")
         self.log_label.pack(fill="x", padx=12, pady=6)
-
-        footer = ctk.CTkLabel(page, text="关闭窗口会隐藏到系统托盘，采集继续在后台运行 · 右键托盘图标可退出",
-                              font=self.f_small, text_color=MUTED)
-        footer.pack(pady=(2, 0))
 
     # ------------------------------------------------------------ Config / actions
     def _timeline_url(self) -> str:
@@ -385,7 +373,7 @@ class DesktopApp:
         else:
             name = self.cfg.get("device_name") or "Windows Desktop"
             hub = self.hub_var.get().strip() or str(self.cfg.get("hub_url") or "")
-            self.pair_summary.configure(text=f"已配对 · {name} · Hub {hub}")
+            self.pair_summary.configure(text=f"已配对 · {name}")
             self.pair_summary.pack(fill="x")
         self.pair_toggle.pack_forget()
         if paired:
@@ -620,10 +608,10 @@ class DesktopApp:
                 break
         if latest:
             paused = latest.get("paused")
-            self.current_label.configure(text=f"当前窗口：{latest.get('win', '—')}  {latest.get('title', '')[:80]}")
+            self.current_label.configure(text=f"窗口：{latest.get('win', '—')}  {latest.get('title', '')[:80]}")
             q = latest.get("queue_size", 0)
             self.stats_label.configure(
-                text=f"最近采样：{latest.get('time', '—')} · 已上传 {latest.get('accepted', 0)} · 队列 {q} · 暂停：{'是' if paused else '否'}"
+                text=f"{latest.get('time', '—')} · 已上传 {latest.get('accepted', 0)} · 队列 {q} · 暂停：{'是' if paused else '否'}"
             )
             flushed = latest.get("flushed", 0)
             self._log(f"{latest.get('time', '')} {latest.get('win', '')} · 事件 {latest.get('events', 0)} · 入站 {latest.get('accepted', 0)} · 队列 {q}"

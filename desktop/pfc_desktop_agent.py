@@ -565,7 +565,7 @@ def summarize_device_status(data: dict[str, Any] | None, *, failed: bool = False
     computer_pool = [d for d in devices if isinstance(d, dict) and d.get("category") in ("computer", "plugin")]
     phone_pool = [d for d in devices if isinstance(d, dict) and d.get("category") == "phone"]
     api_version = (data.get("server") or {}).get("api_version")
-    server_detail = f"Hub 服务正常 · API {api_version}" if api_version else "Hub 服务正常"
+    server_detail = f"API {api_version}" if api_version else ""
     rows: list[dict[str, Any]] = [
         {"key": "server", "label": "服务器", "activity": "online", "state": "在线", "detail": server_detail},
     ]
@@ -581,11 +581,14 @@ def summarize_device_status(data: dict[str, Any] | None, *, failed: bool = False
         activity = "online" if dev.get("online") or dev.get("activity") == "online" else (
             "recent" if dev.get("activity") == "recent" else "offline")
         state = "在线" if activity == "online" else ("最近在线" if activity == "recent" else "离线")
-        seen = "当前在线" if activity == "online" else _relative_seen(dev.get("last_seen_at"), now_ts)
         origin = "Obsidian 插件" if dev.get("category") == "plugin" else str(dev.get("name") or label)
-        suffix = " · 本机" if dev.get("is_current") else ""
+        if activity == "online":
+            detail = origin
+        else:
+            seen = _relative_seen(dev.get("last_seen_at"), now_ts)
+            detail = f"{origin} · {seen}" if seen else origin
         rows.append({"key": key, "label": label, "activity": activity, "state": state,
-                     "detail": f"{origin}{suffix} · {seen}"})
+                     "detail": detail})
     return rows
 
 

@@ -91,8 +91,7 @@ class DesktopAgentTests(unittest.TestCase):
         self.assertEqual(rows["server"]["state"], "在线")
         self.assertIn("API 0.2.0", rows["server"]["detail"])
         self.assertEqual(rows["computer"]["state"], "在线")
-        self.assertIn("Windows Desktop", rows["computer"]["detail"])
-        self.assertIn("本机", rows["computer"]["detail"])
+        self.assertEqual(rows["computer"]["detail"], "Windows Desktop")
         self.assertEqual(rows["phone"]["state"], "最近在线")
         self.assertIn("10 分钟前活跃", rows["phone"]["detail"])
 
