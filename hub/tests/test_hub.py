@@ -1627,6 +1627,7 @@ class HubApiTests(unittest.TestCase):
         self.assertEqual(created["client"]["source"], "agent")
         self.assertTrue(created["token"].startswith("pfc_dev_"))
         self.assertIn("只显示这一次", created["notice"])
+        self.assertIn("个人 Agent 指令", created["notice"])
         self.assertNotIn("token_hash", created["client"])
         agent_token = created["token"]
         client_id = created["client"]["id"]

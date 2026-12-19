@@ -14,7 +14,7 @@
     "summary": {
       "type": "object",
       "properties": {
-        "aggregation_version": { "type": "integer", "description": "3 = 同类连续采样合并 + summary.digest 当日摘要（v0.2.1+）" },
+        "aggregation_version": { "type": "integer", "description": "4 = 同类连续采样合并 + summary.digest 当日摘要 v2（brief/activities，v0.2.1+）" },
         "headline": { "type": "string", "description": "可直接展示的一行当天概览（与 digest.headline 一致）" },
         "digest": {
           "type": "object",

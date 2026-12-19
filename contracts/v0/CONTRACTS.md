@@ -148,7 +148,7 @@
 - `refresh_interval_minutes` 固定 15；`next_refresh_at` 为下一个 15 分钟边界（:00/:15/:30/:45）+ 聚合延迟，客户端据此安排单次定时器。
 - `stale=true` 仅在最新聚合失败且返回上次成功结果时出现；无任何数据返回 `items=[]`、`gaps` 覆盖当天并说明缺口，不伪造条目。
 - 聚合输入去重、按 `start` 升序；`important` 默认由置信度、时长或用户标记决定。
-- 可读性聚合（`aggregation_version=3`）：连续同地点停留、同行程、同应用电脑窗口、同应用手机使用、同域浏览、同组合通知等采样在渲染前合并为一条会话，输出 `occurrences`、`duration_minutes`（仅 sleep/stay/trip/window_focus/browser_highlight/voice/reading/workout）、`details` 与 `refs`；旧缓存检测到版本落后会自动重算。`summary.headline/overview` 为可选展示摘要；`summary.digest`（`{version,headline,states,blocks,inferences,context,patterns}`）提供状态识别、分时段摘要、行为推断、情境理解与近 7 天长期规律，插件与网页默认「摘要」视图优先读取，缺失时客户端本地回退；客户端隐藏原始 `ref`，避免采样噪声。
+- 可读性聚合（`aggregation_version=4`）：连续同地点停留、同行程、同应用电脑窗口、同应用手机使用、同域浏览、同组合通知等采样在渲染前合并为一条会话，输出 `occurrences`、`duration_minutes`（仅 sleep/stay/trip/window_focus/browser_highlight/voice/reading/workout）、`details` 与 `refs`；旧缓存检测到版本落后会自动重算。`summary.headline/overview` 为可选展示摘要；`summary.digest`（`version=2`，含 `headline/brief/activities/blocks/states/inferences/context/patterns`）提供状态识别、分时段摘要、行为推断、情境理解与近 7 天长期规律，插件与网页默认「摘要」视图优先读取，缺失时客户端本地回退；客户端隐藏原始 `ref`，避免采样噪声。
 
 `GET /api/v1/status`（任意已认证设备或 admin）：
 - 返回 `server{status,time,api_version}`、`viewer{role,device_id,source}`、`devices[{id,name,source,category,activity,online,last_seen_at,created_at,is_current}]`；不暴露 token_hash，排除已撤销设备。

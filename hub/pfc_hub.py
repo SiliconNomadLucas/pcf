@@ -35,7 +35,7 @@ from typing import Any
 SCHEMA_VERSION = 1
 API_VERSION = "0.2.0"
 REFRESH_MINUTES = 15
-TIMELINE_AGG_VERSION = 3
+TIMELINE_AGG_VERSION = 4
 DEVICE_ONLINE_WINDOW_SECONDS = 120
 DEVICE_RECENT_WINDOW_SECONDS = 1800
 EVENT_TYPES = {
@@ -1774,7 +1774,7 @@ class PfcHub:
         return {
             "client": client,
             "token": token,
-            "notice": "专用 Agent 令牌只显示这一次，请立即复制定时任务指令；如泄露或不再使用，请在插件中撤销。",
+            "notice": "专用 Agent 令牌只显示这一次，请立即复制个人 Agent 指令；如泄露或不再使用，请在插件中撤销。",
         }
 
     def list_agent_clients(self) -> list[dict[str, Any]]:
@@ -1857,7 +1857,7 @@ class PfcHub:
             ],
             "rate_limit": "单次任务最多提交 5 条提案；待确认提案上限 50 条；触发限流（429）时停止本次执行并告知用户。",
             "errors": {
-                "401": "令牌无效或已被撤销，请用户回到 Obsidian「Agent 建议 → 外部 Agent 接入」重新生成令牌并更新定时任务指令。",
+                "401": "令牌无效或已被撤销，请用户回到 Obsidian「Agent 建议 → 外部 Agent 接入」重新生成令牌并更新个人 Agent 指令。",
                 "403 agent_scope_limited": "该令牌为专用 Agent 令牌，只能访问 /api/v1/agent 下的指南、上下文、状态与提案接口。",
             },
         }
