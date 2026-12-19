@@ -50,6 +50,7 @@ export interface TimelineDigest {
 
 export interface TimelineSummary {
   sleep_minutes?: number | null;
+  steps?: number | null;
   first_place?: string | null;
   last_place?: string | null;
   stay_minutes?: number;

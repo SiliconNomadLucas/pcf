@@ -1542,27 +1542,22 @@ export class PfcTodoView extends ItemView {
   }
 
   private setAgentPendingCount(count: number): void {
-    const next = Math.max(0, Math.round(Number.isFinite(count) ? count : 0));
-    this.agentPendingCount = next;
-    const btn = this.rootEl?.querySelector<HTMLElement>('[data-action="open-timeline"]') ?? null;
-    if (!btn) return;
-    const existing = btn.querySelector<HTMLElement>('[data-role="timeline-agent-badge"]');
-    if (next <= 0) {
-      existing?.remove();
-      return;
-    }
+    const next = Math.max(0, Math.round(Number.isFinite(count) ? count : 0)); this.agentPendingCount = next;
+    const rootEl = this.rootEl; if (!rootEl) return;
     const title = `${next} 条待确认 Agent 建议`;
-    if (existing) {
-      existing.textContent = String(next);
-      existing.setAttribute('aria-label', title);
-      existing.setAttribute('title', title);
-      return;
+    const defs: [HTMLElement | null, string, string][] = [
+      [rootEl.querySelector('[data-action="open-timeline"]'), 'pfc-nav-item__count pfc-timeline-entry__agent-count', 'timeline-agent-badge'],
+      [rootEl.querySelector('[data-role="open-agent-panel-btn"]'), 'pfc-icon-btn__badge', 'agent-toolbar-badge'],
+    ];
+    for (const [btn, cls, role] of defs) {
+      if (!btn) continue;
+      const existing = btn.querySelector<HTMLElement>(`[data-role="${role}"]`);
+      if (next <= 0) { existing?.remove(); continue; }
+      if (existing) { existing.textContent = String(next); existing.title = title; existing.setAttribute('aria-label', title); continue; }
+      btn.appendChild(createEl(btn.ownerDocument, 'span', {
+        cls, text: String(next), attrs: { 'data-role': role, 'aria-label': title, title },
+      }));
     }
-    btn.appendChild(createEl(btn.ownerDocument, 'span', {
-      cls: 'pfc-nav-item__count pfc-timeline-entry__agent-count',
-      text: String(next),
-      attrs: { 'data-role': 'timeline-agent-badge', 'aria-label': title, title },
-    }));
   }
 
   private async refreshDeviceStatus(force = false): Promise<void> {
@@ -2036,6 +2031,16 @@ export class PfcTodoView extends ItemView {
       });
       editBtn.appendChild(createIcon(doc, 'pencil'));
       actions.appendChild(editBtn);
+    }
+    if (this.filter.scope === 'today') {
+      const attrs = { type: 'button', 'data-action': 'open-agent-panel', 'data-role': 'open-agent-panel-btn', 'data-tooltip': 'Agent 建议', 'aria-label': 'Agent 建议', title: 'Agent 建议' };
+      const agentBtn = createEl(doc, 'button', { cls: 'pfc-icon-btn pfc-header__util', attrs });
+      agentBtn.appendChild(createIcon(doc, 'sparkles'));
+      if (this.agentPendingCount > 0) {
+        const title = `${this.agentPendingCount} 条待确认 Agent 建议`;
+        agentBtn.appendChild(createEl(doc, 'span', { cls: 'pfc-icon-btn__badge', text: String(this.agentPendingCount), attrs: { 'data-role': 'agent-toolbar-badge', 'aria-label': title, title } }));
+      }
+      actions.appendChild(agentBtn);
     }
     const hideViewOptions = this.filter.scope === 'planned' || this.filter.scope === 'schedule';
     // V010-58：撤销入口从顶栏移除；规划表/日程为专属视图，不显示列表视图选项
@@ -13520,6 +13525,11 @@ private renderTagDialog(doc: Document): HTMLElement {
       if (action === 'toggle-view-panel') {
         this.viewPanelOpen = !this.viewPanelOpen;
         this.render();
+        return;
+      }
+      if (action === 'open-agent-panel') {
+        if (this.mainModule !== 'timeline') this.showModule('timeline');
+        this.timelinePanel?.openAgentModal();
         return;
       }
       if (action === 'reset-view-prefs') {

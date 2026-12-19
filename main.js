@@ -21862,7 +21862,7 @@ function drawTileMap(doc, box, points, opts) {
       "data-role": "map-stage",
       role: "application",
       tabindex: "0",
-      "aria-label": "\u5F53\u5929\u4F4D\u7F6E\u8F68\u8FF9\u5730\u56FE\uFF0C\u53EF\u62D6\u52A8\u5E73\u79FB\uFF0C\u53F3\u4E0A\u89D2\u6309\u94AE\u53EF\u7F29\u653E\u6216\u9002\u5E94\u8F68\u8FF9"
+      "aria-label": "\u5F53\u5929\u4F4D\u7F6E\u8F68\u8FF9\u5730\u56FE\uFF0C\u53EF\u62D6\u52A8\u5E73\u79FB\u3001\u6EDA\u8F6E\u653E\u5927\u7F29\u5C0F\uFF0C\u53F3\u4E0A\u89D2\u6309\u94AE\u53EF\u7F29\u653E\u6216\u9002\u5E94\u8F68\u8FF9"
     }
   });
   wrap.appendChild(stage);
@@ -22052,6 +22052,13 @@ function drawTileMap(doc, box, points, opts) {
     viewport = initialViewport;
     renderScene();
   });
+  stage.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    const next = zoomViewport(viewport, ev.deltaY < 0 ? 1 : -1);
+    if (next.zoom === viewport.zoom) return;
+    viewport = next;
+    renderScene();
+  }, { passive: false });
   stage.addEventListener("pointerdown", (ev) => {
     var _a, _b;
     if ((_b = (_a = ev.target) == null ? void 0 : _a.closest) == null ? void 0 : _b.call(_a, "button")) return;
@@ -22334,6 +22341,7 @@ var PfcTimelinePanel = class {
       agent: initialAgentState(),
       health: initialHealthState(),
       map: initialMapState(),
+      agentModalOpen: false,
       autoTimer: null,
       disposed: false
     };
@@ -22372,6 +22380,27 @@ var PfcTimelinePanel = class {
     this.state.map = initialMapState();
     await this.loadDate(this.state.date, false, true);
     void this.refreshHealthSource();
+  }
+  /** 打开 Agent 建议弹窗（今天视图工具栏或时间轴头部按钮调用）。 */
+  openAgentModal() {
+    if (this.state.disposed || !this.root) return;
+    this.state.agentModalOpen = true;
+    if (this.state.health.modalOpen) {
+      this.state.health = { ...this.state.health, modalOpen: false };
+      this.renderHealthUi();
+    }
+    this.renderAgentModal();
+    this.renderAgentPanel();
+  }
+  /** 关闭 Agent 建议弹窗。 */
+  closeAgentModal() {
+    if (!this.state.agentModalOpen) return;
+    this.state.agentModalOpen = false;
+    this.renderAgentModal();
+  }
+  renderAgentModal() {
+    const modal = this.q("tl-agent-modal");
+    if (modal) modal.hidden = !this.state.agentModalOpen;
   }
   /** 页面从后台回到前台：仅在今天视图且已过 next_refresh_at 时拉取；历史日期不请求。 */
   handleVisibilityChange() {
@@ -22441,13 +22470,24 @@ var PfcTimelinePanel = class {
     status.appendChild(createEl(doc, "i", { cls: "pfc-tl-status__dot" }));
     status.appendChild(createEl(doc, "span", { cls: "pfc-tl-status__text", text: "\u8FDE\u63A5\u4E2D\u2026" }));
     actions.appendChild(status);
-    actions.appendChild(
-      createEl(doc, "button", {
-        cls: "pfc-tl-btn",
-        text: "\u5F52\u6863\u5230 Vault",
-        attrs: { type: "button", "data-action": "tl-archive" }
+    const agentOpen = createEl(doc, "button", {
+      cls: "pfc-tl-iconbtn pfc-tl-agent-open",
+      attrs: {
+        type: "button",
+        "data-action": "tl-agent-open",
+        "data-role": "tl-agent-open",
+        "aria-label": "Agent \u5EFA\u8BAE",
+        title: "Agent \u5EFA\u8BAE"
+      }
+    });
+    agentOpen.appendChild(createIcon(doc, "sparkles"));
+    agentOpen.appendChild(
+      createEl(doc, "span", {
+        cls: "pfc-tl-agent-open__badge",
+        attrs: { "data-role": "tl-agent-open-badge", hidden: "hidden" }
       })
     );
+    actions.appendChild(agentOpen);
     actions.appendChild(
       createEl(doc, "button", {
         cls: "pfc-tl-btn pfc-tl-btn--primary",
@@ -22457,7 +22497,7 @@ var PfcTimelinePanel = class {
     );
     header.appendChild(actions);
     root.appendChild(header);
-    const datebar = createEl(doc, "section", { cls: "pfc-tl-datebar" });
+    const datebar = createEl(doc, "section", { cls: "pfc-tl-datebar", attrs: { "data-role": "tl-datebar" } });
     const nav = createEl(doc, "div", { cls: "pfc-tl-datebar__nav" });
     nav.appendChild(
       createEl(doc, "button", {
@@ -22491,10 +22531,12 @@ var PfcTimelinePanel = class {
     root.appendChild(datebar);
     root.appendChild(createEl(doc, "div", { cls: "pfc-tl-banner", attrs: { "data-role": "tl-banner" } }));
     root.appendChild(createEl(doc, "section", { cls: "pfc-tl-onboarding", attrs: { "data-role": "tl-onboarding" } }));
-    const summary = createEl(doc, "section", { cls: "pfc-tl-summary", attrs: { "data-role": "tl-summary" } });
-    root.appendChild(summary);
-    root.appendChild(createEl(doc, "section", { cls: "pfc-tl-map", attrs: { "data-role": "tl-map" } }));
-    const body = createEl(doc, "section", { cls: "pfc-tl-body" });
+    root.appendChild(createEl(doc, "section", { cls: "pfc-tl-brief", attrs: { "data-role": "tl-brief" } }));
+    const overview = createEl(doc, "section", { cls: "pfc-tl-overview", attrs: { "data-role": "tl-overview" } });
+    overview.appendChild(createEl(doc, "div", { cls: "pfc-tl-summary", attrs: { "data-role": "tl-summary" } }));
+    overview.appendChild(createEl(doc, "section", { cls: "pfc-tl-map", attrs: { "data-role": "tl-map" } }));
+    root.appendChild(overview);
+    const body = createEl(doc, "section", { cls: "pfc-tl-body", attrs: { "data-role": "tl-body" } });
     const main = createEl(doc, "div", { cls: "pfc-tl-main" });
     const head = createEl(doc, "div", { cls: "pfc-tl-section-head" });
     const headText = createEl(doc, "div");
@@ -22515,39 +22557,6 @@ var PfcTimelinePanel = class {
     main.appendChild(head);
     main.appendChild(createEl(doc, "div", { cls: "pfc-tl-list", attrs: { "data-role": "tl-list" } }));
     body.appendChild(main);
-    const side = createEl(doc, "aside", { cls: "pfc-tl-side" });
-    const factsPanel = createEl(doc, "div", { cls: "pfc-tl-panel" });
-    factsPanel.appendChild(createEl(doc, "h3", { text: "\u5F53\u5929\u603B\u7ED3" }));
-    factsPanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-facts", attrs: { "data-role": "tl-facts" } }));
-    side.appendChild(factsPanel);
-    const agentPanel = createEl(doc, "div", { cls: "pfc-tl-panel pfc-tl-ai pfc-tl-agent", attrs: { "data-role": "tl-agent-panel" } });
-    const agentHead = createEl(doc, "div", { cls: "pfc-tl-agent-head" });
-    agentHead.appendChild(createEl(doc, "h3", { text: "Agent \u5EFA\u8BAE" }));
-    agentHead.appendChild(createEl(doc, "span", { cls: "pfc-tl-agent-count", attrs: { "data-role": "tl-agent-count", text: "0" } }));
-    agentPanel.appendChild(agentHead);
-    agentPanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-muted pfc-tl-ai-meta", attrs: { "data-role": "tl-agent-meta" } }));
-    agentPanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-muted pfc-tl-agent-schedule", attrs: { "data-role": "tl-agent-schedule" } }));
-    agentPanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-muted pfc-tl-agent-budget", attrs: { "data-role": "tl-agent-budget" } }));
-    agentPanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-ai-body", attrs: { "data-role": "tl-agent-body" } }));
-    side.appendChild(agentPanel);
-    const aiPanel = createEl(doc, "div", { cls: "pfc-tl-panel pfc-tl-ai", attrs: { "data-role": "tl-ai-panel" } });
-    aiPanel.appendChild(createEl(doc, "h3", { text: "AI \u5EFA\u8BAE" }));
-    aiPanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-muted pfc-tl-ai-meta", attrs: { "data-role": "tl-ai-meta" } }));
-    aiPanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-ai-body", attrs: { "data-role": "tl-ai-body" } }));
-    side.appendChild(aiPanel);
-    const sourcePanel = createEl(doc, "div", { cls: "pfc-tl-panel" });
-    sourcePanel.appendChild(createEl(doc, "h3", { text: "\u6570\u636E\u6765\u6E90" }));
-    sourcePanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-sources", attrs: { "data-role": "tl-sources" } }));
-    side.appendChild(sourcePanel);
-    const gapPanel = createEl(doc, "div", { cls: "pfc-tl-panel" });
-    gapPanel.appendChild(createEl(doc, "h3", { text: "\u6570\u636E\u7F3A\u53E3" }));
-    gapPanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-gaps", attrs: { "data-role": "tl-gaps" } }));
-    side.appendChild(gapPanel);
-    const archivePanel = createEl(doc, "div", { cls: "pfc-tl-panel pfc-tl-panel--archive" });
-    archivePanel.appendChild(createEl(doc, "h3", { text: "\u5F52\u6863" }));
-    archivePanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-archive", attrs: { "data-role": "tl-archive-info" } }));
-    side.appendChild(archivePanel);
-    body.appendChild(side);
     root.appendChild(body);
     const modal = createEl(doc, "div", {
       cls: "pfc-tl-health-modal",
@@ -22555,6 +22564,34 @@ var PfcTimelinePanel = class {
     });
     modal.appendChild(createEl(doc, "div", { cls: "pfc-tl-health-dialog", attrs: { "data-role": "tl-health-dialog" } }));
     root.appendChild(modal);
+    const agentModal = createEl(doc, "div", {
+      cls: "pfc-tl-agent-modal",
+      attrs: { "data-role": "tl-agent-modal", "data-action": "tl-agent-modal-close", hidden: "hidden" }
+    });
+    const agentDialog = createEl(doc, "div", {
+      cls: "pfc-tl-agent-dialog",
+      attrs: { "data-role": "tl-agent-dialog", role: "dialog", "aria-modal": "true", "aria-label": "Agent \u5EFA\u8BAE" }
+    });
+    const agentPanel = createEl(doc, "div", { cls: "pfc-tl-agent", attrs: { "data-role": "tl-agent-panel" } });
+    const agentHead = createEl(doc, "div", { cls: "pfc-tl-agent-head" });
+    const agentTitle = createEl(doc, "div", { cls: "pfc-tl-agent-title" });
+    agentTitle.appendChild(createEl(doc, "h3", { text: "Agent \u5EFA\u8BAE" }));
+    agentTitle.appendChild(createEl(doc, "span", { cls: "pfc-tl-agent-count", attrs: { "data-role": "tl-agent-count", text: "0" } }));
+    agentHead.appendChild(agentTitle);
+    const agentClose = createEl(doc, "button", {
+      cls: "pfc-tl-iconbtn",
+      attrs: { type: "button", "data-action": "tl-agent-close", "aria-label": "\u5173\u95ED" }
+    });
+    agentClose.appendChild(createIcon(doc, "x"));
+    agentHead.appendChild(agentClose);
+    agentPanel.appendChild(agentHead);
+    agentPanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-muted pfc-tl-ai-meta", attrs: { "data-role": "tl-agent-meta" } }));
+    agentPanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-muted pfc-tl-agent-schedule", attrs: { "data-role": "tl-agent-schedule" } }));
+    agentPanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-muted pfc-tl-agent-budget", attrs: { "data-role": "tl-agent-budget" } }));
+    agentPanel.appendChild(createEl(doc, "div", { cls: "pfc-tl-ai-body", attrs: { "data-role": "tl-agent-body" } }));
+    agentDialog.appendChild(agentPanel);
+    agentModal.appendChild(agentDialog);
+    root.appendChild(agentModal);
     host.appendChild(root);
   }
   q(role) {
@@ -22818,6 +22855,18 @@ var PfcTimelinePanel = class {
     }
     if (action === "tl-health-close") {
       this.closeHealthModal();
+      return;
+    }
+    if (action === "tl-agent-open") {
+      this.openAgentModal();
+      return;
+    }
+    if (action === "tl-agent-close") {
+      this.closeAgentModal();
+      return;
+    }
+    if (action === "tl-agent-modal-close") {
+      if (target === actionEl) this.closeAgentModal();
       return;
     }
     if (action === "tl-archive") {
@@ -23683,7 +23732,7 @@ var PfcTimelinePanel = class {
     }
   }
   renderAgentPanel() {
-    var _a, _b, _c;
+    var _a, _b, _c, _d, _e;
     const panel = this.q("tl-agent-panel");
     if (!panel) return;
     const doc = panel.ownerDocument;
@@ -23742,6 +23791,11 @@ var PfcTimelinePanel = class {
       countEl.textContent = String(visiblePending);
       countEl.classList.toggle("is-empty", visiblePending === 0);
     }
+    const openBadge = (_b = (_a = this.root) == null ? void 0 : _a.querySelector('[data-role="tl-agent-open-badge"]')) != null ? _b : null;
+    if (openBadge) {
+      openBadge.textContent = visiblePending > 0 ? String(visiblePending) : "";
+      openBadge.hidden = visiblePending <= 0;
+    }
     if (meta) {
       meta.textContent = !configured ? "\u672A\u8FDE\u63A5 Hub" : offline ? "\u79BB\u7EBF\u5F52\u6863\u6A21\u5F0F" : agent.status === "loading" ? "\u8BFB\u53D6\u4E2D\u2026" : `\u5F85\u786E\u8BA4 ${visiblePending} \u6761`;
     }
@@ -23787,7 +23841,7 @@ var PfcTimelinePanel = class {
         text: agent.status === "error" ? "\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6 Agent \u5EFA\u8BAE\uFF0C\u53EF\u70B9\u201C\u5237\u65B0\u201D\u91CD\u8BD5\u3002" : "\u6682\u65E0\u5F85\u786E\u8BA4\u7684\u63D0\u6848\u3002"
       }));
     }
-    const tasks = (_c = (_b = (_a = this.services.taskStore).snapshot) == null ? void 0 : _b.call(_a).tasks) != null ? _c : [];
+    const tasks = (_e = (_d = (_c = this.services.taskStore).snapshot) == null ? void 0 : _d.call(_c).tasks) != null ? _e : [];
     for (const proposal of agent.proposals) {
       const expired = isAgentProposalExpired(proposal);
       const busy = agent.busyId === proposal.id;
@@ -24283,14 +24337,11 @@ var PfcTimelinePanel = class {
     this.updateBanner();
     this.renderHealthUi();
     this.renderMap();
+    this.renderBrief(tl);
     this.renderSummary(tl);
     this.renderTimeline(tl, doc);
-    this.renderFacts(tl);
-    this.renderSources(tl);
-    this.renderGaps(tl, doc);
-    this.renderAiPanel();
+    this.renderAgentModal();
     this.renderAgentPanel();
-    this.renderArchiveInfo();
   }
   renderOnboarding(show) {
     const box = this.q("tl-onboarding");
@@ -24519,6 +24570,8 @@ var PfcTimelinePanel = class {
   async openHealthModal() {
     const settings = this.settings();
     if (!settings.hubUrl || !settings.hubToken) return;
+    this.state.agentModalOpen = false;
+    this.renderAgentModal();
     this.state.health = { ...this.state.health, modalOpen: true, error: "", notice: "" };
     this.renderHealthUi();
     if (!this.state.health.loaded) await this.refreshHealthSource();
@@ -24670,8 +24723,25 @@ var PfcTimelinePanel = class {
     banner.classList.toggle("is-visible", bannerText !== "");
     banner.classList.toggle("is-error", Boolean(this.state.error));
   }
+  renderBrief(tl) {
+    var _a;
+    const box = this.q("tl-brief");
+    if (!box) return;
+    const doc = box.ownerDocument;
+    clearNode(box);
+    if (this.state.loading && !tl) {
+      box.classList.add("is-skeleton");
+      return;
+    }
+    box.classList.remove("is-skeleton");
+    if (!tl) return;
+    const digest = this.resolveDigest(tl);
+    const headline = (digest.headline || ((_a = tl.summary) == null ? void 0 : _a.headline) || "").trim();
+    if (!headline) return;
+    box.appendChild(createEl(doc, "p", { cls: "pfc-tl-brief__text", text: headline }));
+  }
   renderSummary(tl) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k;
     const box = this.q("tl-summary");
     if (!box) return;
     const doc = box.ownerDocument;
@@ -24682,11 +24752,15 @@ var PfcTimelinePanel = class {
     }
     const s = (_a = tl == null ? void 0 : tl.summary) != null ? _a : {};
     const screen = ((_b = s.pc_minutes) != null ? _b : 0) + ((_c = s.phone_minutes) != null ? _c : 0);
+    const places = (_d = s.places_visited) != null ? _d : [];
     const placeText = s.first_place && s.last_place ? `${s.first_place} \u2192 ${s.last_place}` : s.first_place || s.last_place || "";
-    const sleepItem = ((_d = tl == null ? void 0 : tl.items) != null ? _d : []).find((i) => i.kind === "sleep");
+    const tripText = s.trip_minutes ? `\u51FA\u884C ${fmtDur2(s.trip_minutes)}` : "";
+    const sleepItem = ((_e = tl == null ? void 0 : tl.items) != null ? _e : []).find((i) => i.kind === "sleep");
     const wakeText = sleepItem ? `\u8D77\u5E8A ${hhmm2(sleepItem.end || "")}` : "";
     const tasksKnown = s.tasks_total !== null && s.tasks_total !== void 0;
-    const tasksText = tasksKnown ? `${(_e = s.tasks_done) != null ? _e : 0} / ${s.tasks_total} \u5B8C\u6210` : "\u65E0\u6570\u636E";
+    const tasksText = tasksKnown ? `${(_f = s.tasks_done) != null ? _f : 0} / ${s.tasks_total} \u5B8C\u6210` : "\u65E0\u6570\u636E";
+    const stepsValue = s.steps === null || s.steps === void 0 || !Number.isFinite(Number(s.steps)) ? "\u65E0\u6570\u636E" : `${Math.max(0, Math.round(Number(s.steps)))} \u6B65`;
+    const placeCount = places.length || (placeText ? 1 : 0);
     const cards = [
       {
         label: "\u7761\u7720",
@@ -24695,34 +24769,34 @@ var PfcTimelinePanel = class {
         accent: "is-blue"
       },
       {
-        label: "\u4F4D\u7F6E\u4E0E\u51FA\u884C",
-        value: fmtDur2(((_f = s.stay_minutes) != null ? _f : 0) + ((_g = s.trip_minutes) != null ? _g : 0)),
-        sub: [placeText, `\u51FA\u884C ${fmtDur2((_h = s.trip_minutes) != null ? _h : 0)}`].filter(Boolean).join(" \xB7 "),
+        label: "\u6B65\u6570",
+        value: stepsValue,
+        sub: "",
+        accent: "is-orange"
+      },
+      {
+        label: "\u4F4D\u7F6E",
+        value: placeCount ? `${placeCount} \u4E2A\u5730\u70B9` : "\u65E0\u6570\u636E",
+        sub: [placeText, tripText].filter(Boolean).join(" \xB7 "),
         accent: "is-green"
       },
       {
         label: "\u5C4F\u5E55\u4F7F\u7528",
         value: screen ? fmtDur2(screen) : "\u65E0\u6570\u636E",
-        sub: screen ? `\u7535\u8111 ${fmtDur2((_i = s.pc_minutes) != null ? _i : 0)} \xB7 \u624B\u673A ${fmtDur2((_j = s.phone_minutes) != null ? _j : 0)}` : "",
+        sub: screen ? `\u7535\u8111 ${fmtDur2((_g = s.pc_minutes) != null ? _g : 0)} \xB7 \u624B\u673A ${fmtDur2((_h = s.phone_minutes) != null ? _h : 0)}` : "",
         accent: "is-purple"
-      },
-      {
-        label: "\u5F55\u97F3\u8BB0\u5F55",
-        value: `${(_k = s.voice_count) != null ? _k : 0} \u6761`,
-        sub: s.voice_count ? `\u5408\u8BA1 ${fmtDur2((_l = s.voice_minutes) != null ? _l : 0)}` : "",
-        accent: ""
       },
       {
         label: "\u5F85\u529E\u5B8C\u6210",
         value: tasksText,
-        sub: tasksKnown && s.tasks_total ? `\u5B8C\u6210\u7387 ${Math.round(((_m = s.tasks_done) != null ? _m : 0) / Math.max(s.tasks_total, 1) * 100)}%` : "",
+        sub: tasksKnown && s.tasks_total ? `\u5B8C\u6210\u7387 ${Math.round(((_i = s.tasks_done) != null ? _i : 0) / Math.max(s.tasks_total, 1) * 100)}%` : "",
         accent: "is-orange"
       },
       {
-        label: "\u9605\u8BFB / \u8FD0\u52A8",
-        value: `${fmtDur2((_n = s.reading_minutes) != null ? _n : 0)} / ${fmtDur2((_o = s.workout_minutes) != null ? _o : 0)}`,
-        sub: "",
-        accent: "is-green"
+        label: "\u5F55\u97F3\u8BB0\u5F55",
+        value: `${(_j = s.voice_count) != null ? _j : 0} \u6761`,
+        sub: s.voice_count ? `\u5408\u8BA1 ${fmtDur2((_k = s.voice_minutes) != null ? _k : 0)}` : "",
+        accent: ""
       }
     ];
     for (const c of cards) {
@@ -24807,48 +24881,32 @@ var PfcTimelinePanel = class {
     }
   }
   renderDigestView(tl, doc, list) {
-    var _a, _b, _c, _d;
-    const digest = this.resolveDigest(tl);
+    var _a, _b;
     const wrap = createEl(doc, "section", { cls: "pfc-tl-digest", attrs: { "data-role": "tl-digest" } });
-    if (digest.headline) {
-      wrap.appendChild(createEl(doc, "p", { cls: "pfc-tl-digest__headline", text: digest.headline }));
+    const items = [...(_a = tl.items) != null ? _a : []].filter((it) => it.kind !== "notification").sort((a, b) => String(a.start || "").localeCompare(String(b.start || "")));
+    if (items.length === 0) {
+      wrap.appendChild(createEl(doc, "div", { cls: "pfc-tl-empty", text: "\u5F53\u5929\u6682\u65E0\u4E8B\u4EF6" }));
+      list.appendChild(wrap);
+      return;
     }
-    if (((_a = digest.states) != null ? _a : []).length > 0) {
-      const states = createEl(doc, "div", { cls: "pfc-tl-digest__states", attrs: { "data-role": "tl-digest-states" } });
-      for (const state of (_b = digest.states) != null ? _b : []) {
-        const chip = createEl(doc, "div", { cls: "pfc-tl-digest__state" });
-        chip.appendChild(createEl(doc, "span", { cls: "pfc-tl-digest__state-label", text: state.label }));
-        chip.appendChild(createEl(doc, "strong", { cls: "pfc-tl-digest__state-value", text: state.value }));
-        states.appendChild(chip);
-      }
-      wrap.appendChild(states);
-    }
-    if (((_c = digest.blocks) != null ? _c : []).length > 0) {
-      const blocks = createEl(doc, "div", { cls: "pfc-tl-digest__blocks", attrs: { "data-role": "tl-digest-blocks" } });
-      for (const block of (_d = digest.blocks) != null ? _d : []) {
-        const row = createEl(doc, "div", { cls: "pfc-tl-digest__block" });
-        const head = createEl(doc, "div", { cls: "pfc-tl-digest__block-head" });
-        head.appendChild(createEl(doc, "span", { cls: "pfc-tl-digest__period", text: block.period }));
-        if (block.range) head.appendChild(createEl(doc, "span", { cls: "pfc-tl-digest__range", text: block.range }));
-        row.appendChild(head);
-        row.appendChild(createEl(doc, "div", { cls: "pfc-tl-digest__block-text", text: block.text }));
-        blocks.appendChild(row);
-      }
-      wrap.appendChild(blocks);
-    }
-    const sections = [
-      ["\u884C\u4E3A\u63A8\u65AD", digest.inferences],
-      ["\u60C5\u5883\u7406\u89E3", digest.context],
-      ["\u957F\u671F\u89C4\u5F8B", digest.patterns]
-    ];
-    for (const [title, lines] of sections) {
-      if (!lines || lines.length === 0) continue;
-      const section = createEl(doc, "div", { cls: "pfc-tl-digest__section" });
-      section.appendChild(createEl(doc, "h4", { text: title }));
-      const ul = createEl(doc, "ul");
-      for (const line of lines) ul.appendChild(createEl(doc, "li", { text: line }));
-      section.appendChild(ul);
-      wrap.appendChild(section);
+    for (const raw of items) {
+      const row = createEl(doc, "div", {
+        cls: "pfc-tl-row",
+        attrs: { "data-kind": raw.kind, "data-ref": raw.ref || "" }
+      });
+      if ((_b = raw.details) == null ? void 0 : _b.length) row.title = raw.details.join(" \xB7 ");
+      const time = createEl(doc, "div", { cls: "pfc-tl-row__time" });
+      time.appendChild(createEl(doc, "strong", { text: hhmm2(raw.start) }));
+      if (raw.end && raw.end !== raw.start) time.appendChild(createEl(doc, "span", { text: hhmm2(raw.end) }));
+      row.appendChild(time);
+      const rail = createEl(doc, "div", { cls: "pfc-tl-row__rail" });
+      rail.appendChild(createEl(doc, "i", { cls: `pfc-tl-dot pfc-tl-dot--${raw.kind}` }));
+      row.appendChild(rail);
+      const body = createEl(doc, "div", { cls: "pfc-tl-row__body" });
+      body.appendChild(createEl(doc, "div", { cls: "pfc-tl-row__title", text: raw.title }));
+      if (raw.summary) body.appendChild(createEl(doc, "div", { cls: "pfc-tl-row__summary", text: raw.summary }));
+      row.appendChild(body);
+      wrap.appendChild(row);
     }
     list.appendChild(wrap);
   }
@@ -26744,7 +26802,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
       }
     };
     this.onRootClick = (ev) => {
-      var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _A, _B, _C, _D, _E, _F, _G, _H, _I, _J, _K, _L, _M, _N, _O, _P, _Q, _R, _S, _T, _U, _V, _W, _X, _Y, _Z, __, _$, _aa, _ba, _ca, _da, _ea, _fa, _ga, _ha, _ia, _ja, _ka, _la, _ma, _na, _oa, _pa, _qa, _ra, _sa, _ta, _ua, _va, _wa, _xa, _ya, _za, _Aa, _Ba, _Ca, _Da, _Ea, _Fa, _Ga, _Ha, _Ia, _Ja, _Ka, _La, _Ma, _Na, _Oa, _Pa, _Qa, _Ra, _Sa, _Ta, _Ua, _Va, _Wa, _Xa, _Ya, _Za, __a, _$a, _ab, _bb, _cb, _db, _eb, _fb;
+      var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _A, _B, _C, _D, _E, _F, _G, _H, _I, _J, _K, _L, _M, _N, _O, _P, _Q, _R, _S, _T, _U, _V, _W, _X, _Y, _Z, __, _$, _aa, _ba, _ca, _da, _ea, _fa, _ga, _ha, _ia, _ja, _ka, _la, _ma, _na, _oa, _pa, _qa, _ra, _sa, _ta, _ua, _va, _wa, _xa, _ya, _za, _Aa, _Ba, _Ca, _Da, _Ea, _Fa, _Ga, _Ha, _Ia, _Ja, _Ka, _La, _Ma, _Na, _Oa, _Pa, _Qa, _Ra, _Sa, _Ta, _Ua, _Va, _Wa, _Xa, _Ya, _Za, __a, _$a, _ab, _bb, _cb, _db, _eb, _fb, _gb;
       const target = ev.target;
       if (!target || typeof target.closest !== "function") return;
       if (target.closest("[data-schedule-resize]")) return;
@@ -27633,6 +27691,11 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           this.render();
           return;
         }
+        if (action === "open-agent-panel") {
+          if (this.mainModule !== "timeline") this.showModule("timeline");
+          (_Ca = this.timelinePanel) == null ? void 0 : _Ca.openAgentModal();
+          return;
+        }
         if (action === "reset-view-prefs") {
           void this.resetViewPrefs();
           return;
@@ -27661,7 +27724,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "restore-recent") {
-          const entryId = (_Ca = actionEl.dataset.entryId) != null ? _Ca : "";
+          const entryId = (_Da = actionEl.dataset.entryId) != null ? _Da : "";
           void this.restoreRecentEntry(entryId);
           return;
         }
@@ -27691,14 +27754,14 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
         }
         if (action === "project-review-goal" || action === "project-review-satisfaction") {
           const celebration = this.projectCelebration;
-          const value = Math.round(Number((_Da = actionEl.dataset.value) != null ? _Da : ""));
+          const value = Math.round(Number((_Ea = actionEl.dataset.value) != null ? _Ea : ""));
           if (!celebration || !Number.isFinite(value) || value < 1 || value > 5) return;
           const patch = action === "project-review-goal" ? { reviewGoal: value } : { reviewSatisfaction: value };
           void this.saveProjectReview(celebration.name, patch);
           return;
         }
         if (action === "reopen-project") {
-          void this.reopenProject((_Ea = actionEl.dataset.project) != null ? _Ea : "");
+          void this.reopenProject((_Fa = actionEl.dataset.project) != null ? _Fa : "");
           return;
         }
         if (action === "open-entity-dialog") {
@@ -27710,7 +27773,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
         }
         if (action === "open-edit-entity") {
           this.entityDialog = actionEl.dataset.kind === "tag" ? "tag" : "project";
-          this.entityDialogTarget = (_Fa = actionEl.dataset.name) != null ? _Fa : "";
+          this.entityDialogTarget = (_Ga = actionEl.dataset.name) != null ? _Ga : "";
           this.mobileSidebarOpen = false;
           this.render();
           return;
@@ -27744,8 +27807,8 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "open-edit-folder") {
-          const folderId = (_Ga = actionEl.dataset.folderId) != null ? _Ga : "";
-          const folder = ((_Ha = this.settings().projectFolders) != null ? _Ha : []).find((f) => f.id === folderId);
+          const folderId = (_Ha = actionEl.dataset.folderId) != null ? _Ha : "";
+          const folder = ((_Ia = this.settings().projectFolders) != null ? _Ia : []).find((f) => f.id === folderId);
           if (!folder) return;
           this.entityDialog = null;
           this.projectCreateDialog = null;
@@ -27753,7 +27816,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
             mode: "edit",
             folderId,
             title: folder.title,
-            parentId: (_Ia = folder.parentId) != null ? _Ia : "",
+            parentId: (_Ja = folder.parentId) != null ? _Ja : "",
             error: null
           };
           this.render();
@@ -27774,7 +27837,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "toggle-sidebar-folder") {
-          const folderId = (_Ja = actionEl.dataset.folderId) != null ? _Ja : "";
+          const folderId = (_Ka = actionEl.dataset.folderId) != null ? _Ka : "";
           if (!folderId) return;
           if (this.collapsedFolders.has(folderId)) this.collapsedFolders.delete(folderId);
           else this.collapsedFolders.add(folderId);
@@ -27797,13 +27860,13 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
         }
         if (action === "project-create-tag-toggle") {
           const dlg = this.projectCreateDialog;
-          const tag = (_Ka = actionEl.dataset.tag) != null ? _Ka : "";
+          const tag = (_La = actionEl.dataset.tag) != null ? _La : "";
           if (!dlg || !tag) return;
           const cur = normalizeProjectTags(dlg.tags);
           const wasSelected = cur.includes(tag);
           const next = wasSelected ? cur.filter((t) => t !== tag) : [...cur, tag];
           dlg.tags = next.join(" ");
-          const hidden = (_La = this.rootEl) == null ? void 0 : _La.querySelector("[data-project-create-tags]");
+          const hidden = (_Ma = this.rootEl) == null ? void 0 : _Ma.querySelector("[data-project-create-tags]");
           if (hidden) hidden.value = dlg.tags;
           const nowSelected = next.includes(tag);
           actionEl.classList.toggle("is-selected", nowSelected);
@@ -27823,7 +27886,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
         }
         if (action === "tag-dialog-icon-pick") {
           if (this.tagDialog) {
-            this.tagDialog.icon = (_Ma = actionEl.dataset.icon) != null ? _Ma : "";
+            this.tagDialog.icon = (_Na = actionEl.dataset.icon) != null ? _Na : "";
             this.render();
           }
           return;
@@ -27855,7 +27918,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "toggle-drawer-tag") {
-          void this.toggleDrawerTag((_Na = actionEl.dataset.tag) != null ? _Na : "");
+          void this.toggleDrawerTag((_Oa = actionEl.dataset.tag) != null ? _Oa : "");
           return;
         }
         if (action === "icon-picker-open") {
@@ -27869,7 +27932,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
             const dialog = actionEl.closest('[data-role="entity-dialog"]');
             if (row2 && dialog) {
               const kind = dialog.dataset.kind === "tag" ? "tag" : "project";
-              this.iconPicker = { target: "entity", kind, entityName: (_Oa = row2.dataset.entityName) != null ? _Oa : "", query: "" };
+              this.iconPicker = { target: "entity", kind, entityName: (_Pa = row2.dataset.entityName) != null ? _Pa : "", query: "" };
             }
           }
           if (this.iconPicker) {
@@ -27879,7 +27942,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "icon-picker-select") {
-          this.setPickerIcon((_Pa = actionEl.dataset.icon) != null ? _Pa : "");
+          this.setPickerIcon((_Qa = actionEl.dataset.icon) != null ? _Qa : "");
           return;
         }
         if (action === "icon-picker-clear") {
@@ -27900,23 +27963,23 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "reminder-open") {
-          const rid = (_Qa = actionEl.dataset.taskId) != null ? _Qa : "";
+          const rid = (_Ra = actionEl.dataset.taskId) != null ? _Ra : "";
           if (!rid) return;
           if (this.settings().reminder.dismissOnClick) this.reminderDismissed.add(rid);
           this.openDrawer(rid);
           return;
         }
         if (action === "reminder-done") {
-          void this.toggleDone((_Ra = actionEl.dataset.taskId) != null ? _Ra : "");
+          void this.toggleDone((_Sa = actionEl.dataset.taskId) != null ? _Sa : "");
           return;
         }
         if (action === "reminder-snooze") {
-          const snoozeMin = (_Sa = this.settings().reminder.snoozeMinutes) != null ? _Sa : 10;
-          void this.snoozeTask((_Ta = actionEl.dataset.taskId) != null ? _Ta : "", snoozeMin);
+          const snoozeMin = (_Ta = this.settings().reminder.snoozeMinutes) != null ? _Ta : 10;
+          void this.snoozeTask((_Ua = actionEl.dataset.taskId) != null ? _Ua : "", snoozeMin);
           return;
         }
         if (action === "reminder-clear") {
-          const rid = (_Ua = actionEl.dataset.taskId) != null ? _Ua : "";
+          const rid = (_Va = actionEl.dataset.taskId) != null ? _Va : "";
           void this.runUndoable(
             "\u5DF2\u6E05\u9664\u63D0\u9192",
             () => this.services.taskStore.updateTask(rid, { remindAt: null })
@@ -27924,7 +27987,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "toggle-note-check") {
-          this.toggleNoteCheck(Number((_Va = actionEl.dataset.line) != null ? _Va : "-1"));
+          this.toggleNoteCheck(Number((_Wa = actionEl.dataset.line) != null ? _Wa : "-1"));
           return;
         }
         if (action === "toggle-done") {
@@ -27935,11 +27998,11 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
             this.render();
             return;
           }
-          void this.toggleDone((_Wa = actionEl.dataset.taskId) != null ? _Wa : "");
+          void this.toggleDone((_Xa = actionEl.dataset.taskId) != null ? _Xa : "");
           return;
         }
         if (action === "toggle-subtasks") {
-          const id = (_Xa = actionEl.dataset.taskId) != null ? _Xa : "";
+          const id = (_Ya = actionEl.dataset.taskId) != null ? _Ya : "";
           if (this.collapsedSubtasks.has(id)) this.collapsedSubtasks.delete(id);
           else this.collapsedSubtasks.add(id);
           this.render();
@@ -27965,14 +28028,14 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "toggle-sidebar-section") {
-          const sectionId = (_Ya = actionEl.dataset.section) != null ? _Ya : "";
+          const sectionId = (_Za = actionEl.dataset.section) != null ? _Za : "";
           this.collapsedSidebarSections.set(sectionId, !this.isSidebarSectionCollapsed(sectionId));
           this.render();
           return;
         }
         if (action === "select-project" || action === "select-archived-project") {
           this.enterTasksModule();
-          const project = (_Za = actionEl.dataset.project) != null ? _Za : "";
+          const project = (__a = actionEl.dataset.project) != null ? __a : "";
           if (this.filter.scope === "project" && this.filter.project === project) {
             this.filter = { scope: "today", project: null, tag: this.filter.tag };
           } else {
@@ -28015,25 +28078,25 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "clear-chip") {
-          this.clearChip((__a = actionEl.dataset.chip) != null ? __a : "", actionEl.dataset.tag);
+          this.clearChip((_$a = actionEl.dataset.chip) != null ? _$a : "", actionEl.dataset.tag);
           return;
         }
         if (action === "set-priority") {
-          this.setAddPriority((_$a = actionEl.dataset.value) != null ? _$a : "");
+          this.setAddPriority((_ab = actionEl.dataset.value) != null ? _ab : "");
           return;
         }
         if (action === "pick-project") {
-          this.pickProject((_ab = actionEl.dataset.value) != null ? _ab : "");
+          this.pickProject((_bb = actionEl.dataset.value) != null ? _bb : "");
           return;
         }
         if (action === "pick-tag") {
-          this.pickTag((_bb = actionEl.dataset.tag) != null ? _bb : "");
+          this.pickTag((_cb = actionEl.dataset.tag) != null ? _cb : "");
           return;
         }
         if (action === "add-quick-date") {
           this.applyQuickDate(
             actionEl.dataset.target === "due" ? "due" : "scheduled",
-            (_cb = actionEl.dataset.value) != null ? _cb : ""
+            (_db = actionEl.dataset.value) != null ? _db : ""
           );
           return;
         }
@@ -28053,7 +28116,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "toggle-group") {
-          const groupId = (_db = actionEl.dataset.group) != null ? _db : "";
+          const groupId = (_eb = actionEl.dataset.group) != null ? _eb : "";
           const current = this.collapsedGroups.has(groupId) ? this.collapsedGroups.get(groupId) : groupId === "done";
           this.collapsedGroups.set(groupId, !current);
           this.render();
@@ -28073,7 +28136,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "request-delete") {
-          void this.requestDelete((_eb = actionEl.dataset.taskId) != null ? _eb : "");
+          void this.requestDelete((_fb = actionEl.dataset.taskId) != null ? _fb : "");
           return;
         }
         if (action === "cancel-delete") {
@@ -28092,7 +28155,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
         return;
       }
       const row = target.closest(".pfc-task");
-      if (row && ((_fb = this.rootEl) == null ? void 0 : _fb.contains(row))) {
+      if (row && ((_gb = this.rootEl) == null ? void 0 : _gb.contains(row))) {
         if (target.closest("input, textarea, select")) return;
         const id = row.dataset.taskId;
         if (!id) return;
@@ -29634,28 +29697,34 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
     }
   }
   setAgentPendingCount(count) {
-    var _a, _b;
     const next = Math.max(0, Math.round(Number.isFinite(count) ? count : 0));
     this.agentPendingCount = next;
-    const btn = (_b = (_a = this.rootEl) == null ? void 0 : _a.querySelector('[data-action="open-timeline"]')) != null ? _b : null;
-    if (!btn) return;
-    const existing = btn.querySelector('[data-role="timeline-agent-badge"]');
-    if (next <= 0) {
-      existing == null ? void 0 : existing.remove();
-      return;
-    }
+    const rootEl = this.rootEl;
+    if (!rootEl) return;
     const title = `${next} \u6761\u5F85\u786E\u8BA4 Agent \u5EFA\u8BAE`;
-    if (existing) {
-      existing.textContent = String(next);
-      existing.setAttribute("aria-label", title);
-      existing.setAttribute("title", title);
-      return;
+    const defs = [
+      [rootEl.querySelector('[data-action="open-timeline"]'), "pfc-nav-item__count pfc-timeline-entry__agent-count", "timeline-agent-badge"],
+      [rootEl.querySelector('[data-role="open-agent-panel-btn"]'), "pfc-icon-btn__badge", "agent-toolbar-badge"]
+    ];
+    for (const [btn, cls, role] of defs) {
+      if (!btn) continue;
+      const existing = btn.querySelector(`[data-role="${role}"]`);
+      if (next <= 0) {
+        existing == null ? void 0 : existing.remove();
+        continue;
+      }
+      if (existing) {
+        existing.textContent = String(next);
+        existing.title = title;
+        existing.setAttribute("aria-label", title);
+        continue;
+      }
+      btn.appendChild(createEl(btn.ownerDocument, "span", {
+        cls,
+        text: String(next),
+        attrs: { "data-role": role, "aria-label": title, title }
+      }));
     }
-    btn.appendChild(createEl(btn.ownerDocument, "span", {
-      cls: "pfc-nav-item__count pfc-timeline-entry__agent-count",
-      text: String(next),
-      attrs: { "data-role": "timeline-agent-badge", "aria-label": title, title }
-    }));
   }
   async refreshDeviceStatus(force = false) {
     if (this.deviceStatusBusy) return;
@@ -30077,6 +30146,16 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
       });
       editBtn.appendChild(createIcon(doc, "pencil"));
       actions.appendChild(editBtn);
+    }
+    if (this.filter.scope === "today") {
+      const attrs = { type: "button", "data-action": "open-agent-panel", "data-role": "open-agent-panel-btn", "data-tooltip": "Agent \u5EFA\u8BAE", "aria-label": "Agent \u5EFA\u8BAE", title: "Agent \u5EFA\u8BAE" };
+      const agentBtn = createEl(doc, "button", { cls: "pfc-icon-btn pfc-header__util", attrs });
+      agentBtn.appendChild(createIcon(doc, "sparkles"));
+      if (this.agentPendingCount > 0) {
+        const title = `${this.agentPendingCount} \u6761\u5F85\u786E\u8BA4 Agent \u5EFA\u8BAE`;
+        agentBtn.appendChild(createEl(doc, "span", { cls: "pfc-icon-btn__badge", text: String(this.agentPendingCount), attrs: { "data-role": "agent-toolbar-badge", "aria-label": title, title } }));
+      }
+      actions.appendChild(agentBtn);
     }
     const hideViewOptions = this.filter.scope === "planned" || this.filter.scope === "schedule";
     const utility = hideViewOptions ? [] : [{ icon: "list-filter", action: "toggle-view-panel", label: "\u89C6\u56FE\u9009\u9879", tooltip: "\u6392\u5E8F / \u5206\u7EC4\u65B9\u5F0F / \u7B5B\u9009\u65B9\u5F0F / \u91CD\u7F6E\u5168\u90E8" }];

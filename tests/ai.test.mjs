@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { click, flush, inputText, openPlugin } from './helpers/plugin-harness.mjs';
+import { flush, openPlugin } from './helpers/plugin-harness.mjs';
 import { loadTsModule } from './helpers/load-ts.mjs';
 
 const ai = loadTsModule('src/core/ai.ts');
@@ -151,7 +151,7 @@ test('按需 AI 核心：上下文脱敏（排除录音/备注/附件/工作日�
   assert.ok(wk.recent_completed.some((t) => t.id === 't9' && t.title === '已完成任务'));
 });
 
-test('按需 AI 时间轴交互：生成提案、缓存命中、接受写入、撤销、新建任务与撤销、Markdown 可读', async () => {
+test('时间轴界面已移除右侧 AI 建议面板，只保留文本摘要与时间轴内容', async () => {
   const date = localDate();
   const env = await openPlugin({
     files: { 'PFC/Todo.md': '' },
@@ -168,142 +168,6 @@ test('按需 AI 时间轴交互：生成提案、缓存命中、接受写入、�
       aiDailyBudget: 20,
     },
   });
-  const added = await env.plugin.services.taskStore.addTask({ title: '写周报', notes: '私密备注不可外发' });
-  const taskId = added.task.pfcId;
-  const originalFetch = globalThis.fetch;
-  const calls = [];
-  const aiBodies = [];
-  let aiCallCount = 0;
-  globalThis.fetch = async (url, init = {}) => {
-    const u = String(url);
-    calls.push(u);
-    if (u.startsWith('http://ai.test/v1/chat/completions')) {
-      aiCallCount += 1;
-      aiBodies.push(String(init.body || ''));
-      const content = JSON.stringify({
-        proposals: [
-          {
-            kind: 'reschedule', task_id: taskId, title: '把周报顺延到明天', rationale: '今天睡眠只有 6 小时，建议顺延',
-            evidence: [taskId, 'i1'], patch: { scheduled: '2026-12-19', scheduledTime: '10:00' },
-          },
-          {
-            kind: 'create_task', title: '今晚 22:30 前入睡', rationale: '补足睡眠',
-            evidence: ['i1'], patch: { scheduled: date, scheduledTime: '22:30', priority: 'high' },
-          },
-        ],
-      });
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ choices: [{ message: { content } }] }),
-      };
-    }
-    return { ok: true, status: 200, json: async () => sampleTimeline(date) };
-  };
-  let view;
-  try {
-    const factory = env.plugin._views.get('pfc-timeline-view');
-    assert.equal(typeof factory, 'function');
-    view = factory(env.app.workspace.getLeaf('tab'));
-    await view.onOpen();
-    await flush(4);
-    const root = view.contentEl;
-    assert.match(root.querySelector('[data-role="tl-ai-meta"]').textContent, /今日已用 0\/20 次/);
-    assert.match(root.querySelector('[data-role="tl-ai-body"]').textContent, /生成调整建议/);
-
-    click(root.querySelector('[data-action="tl-ai-generate"]'), env.win);
-    await flush(5);
-    assert.equal(aiCallCount, 1);
-    assert.equal(calls.filter((u) => u.startsWith('http://ai.test')).length, 1);
-    assert.match(root.querySelector('[data-role="tl-ai-panel"]').textContent, /把周报顺延到明天/);
-    assert.equal(root.querySelectorAll('.pfc-tl-ai-item').length, 2);
-    const sent = aiBodies[0];
-    assert.match(sent, /"model":"smart-model"/);
-    assert.equal(sent.includes('私密录音转写内容'), false, '录音转写不发送');
-    assert.equal(sent.includes('私密备注不可外发'), false, '备注不发送');
-    assert.match(root.querySelector('[data-role="tl-ai-meta"]').textContent, /今日已用 1\/20 次/);
-    assert.equal(env.plugin.services.preferences.getSettings().aiUsageCount, 1);
-    // 用户未点接受前不得有任何写入
-    assert.equal(env.plugin.services.taskStore.snapshot().tasks.find((t) => t.pfcId === taskId).scheduled, null);
-
-    // 同一上下文再次生成：命中缓存，不再请求模型、不增加预算
-    click(root.querySelector('[data-action="tl-ai-generate"]'), env.win);
-    await flush(4);
-    assert.equal(aiCallCount, 1, '缓存命中不重复请求 AI');
-    assert.match(root.querySelector('[data-role="tl-ai-meta"]').textContent, /缓存命中/);
-    assert.equal(env.plugin.services.preferences.getSettings().aiUsageCount, 1);
-
-    // 接受改期提案 → 写入 Markdown
-    const firstAccept = root.querySelector('[data-action="tl-ai-accept"]');
-    assert.ok(firstAccept);
-    click(firstAccept, env.win);
-    await flush(6);
-    const updated = env.plugin.services.taskStore.snapshot().tasks.find((t) => t.pfcId === taskId);
-    assert.equal(updated.scheduled, '2026-12-19');
-    assert.equal(updated.scheduledTime, '10:00');
-    const mdAfterAccept = env.app._files.get('PFC/Todo.md');
-    assert.match(mdAfterAccept, /写周报/);
-    assert.match(mdAfterAccept, /2026-12-19/);
-    assert.match(root.querySelector('[data-role="tl-ai-panel"]').textContent, /已应用提案并写入 Vault/);
-
-    // 撤销改期 → 恢复原值
-    click(root.querySelector('[data-action="tl-ai-undo"]'), env.win);
-    await flush(6);
-    const undone = env.plugin.services.taskStore.snapshot().tasks.find((t) => t.pfcId === taskId);
-    assert.equal(undone.scheduled, null);
-    assert.equal(undone.scheduledTime, null);
-
-    // 接受新建任务 → 文件新增可读任务；撤销后删除
-    const acceptButtons = [...root.querySelectorAll('[data-action="tl-ai-accept"]')];
-    const createAccept = acceptButtons.find((b) => {
-      const node = b.closest('.pfc-tl-ai-item');
-      return node && node.textContent.includes('今晚 22:30 前入睡');
-    });
-    assert.ok(createAccept, '存在新建任务接受按钮');
-    const beforeCount = env.plugin.services.taskStore.snapshot().tasks.length;
-    click(createAccept, env.win);
-    await flush(6);
-    const afterCreate = env.plugin.services.taskStore.snapshot().tasks;
-    assert.equal(afterCreate.length, beforeCount + 1);
-    assert.ok(afterCreate.some((t) => t.title === '今晚 22:30 前入睡' && t.scheduled === date && t.priority === 'high'));
-    assert.match(env.app._files.get('PFC/Todo.md'), /今晚 22:30 前入睡/);
-    const createUndo = root.querySelector('[data-action="tl-ai-undo"]');
-    assert.ok(createUndo);
-    click(createUndo, env.win);
-    await flush(6);
-    assert.equal(env.plugin.services.taskStore.snapshot().tasks.length, beforeCount, '撤销新建任务');
-
-    // 快速录入：输入一句话，用 fast 模型，只出提案；不点接受不写文件
-    click(root.querySelector('[data-action="tl-ai-kind"][data-kind="quick_capture"]'), env.win);
-    await flush(3);
-    const input = root.querySelector('[data-role="tl-ai-input"]');
-    assert.ok(input, '快速录入有输入框');
-    inputText(root, '[data-role="tl-ai-input"]', '明天下午三点前交周报，顺便把下周计划拆出来', env.win);
-    const beforeQuick = env.plugin.services.taskStore.snapshot().tasks.length;
-    click(root.querySelector('[data-action="tl-ai-generate"]'), env.win);
-    await flush(6);
-    assert.equal(aiCallCount, 2, '快速录入使用新上下文触发请求');
-    assert.match(aiBodies[1], /"model":"fast-model"/);
-    assert.match(aiBodies[1], /明天下午三点前交周报/);
-    assert.equal(env.plugin.services.taskStore.snapshot().tasks.length, beforeQuick, '快速录入只出建议不自动写入');
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (view) await view.onClose();
-    await env.cleanup();
-  }
-});
-
-test('按需 AI 时间轴交互：默认关闭不联网，预算耗尽回退确定性摘要', async () => {
-  const date = localDate();
-  const env = await openPlugin({
-    files: { 'PFC/Todo.md': '' },
-    pluginData: {
-      hubUrl: 'http://hub.test',
-      hubToken: 'pfc_test_token',
-      hubAutoArchive: false,
-      hubAutoSync: false,
-    },
-  });
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url) => {
@@ -316,39 +180,18 @@ test('按需 AI 时间轴交互：默认关闭不联网，预算耗尽回退确�
     await view.onOpen();
     await flush(4);
     const root = view.contentEl;
-    assert.match(root.querySelector('[data-role="tl-ai-meta"]').textContent, /未启用/);
-    assert.match(root.querySelector('[data-role="tl-ai-body"]').textContent, /按需 AI 默认关闭/);
-    assert.equal(root.querySelector('[data-action="tl-ai-generate"]'), null, '未启用时无生成按钮');
-    assert.equal(calls.some((u) => u.includes('ai.test')), false);
-    // 确定性摘要仍在
-    assert.ok(root.querySelectorAll('.pfc-tl-fact').length >= 6);
-
-    await env.plugin.services.preferences.updateSettings({
-      aiEnabled: true,
-      aiBaseUrl: 'http://ai.test/v1',
-      aiApiKey: 'sk-test-secret',
-      aiDailyBudget: 1,
-      aiUsageDate: date,
-      aiUsageCount: 1,
-    });
-    // 重新打开/渲染时间轴以读取新设置
-    await view.onClose();
-    view = env.plugin._views.get('pfc-timeline-view')(env.app.workspace.getLeaf('tab'));
-    await view.onOpen();
-    await flush(4);
-    const root2 = view.contentEl;
-    click(root2.querySelector('[data-action="tl-ai-generate"]'), env.win);
-    await flush(4);
-    assert.match(root2.querySelector('[data-role="tl-ai-body"]').textContent, /今日 AI 预算已用完（1\/1 次）/);
-    assert.equal(calls.some((u) => u.includes('ai.test')), false, '预算耗尽不请求模型');
-    assert.ok(root2.querySelectorAll('.pfc-tl-fact').length >= 6, '确定性摘要保留');
+    assert.equal(root.querySelector('[data-role="tl-ai-panel"]'), null, '右侧 AI 建议面板已移除');
+    assert.equal(root.querySelector('[data-role="tl-ai-body"]'), null);
+    assert.equal(root.querySelector('[data-action="tl-ai-generate"]'), null, '不再提供 AI 生成按钮');
+    assert.ok(root.querySelector('.pfc-tl-brief'), '顶部文本展示框正常');
+    assert.ok(root.querySelectorAll('[data-role="tl-summary"] .pfc-tl-card').length === 6);
+    assert.equal(calls.some((u) => u.startsWith('http://ai.test')), false, '打开时间轴不主动请求 AI 接口');
   } finally {
     globalThis.fetch = originalFetch;
     if (view) await view.onClose();
     await env.cleanup();
   }
 });
-
 test('按需 AI 评估样例（contracts/ai/evals）：脱敏日、缺失/冲突日、恶意输入均满足预期', () => {
   const loadEval = (name) => JSON.parse(readFileSync(new URL(`../contracts/ai/evals/${name}.json`, import.meta.url), 'utf8'));
   for (const name of ['sanitized-day', 'missing-conflict-day', 'malicious-input']) {

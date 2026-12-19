@@ -230,6 +230,7 @@ interface TimelineState {
   agent: AgentUiState;
   health: HealthUiState;
   map: MapViewState;
+  agentModalOpen: boolean;
   autoTimer: ReturnType<typeof setTimeout> | null;
   disposed: boolean;
 }
@@ -324,6 +325,7 @@ export class PfcTimelinePanel {
       agent: initialAgentState(),
       health: initialHealthState(),
       map: initialMapState(),
+      agentModalOpen: false,
       autoTimer: null,
       disposed: false,
     };
@@ -363,6 +365,30 @@ export class PfcTimelinePanel {
     this.state.map = initialMapState();
     await this.loadDate(this.state.date, false, true);
     void this.refreshHealthSource();
+  }
+
+  /** 打开 Agent 建议弹窗（今天视图工具栏或时间轴头部按钮调用）。 */
+  openAgentModal(): void {
+    if (this.state.disposed || !this.root) return;
+    this.state.agentModalOpen = true;
+    if (this.state.health.modalOpen) {
+      this.state.health = { ...this.state.health, modalOpen: false };
+      this.renderHealthUi();
+    }
+    this.renderAgentModal();
+    this.renderAgentPanel();
+  }
+
+  /** 关闭 Agent 建议弹窗。 */
+  closeAgentModal(): void {
+    if (!this.state.agentModalOpen) return;
+    this.state.agentModalOpen = false;
+    this.renderAgentModal();
+  }
+
+  private renderAgentModal(): void {
+    const modal = this.q('tl-agent-modal');
+    if (modal) modal.hidden = !this.state.agentModalOpen;
   }
 
   /** 页面从后台回到前台：仅在今天视图且已过 next_refresh_at 时拉取；历史日期不请求。 */
@@ -438,13 +464,24 @@ export class PfcTimelinePanel {
     status.appendChild(createEl(doc, 'i', { cls: 'pfc-tl-status__dot' }));
     status.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-status__text', text: '连接中…' }));
     actions.appendChild(status);
-    actions.appendChild(
-      createEl(doc, 'button', {
-        cls: 'pfc-tl-btn',
-        text: '归档到 Vault',
-        attrs: { type: 'button', 'data-action': 'tl-archive' },
+    const agentOpen = createEl(doc, 'button', {
+      cls: 'pfc-tl-iconbtn pfc-tl-agent-open',
+      attrs: {
+        type: 'button',
+        'data-action': 'tl-agent-open',
+        'data-role': 'tl-agent-open',
+        'aria-label': 'Agent 建议',
+        title: 'Agent 建议',
+      },
+    });
+    agentOpen.appendChild(createIcon(doc, 'sparkles'));
+    agentOpen.appendChild(
+      createEl(doc, 'span', {
+        cls: 'pfc-tl-agent-open__badge',
+        attrs: { 'data-role': 'tl-agent-open-badge', hidden: 'hidden' },
       }),
     );
+    actions.appendChild(agentOpen);
     actions.appendChild(
       createEl(doc, 'button', {
         cls: 'pfc-tl-btn pfc-tl-btn--primary',
@@ -455,7 +492,7 @@ export class PfcTimelinePanel {
     header.appendChild(actions);
     root.appendChild(header);
 
-    const datebar = createEl(doc, 'section', { cls: 'pfc-tl-datebar' });
+    const datebar = createEl(doc, 'section', { cls: 'pfc-tl-datebar', attrs: { 'data-role': 'tl-datebar' } });
     const nav = createEl(doc, 'div', { cls: 'pfc-tl-datebar__nav' });
     nav.appendChild(
       createEl(doc, 'button', {
@@ -492,12 +529,14 @@ export class PfcTimelinePanel {
 
     root.appendChild(createEl(doc, 'section', { cls: 'pfc-tl-onboarding', attrs: { 'data-role': 'tl-onboarding' } }));
 
-    const summary = createEl(doc, 'section', { cls: 'pfc-tl-summary', attrs: { 'data-role': 'tl-summary' } });
-    root.appendChild(summary);
+    root.appendChild(createEl(doc, 'section', { cls: 'pfc-tl-brief', attrs: { 'data-role': 'tl-brief' } }));
 
-    root.appendChild(createEl(doc, 'section', { cls: 'pfc-tl-map', attrs: { 'data-role': 'tl-map' } }));
+    const overview = createEl(doc, 'section', { cls: 'pfc-tl-overview', attrs: { 'data-role': 'tl-overview' } });
+    overview.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-summary', attrs: { 'data-role': 'tl-summary' } }));
+    overview.appendChild(createEl(doc, 'section', { cls: 'pfc-tl-map', attrs: { 'data-role': 'tl-map' } }));
+    root.appendChild(overview);
 
-    const body = createEl(doc, 'section', { cls: 'pfc-tl-body' });
+    const body = createEl(doc, 'section', { cls: 'pfc-tl-body', attrs: { 'data-role': 'tl-body' } });
     const main = createEl(doc, 'div', { cls: 'pfc-tl-main' });
     const head = createEl(doc, 'div', { cls: 'pfc-tl-section-head' });
     const headText = createEl(doc, 'div');
@@ -518,45 +557,6 @@ export class PfcTimelinePanel {
     main.appendChild(head);
     main.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-list', attrs: { 'data-role': 'tl-list' } }));
     body.appendChild(main);
-
-    const side = createEl(doc, 'aside', { cls: 'pfc-tl-side' });
-    const factsPanel = createEl(doc, 'div', { cls: 'pfc-tl-panel' });
-    factsPanel.appendChild(createEl(doc, 'h3', { text: '当天总结' }));
-    factsPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-facts', attrs: { 'data-role': 'tl-facts' } }));
-    side.appendChild(factsPanel);
-
-    const agentPanel = createEl(doc, 'div', { cls: 'pfc-tl-panel pfc-tl-ai pfc-tl-agent', attrs: { 'data-role': 'tl-agent-panel' } });
-    const agentHead = createEl(doc, 'div', { cls: 'pfc-tl-agent-head' });
-    agentHead.appendChild(createEl(doc, 'h3', { text: 'Agent 建议' }));
-    agentHead.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-agent-count', attrs: { 'data-role': 'tl-agent-count', text: '0' } }));
-    agentPanel.appendChild(agentHead);
-    agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-ai-meta', attrs: { 'data-role': 'tl-agent-meta' } }));
-    agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-agent-schedule', attrs: { 'data-role': 'tl-agent-schedule' } }));
-    agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-agent-budget', attrs: { 'data-role': 'tl-agent-budget' } }));
-    agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-body', attrs: { 'data-role': 'tl-agent-body' } }));
-    side.appendChild(agentPanel);
-
-    const aiPanel = createEl(doc, 'div', { cls: 'pfc-tl-panel pfc-tl-ai', attrs: { 'data-role': 'tl-ai-panel' } });
-    aiPanel.appendChild(createEl(doc, 'h3', { text: 'AI 建议' }));
-    aiPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-ai-meta', attrs: { 'data-role': 'tl-ai-meta' } }));
-    aiPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-body', attrs: { 'data-role': 'tl-ai-body' } }));
-    side.appendChild(aiPanel);
-
-    const sourcePanel = createEl(doc, 'div', { cls: 'pfc-tl-panel' });
-    sourcePanel.appendChild(createEl(doc, 'h3', { text: '数据来源' }));
-    sourcePanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-sources', attrs: { 'data-role': 'tl-sources' } }));
-    side.appendChild(sourcePanel);
-
-    const gapPanel = createEl(doc, 'div', { cls: 'pfc-tl-panel' });
-    gapPanel.appendChild(createEl(doc, 'h3', { text: '数据缺口' }));
-    gapPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-gaps', attrs: { 'data-role': 'tl-gaps' } }));
-    side.appendChild(gapPanel);
-
-    const archivePanel = createEl(doc, 'div', { cls: 'pfc-tl-panel pfc-tl-panel--archive' });
-    archivePanel.appendChild(createEl(doc, 'h3', { text: '归档' }));
-    archivePanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-archive', attrs: { 'data-role': 'tl-archive-info' } }));
-    side.appendChild(archivePanel);
-    body.appendChild(side);
     root.appendChild(body);
 
     const modal = createEl(doc, 'div', {
@@ -565,6 +565,35 @@ export class PfcTimelinePanel {
     });
     modal.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health-dialog', attrs: { 'data-role': 'tl-health-dialog' } }));
     root.appendChild(modal);
+
+    const agentModal = createEl(doc, 'div', {
+      cls: 'pfc-tl-agent-modal',
+      attrs: { 'data-role': 'tl-agent-modal', 'data-action': 'tl-agent-modal-close', hidden: 'hidden' },
+    });
+    const agentDialog = createEl(doc, 'div', {
+      cls: 'pfc-tl-agent-dialog',
+      attrs: { 'data-role': 'tl-agent-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Agent 建议' },
+    });
+    const agentPanel = createEl(doc, 'div', { cls: 'pfc-tl-agent', attrs: { 'data-role': 'tl-agent-panel' } });
+    const agentHead = createEl(doc, 'div', { cls: 'pfc-tl-agent-head' });
+    const agentTitle = createEl(doc, 'div', { cls: 'pfc-tl-agent-title' });
+    agentTitle.appendChild(createEl(doc, 'h3', { text: 'Agent 建议' }));
+    agentTitle.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-agent-count', attrs: { 'data-role': 'tl-agent-count', text: '0' } }));
+    agentHead.appendChild(agentTitle);
+    const agentClose = createEl(doc, 'button', {
+      cls: 'pfc-tl-iconbtn',
+      attrs: { type: 'button', 'data-action': 'tl-agent-close', 'aria-label': '关闭' },
+    });
+    agentClose.appendChild(createIcon(doc, 'x'));
+    agentHead.appendChild(agentClose);
+    agentPanel.appendChild(agentHead);
+    agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-ai-meta', attrs: { 'data-role': 'tl-agent-meta' } }));
+    agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-agent-schedule', attrs: { 'data-role': 'tl-agent-schedule' } }));
+    agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted pfc-tl-agent-budget', attrs: { 'data-role': 'tl-agent-budget' } }));
+    agentPanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-body', attrs: { 'data-role': 'tl-agent-body' } }));
+    agentDialog.appendChild(agentPanel);
+    agentModal.appendChild(agentDialog);
+    root.appendChild(agentModal);
 
     host.appendChild(root);
   }
@@ -857,6 +886,18 @@ export class PfcTimelinePanel {
     }
     if (action === 'tl-health-close') {
       this.closeHealthModal();
+      return;
+    }
+    if (action === 'tl-agent-open') {
+      this.openAgentModal();
+      return;
+    }
+    if (action === 'tl-agent-close') {
+      this.closeAgentModal();
+      return;
+    }
+    if (action === 'tl-agent-modal-close') {
+      if (target === actionEl) this.closeAgentModal();
       return;
     }
     if (action === 'tl-archive') {
@@ -1813,6 +1854,11 @@ export class PfcTimelinePanel {
       countEl.textContent = String(visiblePending);
       countEl.classList.toggle('is-empty', visiblePending === 0);
     }
+    const openBadge = this.root?.querySelector<HTMLElement>('[data-role="tl-agent-open-badge"]') ?? null;
+    if (openBadge) {
+      openBadge.textContent = visiblePending > 0 ? String(visiblePending) : '';
+      openBadge.hidden = visiblePending <= 0;
+    }
     if (meta) {
       meta.textContent = !configured
         ? '未连接 Hub'
@@ -2404,15 +2450,11 @@ export class PfcTimelinePanel {
     this.updateBanner();
     this.renderHealthUi();
     this.renderMap();
-
+    this.renderBrief(tl);
     this.renderSummary(tl);
     this.renderTimeline(tl, doc);
-    this.renderFacts(tl);
-    this.renderSources(tl);
-    this.renderGaps(tl, doc);
-    this.renderAiPanel();
+    this.renderAgentModal();
     this.renderAgentPanel();
-    this.renderArchiveInfo();
   }
 
   private renderOnboarding(show: boolean): void {
@@ -2654,6 +2696,8 @@ export class PfcTimelinePanel {
   private async openHealthModal(): Promise<void> {
     const settings = this.settings();
     if (!settings.hubUrl || !settings.hubToken) return;
+    this.state.agentModalOpen = false;
+    this.renderAgentModal();
     this.state.health = { ...this.state.health, modalOpen: true, error: '', notice: '' };
     this.renderHealthUi();
     if (!this.state.health.loaded) await this.refreshHealthSource();
@@ -2813,6 +2857,23 @@ export class PfcTimelinePanel {
     banner.classList.toggle('is-error', Boolean(this.state.error));
   }
 
+  private renderBrief(tl: TimelineData | null): void {
+    const box = this.q('tl-brief');
+    if (!box) return;
+    const doc = box.ownerDocument;
+    clearNode(box);
+    if (this.state.loading && !tl) {
+      box.classList.add('is-skeleton');
+      return;
+    }
+    box.classList.remove('is-skeleton');
+    if (!tl) return;
+    const digest = this.resolveDigest(tl);
+    const headline = (digest.headline || tl.summary?.headline || '').trim();
+    if (!headline) return;
+    box.appendChild(createEl(doc, 'p', { cls: 'pfc-tl-brief__text', text: headline }));
+  }
+
   private renderSummary(tl: TimelineData | null): void {
     const box = this.q('tl-summary');
     if (!box) return;
@@ -2824,13 +2885,19 @@ export class PfcTimelinePanel {
     }
     const s: TimelineSummary = tl?.summary ?? {};
     const screen = (s.pc_minutes ?? 0) + (s.phone_minutes ?? 0);
+    const places = s.places_visited ?? [];
     const placeText = s.first_place && s.last_place
       ? `${s.first_place} → ${s.last_place}`
       : s.first_place || s.last_place || '';
+    const tripText = s.trip_minutes ? `出行 ${fmtDur(s.trip_minutes)}` : '';
     const sleepItem = (tl?.items ?? []).find((i) => i.kind === 'sleep');
     const wakeText = sleepItem ? `起床 ${hhmm(sleepItem.end || '')}` : '';
     const tasksKnown = s.tasks_total !== null && s.tasks_total !== undefined;
     const tasksText = tasksKnown ? `${s.tasks_done ?? 0} / ${s.tasks_total} 完成` : '无数据';
+    const stepsValue = s.steps === null || s.steps === undefined || !Number.isFinite(Number(s.steps))
+      ? '无数据'
+      : `${Math.max(0, Math.round(Number(s.steps)))} 步`;
+    const placeCount = places.length || (placeText ? 1 : 0);
     const cards: { label: string; value: string; sub: string; accent: string }[] = [
       {
         label: '睡眠',
@@ -2839,9 +2906,15 @@ export class PfcTimelinePanel {
         accent: 'is-blue',
       },
       {
-        label: '位置与出行',
-        value: fmtDur((s.stay_minutes ?? 0) + (s.trip_minutes ?? 0)),
-        sub: [placeText, `出行 ${fmtDur(s.trip_minutes ?? 0)}`].filter(Boolean).join(' · '),
+        label: '步数',
+        value: stepsValue,
+        sub: '',
+        accent: 'is-orange',
+      },
+      {
+        label: '位置',
+        value: placeCount ? `${placeCount} 个地点` : '无数据',
+        sub: [placeText, tripText].filter(Boolean).join(' · '),
         accent: 'is-green',
       },
       {
@@ -2851,22 +2924,16 @@ export class PfcTimelinePanel {
         accent: 'is-purple',
       },
       {
-        label: '录音记录',
-        value: `${s.voice_count ?? 0} 条`,
-        sub: s.voice_count ? `合计 ${fmtDur(s.voice_minutes ?? 0)}` : '',
-        accent: '',
-      },
-      {
         label: '待办完成',
         value: tasksText,
         sub: tasksKnown && s.tasks_total ? `完成率 ${Math.round(((s.tasks_done ?? 0) / Math.max(s.tasks_total, 1)) * 100)}%` : '',
         accent: 'is-orange',
       },
       {
-        label: '阅读 / 运动',
-        value: `${fmtDur(s.reading_minutes ?? 0)} / ${fmtDur(s.workout_minutes ?? 0)}`,
-        sub: '',
-        accent: 'is-green',
+        label: '录音记录',
+        value: `${s.voice_count ?? 0} 条`,
+        sub: s.voice_count ? `合计 ${fmtDur(s.voice_minutes ?? 0)}` : '',
+        accent: '',
       },
     ];
     for (const c of cards) {
@@ -2958,47 +3025,33 @@ export class PfcTimelinePanel {
   }
 
   private renderDigestView(tl: TimelineData, doc: Document, list: HTMLElement): void {
-    const digest = this.resolveDigest(tl);
     const wrap = createEl(doc, 'section', { cls: 'pfc-tl-digest', attrs: { 'data-role': 'tl-digest' } });
-    if (digest.headline) {
-      wrap.appendChild(createEl(doc, 'p', { cls: 'pfc-tl-digest__headline', text: digest.headline }));
+    const items = [...(tl.items ?? [])]
+      .filter((it) => it.kind !== 'notification')
+      .sort((a, b) => String(a.start || '').localeCompare(String(b.start || '')));
+    if (items.length === 0) {
+      wrap.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-empty', text: '当天暂无事件' }));
+      list.appendChild(wrap);
+      return;
     }
-    if ((digest.states ?? []).length > 0) {
-      const states = createEl(doc, 'div', { cls: 'pfc-tl-digest__states', attrs: { 'data-role': 'tl-digest-states' } });
-      for (const state of digest.states ?? []) {
-        const chip = createEl(doc, 'div', { cls: 'pfc-tl-digest__state' });
-        chip.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-digest__state-label', text: state.label }));
-        chip.appendChild(createEl(doc, 'strong', { cls: 'pfc-tl-digest__state-value', text: state.value }));
-        states.appendChild(chip);
-      }
-      wrap.appendChild(states);
-    }
-    if ((digest.blocks ?? []).length > 0) {
-      const blocks = createEl(doc, 'div', { cls: 'pfc-tl-digest__blocks', attrs: { 'data-role': 'tl-digest-blocks' } });
-      for (const block of digest.blocks ?? []) {
-        const row = createEl(doc, 'div', { cls: 'pfc-tl-digest__block' });
-        const head = createEl(doc, 'div', { cls: 'pfc-tl-digest__block-head' });
-        head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-digest__period', text: block.period }));
-        if (block.range) head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-digest__range', text: block.range }));
-        row.appendChild(head);
-        row.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-digest__block-text', text: block.text }));
-        blocks.appendChild(row);
-      }
-      wrap.appendChild(blocks);
-    }
-    const sections: [string, string[] | undefined][] = [
-      ['行为推断', digest.inferences],
-      ['情境理解', digest.context],
-      ['长期规律', digest.patterns],
-    ];
-    for (const [title, lines] of sections) {
-      if (!lines || lines.length === 0) continue;
-      const section = createEl(doc, 'div', { cls: 'pfc-tl-digest__section' });
-      section.appendChild(createEl(doc, 'h4', { text: title }));
-      const ul = createEl(doc, 'ul');
-      for (const line of lines) ul.appendChild(createEl(doc, 'li', { text: line }));
-      section.appendChild(ul);
-      wrap.appendChild(section);
+    for (const raw of items) {
+      const row = createEl(doc, 'div', {
+        cls: 'pfc-tl-row',
+        attrs: { 'data-kind': raw.kind, 'data-ref': raw.ref || '' },
+      });
+      if (raw.details?.length) row.title = raw.details.join(' · ');
+      const time = createEl(doc, 'div', { cls: 'pfc-tl-row__time' });
+      time.appendChild(createEl(doc, 'strong', { text: hhmm(raw.start) }));
+      if (raw.end && raw.end !== raw.start) time.appendChild(createEl(doc, 'span', { text: hhmm(raw.end) }));
+      row.appendChild(time);
+      const rail = createEl(doc, 'div', { cls: 'pfc-tl-row__rail' });
+      rail.appendChild(createEl(doc, 'i', { cls: `pfc-tl-dot pfc-tl-dot--${raw.kind}` }));
+      row.appendChild(rail);
+      const body = createEl(doc, 'div', { cls: 'pfc-tl-row__body' });
+      body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-row__title', text: raw.title }));
+      if (raw.summary) body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-row__summary', text: raw.summary }));
+      row.appendChild(body);
+      wrap.appendChild(row);
     }
     list.appendChild(wrap);
   }

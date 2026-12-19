@@ -87,6 +87,15 @@ test('SP 布局：左侧栏导航/分区 + 头部标题与绿色添加按钮 + �
     for (const action of ['open-focus', 'toggle-timer-selected', 'open-reminders']) {
       assert.ok(header.querySelector(`.pfc-header__action[data-action="${action}"]`), `顶栏应有真实入口 ${action}`);
     }
+    const agentBtn = header.querySelector('[data-role="open-agent-panel-btn"]');
+    const viewOptionsBtn = header.querySelector('[data-action="toggle-view-panel"]');
+    assert.ok(agentBtn && viewOptionsBtn, '今天视图右上角应有 Agent 按钮与视图选项按钮');
+    const toolbarButtons = [...header.querySelectorAll('.pfc-toolbar__actions > button')];
+    assert.equal(
+      toolbarButtons.indexOf(viewOptionsBtn),
+      toolbarButtons.indexOf(agentBtn) + 1,
+      'Agent 建议按钮紧挨视图选项图标',
+    );
 
     // 视图/项目/标签分区（不再显示“即将推出”占位功能）
     const sectionTitles = Array.from(sidebar.querySelectorAll('.pfc-sidebar__section .pfc-sidebar__section-title')).map(
@@ -219,6 +228,27 @@ test('SP 侧栏交互：项目/标签列表筛选、分区折叠、侧栏收起/
     mousedown(root.querySelector('.pfc-toolbar__heading'), win);
     await flush(1);
     assert.equal(root.querySelector('.pfc-drawer'), null);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('今天视图右上角 Agent 按钮：点击切换时间轴并直接弹出 Agent 建议窗口', async () => {
+  const env = await openPlugin({ files: { 'PFC/Todo.md': '' } });
+  try {
+    const { root, win } = env;
+    const agentBtn = root.querySelector('.pfc-toolbar [data-role="open-agent-panel-btn"]');
+    assert.ok(agentBtn, '今天视图顶栏应有 Agent 按钮');
+    click(agentBtn, win);
+    await flush(5);
+    const timelineHost = root.querySelector('[data-role="embedded-timeline"]');
+    assert.ok(timelineHost, '点击 Agent 按钮后切换到行程时间轴');
+    const agentModal = timelineHost.querySelector('[data-role="tl-agent-modal"]');
+    assert.ok(agentModal && agentModal.hidden === false, 'Agent 建议窗口应直接弹出');
+    assert.ok(agentModal.querySelector('[data-role="tl-agent-panel"]'));
+    click(timelineHost.querySelector('[data-action="tl-agent-close"]'), win);
+    await flush(1);
+    assert.equal(agentModal.hidden, true, '关闭按钮隐藏 Agent 弹窗');
   } finally {
     await env.cleanup();
   }
