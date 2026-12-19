@@ -68,3 +68,31 @@ test('周期采集在足迹服务运行时跳过单点定位避免重复上报',
   const boot = read('android/src/cn/siliconnomad/pfc/BootReceiver.java');
   assert.ok(boot.includes('LocationTrackService.start') && boot.includes('VoiceWakeService.start'));
 });
+
+test('Android 行程时间轴默认摘要与筛选芯片，并精简解释性小字', () => {
+  const src = read('android/src/cn/siliconnomad/pfc/MainActivity.java').replace(/\r\n/g, '\n');
+  for (const label of ['摘要', '全部', '行程', '录音', '任务', '健康', '阅读', '电脑']) {
+    assert.ok(src.includes(`"${label}"`), `缺少时间轴芯片 ${label}`);
+  }
+  assert.ok(src.includes('private String tlFilter = "summary"'), '默认筛选应为摘要');
+  assert.ok(src.includes('renderDigest') && src.includes('optJSONObject("digest")'), '应渲染 Hub 返回的摘要结构');
+  assert.ok(src.includes('截至 ') && src.includes('dateTitle'), '应显示截至时间与精简日期');
+  assert.ok(src.includes('matchesTimelineFilter') && src.includes('applyTimelineFilter'));
+  const tasks = read('android/src/cn/siliconnomad/pfc/Tasks.java').replace(/\r\n/g, '\n');
+  assert.ok(!tasks.includes('Hub 服务正常') && !tasks.includes('当前在线'), '设备在线详情应保持精简');
+  for (const oldCopy of [
+    '同类连续采样已合并',
+    '缺失数据源',
+    '合并 ',
+    '待确认',
+    '点击每一项可跳到',
+    '采集范围与隐私',
+    '不截屏、不记键鼠',
+    'DPAPI',
+    'AES-GCM',
+    '原生采集 · 离线队列',
+    '外置前额叶 · Android 客户端',
+  ]) {
+    assert.ok(!src.includes(oldCopy), `Android 界面仍残留解释性小字：${oldCopy}`);
+  }
+});

@@ -208,21 +208,21 @@ final class Tasks {
     static JSONArray summarizeDeviceStatus(JSONObject data, boolean failed, boolean unconfigured) {
         JSONArray out = new JSONArray();
         if (unconfigured) {
-            out.put(deviceSlot("server", "服务器", "unknown", "未连接", "请先在设置中配对设备"));
-            out.put(deviceSlot("computer", "电脑", "unknown", "未连接", "请先在设置中配对设备"));
-            out.put(deviceSlot("phone", "手机", "unknown", "未连接", "请先在设置中配对设备"));
+            out.put(deviceSlot("server", "服务器", "unknown", "未连接", ""));
+            out.put(deviceSlot("computer", "电脑", "unknown", "未连接", ""));
+            out.put(deviceSlot("phone", "手机", "unknown", "未连接", ""));
             return out;
         }
         JSONObject server = data == null ? null : data.optJSONObject("server");
         if (failed || server == null || !"online".equals(server.optString("status", ""))) {
-            out.put(deviceSlot("server", "服务器", "offline", "离线", "无法连接 Hub"));
-            out.put(deviceSlot("computer", "电脑", "unknown", "未知", "无法连接 Hub"));
-            out.put(deviceSlot("phone", "手机", "unknown", "未知", "无法连接 Hub"));
+            out.put(deviceSlot("server", "服务器", "offline", "离线", ""));
+            out.put(deviceSlot("computer", "电脑", "unknown", "未知", ""));
+            out.put(deviceSlot("phone", "手机", "unknown", "未知", ""));
             return out;
         }
         String apiVersion = server.optString("api_version", "");
         out.put(deviceSlot("server", "服务器", "online", "在线",
-                apiVersion.isEmpty() ? "Hub 服务正常" : "Hub 服务正常 · API " + apiVersion));
+                apiVersion.isEmpty() ? "" : "API " + apiVersion));
 
         JSONArray devices = data.optJSONArray("devices");
         JSONArray computerPool = new JSONArray();
@@ -243,14 +243,14 @@ final class Tasks {
 
     private static JSONObject statusRow(String key, String label, String desired, JSONArray pool) {
         JSONObject dev = pickPoolDevice(pool, desired);
-        if (dev == null) return deviceSlot(key, label, "unknown", "未绑定", "未找到已配对设备");
+        if (dev == null) return deviceSlot(key, label, "unknown", "未绑定", "");
         String activity = dev.optBoolean("online", false) || "online".equals(dev.optString("activity", ""))
                 ? "online" : ("recent".equals(dev.optString("activity", "")) ? "recent" : "offline");
         String state = "online".equals(activity) ? "在线" : ("recent".equals(activity) ? "最近在线" : "离线");
-        String seen = "online".equals(activity) ? "当前在线" : relativeSeen(dev.optString("last_seen_at", ""), System.currentTimeMillis());
+        String seen = "online".equals(activity) ? "" : relativeSeen(dev.optString("last_seen_at", ""), System.currentTimeMillis());
         String origin = "plugin".equals(dev.optString("category", "")) ? "Obsidian 插件" : dev.optString("name", label);
-        String suffix = dev.optBoolean("is_current", false) ? " · 本机" : "";
-        return deviceSlot(key, label, activity, state, origin + suffix + " · " + seen);
+        String detail = seen.isEmpty() ? origin : origin + " · " + seen;
+        return deviceSlot(key, label, activity, state, detail);
     }
 
     static JSONObject deviceStatusSync(Context ctx) {

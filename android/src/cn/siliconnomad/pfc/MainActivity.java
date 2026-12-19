@@ -30,6 +30,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -45,9 +46,11 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.TextStyle;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -103,6 +106,12 @@ public final class MainActivity extends android.app.Activity {
     private TextView tlGaps;
     private LinearLayout statsContainer;
     private LinearLayout timelineList;
+    private LinearLayout tlChips;
+    private LinearLayout tlDigest;
+    private final Map<String, TextView> tlChipViews = new HashMap<>();
+    private String tlFilter = "summary";
+    private JSONObject lastTimeline;
+    private LocalDate lastTimelineDate;
     private final View[] deviceDots = new View[3];
     private final TextView[] deviceStates = new TextView[3];
     private final TextView[] deviceDetails = new TextView[3];
@@ -172,7 +181,7 @@ public final class MainActivity extends android.app.Activity {
         Tasks.checkConnection(this, result -> {
             if (result.optBoolean("ok", false)) {
                 AppConfig.setLastSync(this, OffsetDateTime.now().format(HHMM));
-                setConnectionUi(true, "已连接", "Hub " + AppConfig.hubUrl(this));
+                setConnectionUi(true, "已连接", AppConfig.lastSync(this).isEmpty() ? "" : "最近同步 " + AppConfig.lastSync(this));
             } else {
                 setConnectionUi(false, "未连接", result.optString("error", "检查网络或配对状态"));
             }
@@ -436,7 +445,6 @@ public final class MainActivity extends android.app.Activity {
         titleLp.setMargins(dp(12), 0, dp(8), 0);
         titleCol.setLayoutParams(titleLp);
         titleCol.addView(text("PFC", 21f, C_TEXT, true));
-        titleCol.addView(text("外置前额叶 · Android 客户端", 11.5f, C_MUTED, false));
         header.addView(titleCol);
         TextView ver = text("v0.2.0", 10.5f, C_PURPLE, true);
         ver.setPadding(dp(9), dp(4), dp(9), dp(4));
@@ -511,7 +519,7 @@ public final class MainActivity extends android.app.Activity {
         check.setOnClickListener(v -> refreshConnection());
         row.addView(check);
         statusCard.addView(row);
-        todayStatusDetail = text("正在检查连接…", 11.5f, C_MUTED, false);
+        todayStatusDetail = text("检查中…", 11.5f, C_MUTED, false);
         LinearLayout.LayoutParams detailLp = matchWrap();
         detailLp.setMargins(0, dp(8), 0, 0);
         todayStatusDetail.setLayoutParams(detailLp);
@@ -561,37 +569,40 @@ public final class MainActivity extends android.app.Activity {
         LinearLayout tlHead = new LinearLayout(this);
         tlHead.setOrientation(LinearLayout.HORIZONTAL);
         tlHead.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout tlTitleCol = new LinearLayout(this);
-        tlTitleCol.setOrientation(LinearLayout.VERTICAL);
-        tlTitleCol.setLayoutParams(weightParams(1f));
-        tlTitleCol.addView(text("行程时间轴", 15f, C_TEXT, true));
-        tlMeta = text("加载中…", 11f, C_MUTED, false);
-        tlTitleCol.addView(tlMeta);
-        tlHead.addView(tlTitleCol);
+        TextView tlTitle = text("行程时间轴", 15f, C_TEXT, true);
+        tlTitle.setLayoutParams(weightParams(1f));
+        tlHead.addView(tlTitle);
         TextView refresh = button("刷新", "outline");
         refresh.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         refresh.setPadding(dp(12), dp(7), dp(12), dp(7));
         refresh.setOnClickListener(v -> loadTimeline(true));
         tlHead.addView(refresh);
         tlCard.addView(tlHead);
-
+        // legacy 字段保留为隐藏节点，避免其它路径引用空指针
+        tlMeta = text("", 11f, C_MUTED, false);
+        tlMeta.setVisibility(View.GONE);
         tlBrief = text("", 12f, C_TEXT, false);
-        tlBrief.setPadding(dp(10), dp(8), dp(10), dp(8));
-        tlBrief.setBackground(rounded(C_PURPLE_SOFT, 9f, 0, 0));
-        LinearLayout.LayoutParams briefLp = matchWrap();
-        briefLp.setMargins(0, dp(8), 0, 0);
-        tlBrief.setLayoutParams(briefLp);
         tlBrief.setVisibility(View.GONE);
-        tlCard.addView(tlBrief);
-
         tlGaps = text("", 11.5f, C_ORANGE, false);
-        tlGaps.setPadding(dp(10), dp(6), dp(10), dp(6));
-        tlGaps.setBackground(rounded(C_ORANGE_SOFT, 9f, 0, 0));
-        LinearLayout.LayoutParams gapsLp = matchWrap();
-        gapsLp.setMargins(0, dp(8), 0, 0);
-        tlGaps.setLayoutParams(gapsLp);
         tlGaps.setVisibility(View.GONE);
-        tlCard.addView(tlGaps);
+
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout.LayoutParams chipScrollLp = matchWrap();
+        chipScrollLp.setMargins(0, dp(10), 0, 0);
+        chipScroll.setLayoutParams(chipScrollLp);
+        tlChips = new LinearLayout(this);
+        tlChips.setOrientation(LinearLayout.HORIZONTAL);
+        chipScroll.addView(tlChips);
+        tlCard.addView(chipScroll);
+        buildTimelineChips();
+
+        tlDigest = new LinearLayout(this);
+        tlDigest.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams digestLp = matchWrap();
+        digestLp.setMargins(0, dp(10), 0, 0);
+        tlDigest.setLayoutParams(digestLp);
+        tlCard.addView(tlDigest);
 
         timelineList = new LinearLayout(this);
         timelineList.setOrientation(LinearLayout.VERTICAL);
@@ -622,7 +633,7 @@ public final class MainActivity extends android.app.Activity {
         titleCol.setOrientation(LinearLayout.VERTICAL);
         titleCol.setLayoutParams(weightParams(1f));
         titleCol.addView(text("自动采集", 15f, C_TEXT, true));
-        collectStatusText = text("每 15 分钟采集并同步提醒", 11f, C_MUTED, false);
+        collectStatusText = text("自动采集", 11f, C_MUTED, false);
         titleCol.addView(collectStatusText);
         row.addView(titleCol);
         autoSwitch = new Switch(this);
@@ -766,7 +777,7 @@ public final class MainActivity extends android.app.Activity {
         voiceCol.setOrientation(LinearLayout.VERTICAL);
         voiceCol.setLayoutParams(weightParams(1f));
         voiceCol.addView(text("人声唤醒自动转写", 13.5f, C_TEXT, true));
-        voiceCol.addView(text("默认关闭 · 检测到人声后本机识别为文字", 11f, C_MUTED, false));
+        voiceCol.addView(text("默认关闭", 11f, C_MUTED, false));
         voiceRow.addView(voiceCol);
         voiceSwitch = new Switch(this);
         voiceSwitch.setThumbTintList(new ColorStateList(
@@ -803,15 +814,6 @@ public final class MainActivity extends android.app.Activity {
         voiceStatusText.setLayoutParams(voiceLp);
         contCard.addView(voiceStatusText);
 
-        TextView contHint = text(
-                "足迹：20–60 秒定位采样；150 米内停留每 5 分钟记一段，离开后按速度识别步行 / 骑行 / 驾车，静止 5 分钟视为到达并保留地名。\n"
-                        + "人声：持续人声能量触发，系统离线语音识别（zh-CN，最长 20 秒）转成文字后上传。\n"
-                        + "锁屏持续记录需在权限体检里开启「后台定位」与「电池优化」。",
-                11f, C_MUTED, false);
-        LinearLayout.LayoutParams contHintLp = matchWrap();
-        contHintLp.setMargins(0, dp(8), 0, 0);
-        contHint.setLayoutParams(contHintLp);
-        contCard.addView(contHint);
         col.addView(contCard);
 
         // Permissions card
@@ -825,11 +827,6 @@ public final class MainActivity extends android.app.Activity {
         permSummary = pill("0/8", false);
         permHead.addView(permSummary);
         permCard.addView(permHead);
-        TextView permHint = text("点击每一项可跳到对应的系统设置页，返回后自动复查。", 11f, C_MUTED, false);
-        LinearLayout.LayoutParams hintLp = matchWrap();
-        hintLp.setMargins(0, dp(6), 0, 0);
-        permHint.setLayoutParams(hintLp);
-        permCard.addView(permHint);
         permList = new LinearLayout(this);
         permList.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams permListLp = matchWrap();
@@ -840,18 +837,7 @@ public final class MainActivity extends android.app.Activity {
 
         // Notification info card
         LinearLayout infoCard = card();
-        infoCard.addView(text("采集范围与隐私", 15f, C_TEXT, true));
-        TextView info = text(
-                "使用情况：仅聚合最近 15 分钟各应用前台时长，不读取输入内容。\n"
-                        + "定位：持续足迹记录 20–60 秒采样，按停留 / 出行分段上报地名与坐标（距离开车步行等），不上传原始轨迹文件。\n"
-                        + "语音：仅在开启「人声唤醒」后使用麦克风，系统离线识别为中文文字后上传摘要与转写文本，音频不保存、不上传。\n"
-                        + "通知：仅微信、飞书、短信；验证码、支付、银行等敏感通知直接跳过，标题与正文在设备与 Hub 双重脱敏。\n"
-                        + "离线队列：网络失败时事件加密排队（最多 300 条），恢复后自动补传。",
-                12f, C_MUTED, false);
-        LinearLayout.LayoutParams infoLp = matchWrap();
-        infoLp.setMargins(0, dp(8), 0, 0);
-        info.setLayoutParams(infoLp);
-        infoCard.addView(info);
+        infoCard.addView(text("通知", 15f, C_TEXT, true));
         notifyStatusText = text("", 11.5f, C_MUTED, false);
         LinearLayout.LayoutParams notifyLp = matchWrap();
         notifyLp.setMargins(0, dp(8), 0, 0);
@@ -936,7 +922,7 @@ public final class MainActivity extends android.app.Activity {
         pairFormContainer.setOrientation(LinearLayout.VERTICAL);
         pairCard.addView(pairFormContainer);
 
-        TextView pairDesc = text("输入 6 位配对码即可绑定。令牌使用 Android Keystore AES-GCM 加密保存在本机，不写入日志。",
+        TextView pairDesc = text("配对码 10 分钟有效，仅可使用一次。",
                 11.5f, C_MUTED, false);
         LinearLayout.LayoutParams descLp = matchWrap();
         descLp.setMargins(0, dp(6), 0, dp(10));
@@ -970,8 +956,7 @@ public final class MainActivity extends android.app.Activity {
 
         LinearLayout aboutCard = card();
         aboutCard.addView(text("关于", 15f, C_TEXT, true));
-        TextView about = text("PFC Android 0.2.0\n原生采集 · 离线队列 · 行程时间轴 · 提醒同步 · 无 GMS 依赖",
-                12f, C_MUTED, false);
+        TextView about = text("PFC Android 0.2.0", 12f, C_MUTED, false);
         LinearLayout.LayoutParams aboutLp = matchWrap();
         aboutLp.setMargins(0, dp(6), 0, 0);
         about.setLayoutParams(aboutLp);
@@ -1060,7 +1045,7 @@ public final class MainActivity extends android.app.Activity {
             state.setLayoutParams(stateLp);
             state.setMaxLines(1);
             cell.addView(state);
-            TextView detail = text("等待 Hub 状态", 10.5f, C_FAINT, false);
+            TextView detail = text("", 10.5f, C_FAINT, false);
             LinearLayout.LayoutParams detailLp = matchWrap();
             detailLp.setMargins(0, dp(2), 0, 0);
             detail.setLayoutParams(detailLp);
@@ -1140,9 +1125,7 @@ public final class MainActivity extends android.app.Activity {
             todayPill.setText(pillText);
             todayPill.setTextColor(good ? C_GREEN : C_ORANGE);
             todayPill.setBackground(rounded(good ? C_GREEN_SOFT : C_ORANGE_SOFT, 999f, 0, 0));
-            todayStatusSub.setText(paired
-                    ? "设备 " + AppConfig.deviceId(this) + " · " + AppConfig.deviceName(this)
-                    : "在“设置”中输入配对码");
+            todayStatusSub.setText(paired ? AppConfig.deviceName(this) : "");
             if (settingsPill != null) {
                 settingsPill.setText(pillText);
                 settingsPill.setTextColor(good ? C_GREEN : C_ORANGE);
@@ -1150,9 +1133,8 @@ public final class MainActivity extends android.app.Activity {
                 settingsStatusSub.setText(paired ? AppConfig.deviceName(this) : "尚未配对");
             }
         }
-        String detail = "Hub " + AppConfig.hubUrl(this);
         String last = AppConfig.lastSync(this);
-        if (last != null && !last.isEmpty()) detail += " · 最近同步 " + last;
+        String detail = last == null || last.isEmpty() ? "" : "最近同步 " + last;
         if (todayStatusDetail != null) todayStatusDetail.setText(detail);
         if (settingsStatusDetail != null) settingsStatusDetail.setText(detail);
         if (hubInput != null && !hubInput.hasFocus()) hubInput.setText(AppConfig.hubUrl(this));
@@ -1169,10 +1151,10 @@ public final class MainActivity extends android.app.Activity {
         pairSummary.setVisibility(paired && !pairExpanded ? View.VISIBLE : View.GONE);
         pairToggle.setVisibility(paired ? View.VISIBLE : View.GONE);
         if (paired && !pairExpanded) {
-            pairSummary.setText("已配对 · " + AppConfig.deviceName(this) + " · Hub " + AppConfig.hubUrl(this));
-            pairToggle.setText("重新配对 / 更换设备 ›");
+            pairSummary.setText("已配对 · " + AppConfig.deviceName(this));
+            pairToggle.setText("重新配对" + " ›");
         } else if (paired) {
-            pairSummary.setText("已配对 · " + AppConfig.deviceName(this) + " · Hub " + AppConfig.hubUrl(this));
+            pairSummary.setText("已配对 · " + AppConfig.deviceName(this));
             pairToggle.setText("收起 ›");
         }
     }
@@ -1183,7 +1165,7 @@ public final class MainActivity extends android.app.Activity {
             todayPill.setText(pillText);
             todayPill.setTextColor(C_GREEN);
             todayPill.setBackground(rounded(C_GREEN_SOFT, 999f, 0, 0));
-            todayStatusSub.setText("设备 " + AppConfig.deviceId(this) + " · " + AppConfig.deviceName(this));
+            todayStatusSub.setText(AppConfig.deviceName(this));
             todayStatusDetail.setText(detail);
             if (settingsPill != null) {
                 settingsPill.setText(pillText);
@@ -1212,12 +1194,12 @@ public final class MainActivity extends android.app.Activity {
             switchTab(2);
             return;
         }
-        todayStatusDetail.setText("正在检查连接…");
+        todayStatusDetail.setText("检查中…");
         Tasks.checkConnection(this, result -> {
             if (result.optBoolean("ok", false)) {
                 String stamp = OffsetDateTime.now().format(HHMM);
                 AppConfig.setLastSync(this, stamp);
-                setConnectionUi(true, "已连接", "Hub " + AppConfig.hubUrl(this));
+                setConnectionUi(true, "已连接", AppConfig.lastSync(this).isEmpty() ? "" : "最近同步 " + AppConfig.lastSync(this));
                 Toast.makeText(this, "连接正常", Toast.LENGTH_SHORT).show();
                 refreshDeviceStatus();
                 loadTimeline(false);
@@ -1284,7 +1266,7 @@ public final class MainActivity extends android.app.Activity {
                 long mins = Math.max(1, (next - System.currentTimeMillis() + 59999) / 60000);
                 suffix = " · 约 " + mins + " 分钟后";
             }
-            collectStatusText.setText(AppConfig.autoCollect(this) ? "每 15 分钟采集并同步提醒" + suffix : "自动采集已关闭");
+            collectStatusText.setText(AppConfig.autoCollect(this) ? "自动采集" + suffix : "已关闭");
         }
         if (autostartHint != null) {
             autostartHint.setText(AppConfig.autoCollect(this)
@@ -1563,10 +1545,13 @@ public final class MainActivity extends android.app.Activity {
         pairExpanded = false;
         if (codeInput != null) codeInput.setText("");
         refreshStatusView();
-        setConnectionUi(false, "未配对", "在“设置”中输入配对码完成配对");
+        setConnectionUi(false, "未配对", "在“设置”中完成配对");
         timelineList.removeAllViews();
-        tlMeta.setText("尚未配对");
-        statsContainer.removeAllViews();
+        if (tlDigest != null) tlDigest.removeAllViews();
+        if (tlGaps != null) tlGaps.setVisibility(View.GONE);
+        lastTimeline = null;
+        tlFilter = "summary";
+        styleTimelineChips();
         genLabel.setText("—");
         refreshDeviceStatus();
         Toast.makeText(this, "已清除本机设备令牌", Toast.LENGTH_SHORT).show();
@@ -1581,14 +1566,19 @@ public final class MainActivity extends android.app.Activity {
             return;
         }
         currentDate = next;
+        tlFilter = "summary";
+        styleTimelineChips();
         loadTimeline(false);
     }
 
     private void loadTimeline(boolean force) {
         if (timelineList == null) return;
         if (!AppConfig.hasToken(this)) {
-            tlMeta.setText("尚未配对");
+            lastTimeline = null;
+            tlFilter = "summary";
+            styleTimelineChips();
             timelineList.removeAllViews();
+            if (tlDigest != null) tlDigest.removeAllViews();
             timelineList.addView(centeredMuted("请在“设置”中配对设备"));
             statsContainer.removeAllViews();
             dateLabel.setText(dateTitle(currentDate));
@@ -1625,8 +1615,9 @@ public final class MainActivity extends android.app.Activity {
                     if (requested.equals(currentDate)) {
                         connectionState = -1;
                         refreshStatusView();
-                        tlMeta.setText("加载失败");
-                        genLabel.setText("离线或连接失败");
+                        genLabel.setText("连接失败");
+                        if (tlDigest != null) tlDigest.setVisibility(View.GONE);
+                        timelineList.setVisibility(View.VISIBLE);
                         timelineList.removeAllViews();
                         timelineList.addView(centeredMuted("加载失败：" + message));
                     }
@@ -1636,8 +1627,9 @@ public final class MainActivity extends android.app.Activity {
     }
 
     private String dateTitle(LocalDate date) {
-        String suffix = date.equals(LocalDate.now()) ? " · 今天" : "";
-        return date.format(FULL_DATE) + " " + date.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.CHINA) + suffix;
+        if (date.equals(LocalDate.now())) return "今天 · " + date.format(FULL_DATE);
+        String[] weekdays = {"一", "二", "三", "四", "五", "六", "日"};
+        return date.format(FULL_DATE) + " · 周" + weekdays[date.getDayOfWeek().getValue() - 1];
     }
 
     private TextView centeredMuted(String value) {
@@ -1647,70 +1639,189 @@ public final class MainActivity extends android.app.Activity {
         return tv;
     }
 
-    private void renderTimeline(LocalDate date, JSONObject tl) {
+    private void buildTimelineChips() {
+        String[][] chips = {
+                {"summary", "摘要"}, {"all", "全部"}, {"trip", "行程"}, {"voice", "录音"},
+                {"task", "任务"}, {"health", "健康"}, {"reading", "阅读"}, {"pc", "电脑"}
+        };
+        tlChipViews.clear();
+        for (String[] chip : chips) {
+            final String key = chip[0];
+            TextView tv = text(chip[1], 12f, C_MUTED, true);
+            tv.setPadding(dp(12), dp(6), dp(12), dp(6));
+            LinearLayout.LayoutParams lp = wrapParams();
+            lp.setMargins(0, 0, dp(6), 0);
+            tv.setLayoutParams(lp);
+            tv.setClickable(true);
+            tv.setFocusable(true);
+            tv.setOnClickListener(v -> {
+                tlFilter = key;
+                styleTimelineChips();
+                if (lastTimeline != null) applyTimelineFilter(lastTimelineDate, lastTimeline);
+            });
+            tlChipViews.put(key, tv);
+            tlChips.addView(tv);
+        }
+        styleTimelineChips();
+    }
+
+    private void styleTimelineChips() {
+        for (Map.Entry<String, TextView> entry : tlChipViews.entrySet()) {
+            boolean active = entry.getKey().equals(tlFilter);
+            TextView tv = entry.getValue();
+            tv.setTextColor(active ? C_PURPLE : C_MUTED);
+            tv.setBackground(rounded(active ? C_PURPLE_SOFT : C_SUBTLE, 999f, 0, 0));
+        }
+    }
+
+    private void renderDigest(JSONObject tl) {
+        tlDigest.removeAllViews();
+        JSONObject summary = tl.optJSONObject("summary");
+        if (summary == null) summary = new JSONObject();
+        JSONObject digest = summary.optJSONObject("digest");
+        String headline = digest != null ? digest.optString("headline", "").trim() : "";
+        if (headline.isEmpty()) headline = summary.optString("headline", "").trim();
+        if (headline.isEmpty()) headline = "当天暂无事件记录";
+
+        TextView head = text(headline, 13.5f, C_TEXT, true);
+        head.setPadding(dp(12), dp(10), dp(12), dp(10));
+        head.setBackground(rounded(C_PURPLE_SOFT, 10f, 0, 0));
+        head.setLineSpacing(dp(2), 1f);
+        tlDigest.addView(head);
+        if (digest == null) return;
+
+        JSONArray states = digest.optJSONArray("states");
+        if (states != null && states.length() > 0) {
+            addDigestHeading("状态", true);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowLp = matchWrap();
+            rowLp.setMargins(0, dp(6), 0, 0);
+            row.setLayoutParams(rowLp);
+            int count = Math.min(states.length(), 4);
+            for (int i = 0; i < count; i++) {
+                JSONObject state = states.optJSONObject(i);
+                if (state == null) continue;
+                LinearLayout cell = new LinearLayout(this);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                cell.setPadding(dp(8), dp(8), dp(8), dp(8));
+                cell.setBackground(rounded(C_SUBTLE, 10f, 0, 0));
+                LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                cellLp.setMargins(dp(i == 0 ? 0 : 4), 0, dp(i == count - 1 ? 0 : 4), 0);
+                cell.setLayoutParams(cellLp);
+                cell.addView(text(state.optString("label", ""), 10.5f, C_MUTED, false));
+                TextView value = text(state.optString("value", "—"), 12f, C_TEXT, true);
+                value.setMaxLines(2);
+                cell.addView(value);
+                row.addView(cell);
+            }
+            tlDigest.addView(row);
+        }
+
+        JSONArray blocks = digest.optJSONArray("blocks");
+        if (blocks != null && blocks.length() > 0) {
+            addDigestHeading("时段", true);
+            for (int i = 0; i < blocks.length(); i++) {
+                JSONObject block = blocks.optJSONObject(i);
+                if (block == null) continue;
+                String range = block.optString("range", "");
+                String prefix = block.optString("period", "") + (range.isEmpty() ? "" : " " + range);
+                String line = prefix + " · " + block.optString("text", "");
+                tlDigest.addView(digestLine(line, false));
+            }
+        }
+        addDigestSection("行为推断", digest.optJSONArray("inferences"));
+        addDigestSection("情境理解", digest.optJSONArray("context"));
+        addDigestSection("长期规律", digest.optJSONArray("patterns"));
+    }
+
+    private void addDigestHeading(String title, boolean spaced) {
+        TextView tv = text(title, 11.5f, C_MUTED, true);
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.setMargins(0, dp(spaced ? 12 : 6), 0, dp(4));
+        tv.setLayoutParams(lp);
+        tlDigest.addView(tv);
+    }
+
+    private TextView digestLine(String value, boolean bullet) {
+        TextView tv = text((bullet ? "· " : "") + value, 12.5f, C_TEXT, false);
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.setMargins(0, dp(2), 0, 0);
+        tv.setLayoutParams(lp);
+        tv.setLineSpacing(dp(2), 1f);
+        return tv;
+    }
+
+    private void addDigestSection(String title, JSONArray lines) {
+        if (lines == null || lines.length() == 0) return;
+        addDigestHeading(title, true);
+        for (int i = 0; i < lines.length(); i++) {
+            String line = lines.optString(i, "").trim();
+            if (!line.isEmpty()) tlDigest.addView(digestLine(line, true));
+        }
+    }
+
+    private void applyTimelineFilter(LocalDate date, JSONObject tl) {
+        if (tl == null || tlDigest == null || timelineList == null) return;
+        if ("summary".equals(tlFilter)) {
+            tlDigest.setVisibility(View.VISIBLE);
+            timelineList.setVisibility(View.GONE);
+            renderDigest(tl);
+            return;
+        }
+        tlDigest.setVisibility(View.GONE);
+        timelineList.setVisibility(View.VISIBLE);
         timelineList.removeAllViews();
+        JSONArray items = tl.optJSONArray("items");
+        List<JSONObject> filtered = new ArrayList<>();
+        if (items != null) {
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item != null && matchesTimelineFilter(item)) filtered.add(item);
+            }
+        }
+        if (filtered.isEmpty()) {
+            timelineList.addView(centeredMuted("暂无记录"));
+            return;
+        }
+        for (int i = 0; i < filtered.size(); i++) {
+            timelineList.addView(timelineRow(filtered.get(i)));
+            if (i < filtered.size() - 1) timelineList.addView(divider());
+        }
+    }
+
+    private boolean matchesTimelineFilter(JSONObject item) {
+        String kind = item.optString("kind", "");
+        switch (tlFilter) {
+            case "trip": return "trip".equals(kind) || "stay".equals(kind);
+            case "voice": return "voice".equals(kind);
+            case "task": return "task".equals(kind);
+            case "health": return "sleep".equals(kind) || "workout".equals(kind);
+            case "reading": return "reading".equals(kind);
+            case "pc": return "window_focus".equals(kind) || "browser_highlight".equals(kind) || "ai_doc".equals(kind);
+            default: return true;
+        }
+    }
+
+    private void renderTimeline(LocalDate date, JSONObject tl) {
+        lastTimeline = tl;
+        lastTimelineDate = date;
+        timelineList.removeAllViews();
+        tlDigest.removeAllViews();
         statsContainer.removeAllViews();
         String generated = tl.optString("generated_at", "");
-        String next = tl.optString("next_refresh_at", "");
-        genLabel.setText("生成 " + safeTime(generated) + " · 下次 " + safeTime(next)
-                + (tl.optBoolean("stale", false) ? " · stale" : ""));
+        boolean stale = tl.optBoolean("stale", false);
+        genLabel.setText(generated.isEmpty() ? "—" : "截至 " + safeTime(generated) + (stale ? " · 缓存" : ""));
+        dateLabel.setText(dateTitle(date));
 
         JSONObject summary = tl.optJSONObject("summary");
         if (summary == null) summary = new JSONObject();
-        JSONArray items = tl.optJSONArray("items");
-        int itemCount = items == null ? 0 : items.length();
-        tlMeta.setText(itemCount == 0 ? "0 条行程记录"
-                : "共 " + itemCount + " 条行程记录" + (summary.optInt("aggregation_version", 0) >= 2 ? "（同类连续采样已合并）" : ""));
-        String headline = summary.optString("headline", "").trim();
-        if (tlBrief != null) {
-            if (headline.isEmpty()) {
-                tlBrief.setVisibility(View.GONE);
-            } else {
-                tlBrief.setText(headline);
-                tlBrief.setVisibility(View.VISIBLE);
-            }
-        }
         buildStats(summary);
-
-        JSONArray gaps = tl.optJSONArray("gaps");
-        Set<String> missing = new HashSet<>();
-        if (gaps != null) {
-            for (int i = 0; i < gaps.length(); i++) {
-                JSONObject gap = gaps.optJSONObject(i);
-                if (gap == null) continue;
-                String source = gap.optString("source", "");
-                if ("health".equals(source)) missing.add("睡眠/健康");
-                else if ("location".equals(source)) missing.add("位置");
-                else if ("usage".equals(source)) missing.add("使用");
-            }
-        }
-        if (missing.isEmpty()) {
-            tlGaps.setVisibility(View.GONE);
-        } else {
-            StringBuilder sb = new StringBuilder("缺失数据源：");
-            int i = 0;
-            for (String s : missing) {
-                if (i++ > 0) sb.append("、");
-                sb.append(s);
-            }
-            tlGaps.setText(sb.toString());
-            tlGaps.setVisibility(View.VISIBLE);
-        }
-
-        if (items == null || items.length() == 0) {
-            timelineList.addView(centeredMuted("当天暂无事件"));
-        } else {
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject item = items.optJSONObject(i);
-                if (item != null) {
-                    timelineList.addView(timelineRow(item));
-                    if (i < items.length() - 1) timelineList.addView(divider());
-                }
-            }
-        }
+        applyTimelineFilter(date, tl);
 
         if (date.equals(LocalDate.now())) {
             long delay = 15L * 60L * 1000L;
+            String next = tl.optString("next_refresh_at", "");
             try {
                 if (!next.isEmpty()) {
                     long nextMs = OffsetDateTime.parse(next).toInstant().toEpochMilli();
@@ -1802,13 +1913,6 @@ public final class MainActivity extends android.app.Activity {
         TextView title = text(titleText, 13f, C_TEXT, true);
         body.addView(title);
         String summary = item.optString("summary", "");
-        int occurrences = item.optInt("occurrences", 0);
-        if (occurrences > 1) {
-            summary = (summary.isEmpty() ? "" : summary + " · ") + "合并 " + occurrences + " 段";
-        }
-        if ("low".equals(item.optString("confidence", ""))) {
-            summary = (summary.isEmpty() ? "" : summary + " · ") + "待确认";
-        }
         if (!summary.isEmpty()) {
             TextView s = text(summary, 11.5f, C_MUTED, false);
             LinearLayout.LayoutParams sLp = matchWrap();
