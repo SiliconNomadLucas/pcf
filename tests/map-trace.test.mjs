@@ -176,6 +176,13 @@ test('时间轴地图：显示轨迹、点位数与起终点，不再有隐私�
     click(box.querySelector('[data-action="map-zoom-in"]'), env.win);
     await flush(1);
     assert.equal(Number(stage.dataset.zoom), fitZoom + 1);
+    const beforeWheel = Number(stage.dataset.zoom);
+    stage.dispatchEvent(new env.win.WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true }));
+    await flush(1);
+    assert.equal(Number(stage.dataset.zoom), beforeWheel + 1, '滚轮向上放大一级');
+    stage.dispatchEvent(new env.win.WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true }));
+    await flush(1);
+    assert.equal(Number(stage.dataset.zoom), beforeWheel, '滚轮向下缩小一级');
     click(box.querySelector('[data-action="map-fit"]'), env.win);
     await flush(1);
     assert.equal(Number(stage.dataset.zoom), fitZoom);

@@ -76,7 +76,7 @@ function drawTileMap(doc: Document, box: HTMLElement, points: TracePoint[], opts
       'data-role': 'map-stage',
       role: 'application',
       tabindex: '0',
-      'aria-label': '当天位置轨迹地图，可拖动平移，右上角按钮可缩放或适应轨迹',
+      'aria-label': '当天位置轨迹地图，可拖动平移、滚轮放大缩小，右上角按钮可缩放或适应轨迹',
     },
   });
   wrap.appendChild(stage);
@@ -288,6 +288,13 @@ function drawTileMap(doc: Document, box: HTMLElement, points: TracePoint[], opts
     renderScene();
   });
 
+  stage.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    const next = zoomViewport(viewport, ev.deltaY < 0 ? 1 : -1);
+    if (next.zoom === viewport.zoom) return;
+    viewport = next;
+    renderScene();
+  }, { passive: false });
   stage.addEventListener('pointerdown', (ev) => {
     if ((ev.target as Element | null)?.closest?.('button')) return;
     dragging = true;
