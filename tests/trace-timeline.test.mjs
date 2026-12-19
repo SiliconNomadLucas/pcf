@@ -191,10 +191,15 @@ test('行程时间轴视图：从 Hub 拉取、默认摘要与分类筛选、无
     assert.equal(root.querySelector('[data-role="tl-count"]').textContent, '今日摘要');
     const digest = root.querySelector('[data-role="tl-digest"]');
     assert.ok(digest, '默认展示时间轴');
-    assert.equal(digest.querySelectorAll('.pfc-tl-row').length, 3, '默认按时间顺序展示活动行');
-    assert.match(digest.textContent, /睡眠 7 小时 35 分/);
+    assert.equal(digest.querySelectorAll('.pfc-tl-row').length, 2, '默认按时间顺序展示凝练后的摘要行（睡眠 + 上午活动）');
+    assert.match(digest.textContent, /睡眠/);
+    assert.match(digest.textContent, /7 小时 35 分/);
     assert.match(digest.textContent, /复盘今天的计划/);
+    assert.match(digest.textContent, /07:45/);
+    assert.match(digest.textContent, /09:15/);
     assert.doesNotMatch(digest.textContent, /行为推断|情境理解|长期规律/, '时间轴不展示推断/情境/规律标签');
+    assert.match(root.querySelector('.pfc-tl-brief').textContent, /睡眠 7 小时 35 分/);
+    assert.match(root.querySelector('.pfc-tl-brief').textContent, /步数 6200/);
     // Agent 建议改为弹窗入口
     const agentModal = root.querySelector('[data-role="tl-agent-modal"]');
     assert.ok(agentModal && agentModal.hidden, 'Agent 建议默认隐藏为弹窗');
@@ -391,7 +396,7 @@ test('行程时间轴视图：Hub 不可达时回退读取本地 PFC/trace 归�
     assert.match(root.querySelector('[data-role="tl-status"]').textContent, /离线归档/);
     assert.ok(root.querySelector('[data-role="tl-digest"]'), '离线归档默认也展示时间轴');
     assert.equal(root.querySelector('[data-role="tl-count"]').textContent, '今日摘要');
-    assert.equal(root.querySelectorAll('[data-role="tl-digest"] .pfc-tl-row').length, 3);
+    assert.equal(root.querySelectorAll('[data-role="tl-digest"] .pfc-tl-row').length, 2);
     click(root.querySelector('[data-action="tl-filter"][data-filter="all"]'), env.win);
     await flush(2);
     assert.equal(root.querySelectorAll('.pfc-tl-row').length, 3);

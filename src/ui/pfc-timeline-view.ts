@@ -2288,6 +2288,23 @@ export class PfcTimelinePanel {
     }
   }
 
+  private friendlyApp(raw: string): string {
+    const name = String(raw || '').trim();
+    const key = name.toLowerCase();
+    const noise = new Set(['explorer', 'shellhost', 'startmenuexperiencehost', 'searchhost', 'taskbar', 'applicationframehost', 'textinputhost', 'widgets', 'lockapp', 'progman', 'clash verge', 'pfc desktop', 'systemsettings', 'taskmgr']);
+    if (!name || noise.has(key)) return '';
+    const names: Record<string, string> = { doubao: '豆包', obsidian: 'Obsidian', baidunetdisk: '百度网盘', baidunetdiskunite: '百度网盘', weixin: '微信', wechat: '微信', msedge: 'Edge', chrome: 'Chrome', firefox: 'Firefox', code: 'VS Code' };
+    return names[key] || name.slice(0, 20);
+  }
+
+  private summaryActivityOf(item: TimelineItem): { label: string; detail: string; minutes: number } {
+    const act = this.activityOf(item);
+    if (item.kind === 'browser_highlight') return { label: '电脑使用', detail: '浏览网页', minutes: act.minutes };
+    if (item.kind === 'window_focus') return { label: act.label, detail: this.friendlyApp(act.detail), minutes: act.minutes };
+    if (['voice', 'task', 'calendar'].includes(item.kind)) return { ...act, detail: String(item.summary || act.detail || '').trim() };
+    return act;
+  }
+
   private buildLocalDigest(tl: TimelineData): TimelineDigest {
     const s: TimelineSummary = tl.summary ?? {};
     const ordered = [...(tl.items ?? [])].sort((a, b) => String(a.start || '').localeCompare(String(b.start || '')));
@@ -2328,36 +2345,83 @@ export class PfcTimelinePanel {
       ['晚上', 18, 24],
     ];
     const blocks: { period: string; range: string; label: string; text: string }[] = [];
+    const activities: { kind?: string; title: string; summary?: string; start: string; end: string }[] = [];
     for (const [period, startH, endH] of windows) {
       const bucket = nonSleep.filter((it) => {
+        if (it.kind === 'notification') return false;
         const d = new Date(it.start || '');
         const hour = Number.isNaN(d.getTime()) ? Number(String(it.start || '').slice(11, 13)) : d.getHours();
         return hour >= startH && hour < endH;
       });
       if (bucket.length === 0) continue;
       const totals = new Map<string, number>();
+      const counts = new Map<string, number>();
       const details = new Map<string, Map<string, number>>();
       for (const it of bucket) {
-        const act = this.activityOf(it);
+        const act = this.summaryActivityOf(it);
         totals.set(act.label, (totals.get(act.label) ?? 0) + act.minutes);
+        counts.set(act.label, (counts.get(act.label) ?? 0) + 1);
         if (act.detail) {
           const inner = details.get(act.label) ?? new Map<string, number>();
           inner.set(act.detail, (inner.get(act.detail) ?? 0) + Math.max(act.minutes, 1));
           details.set(act.label, inner);
         }
       }
-      const topLabel = [...totals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? '活动';
+      const topLabel = [...totals.entries()].sort((a, b) => b[1] - a[1] || (counts.get(b[0]) ?? 0) - (counts.get(a[0]) ?? 0) || a[0].localeCompare(b[0]))[0]?.[0] ?? '活动';
       const topMinutes = totals.get(topLabel) ?? 0;
-      const topText = topMinutes > 0 && topLabel !== '处理待办' && topLabel !== '录音记录'
-        ? `${topLabel.startsWith('在') ? '主要' : '主要在'}${topLabel}${topLabel === '电脑使用' || topLabel === '手机使用' ? ` ${fmtDur(topMinutes)}` : ''}`
-        : `以${topLabel}为主（${bucket.length} 条）`;
+      const detailRank = [...(details.get(topLabel) ?? new Map<string, number>()).entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      const detailNames = detailRank.map(([name]) => name).filter(Boolean).slice(0, 4);
+      const extras: string[] = [];
+      for (const [label, mins] of [...totals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+        if (label === topLabel) continue;
+        if (label.endsWith('停留') && mins < 10) continue;
+        if (label === '外出/通勤' && mins < 5) continue;
+        if (['处理待办', '录音记录', '消息通知', '日程', 'AI 对话'].includes(label)) {
+          const firstDetail = [...(details.get(label) ?? new Map<string, number>()).keys()][0];
+          extras.push(label === '录音记录' && firstDetail ? `录音记录：${firstDetail}` : `${label} ${counts.get(label) ?? 1} 条`);
+        } else {
+          extras.push(mins > 0 ? `${label} ${fmtDur(mins)}` : `${label} ${counts.get(label) ?? 1} 条`);
+        }
+        if (extras.length >= 2) break;
+      }
+      let core: string;
+      let activitySummary: string;
+      if (topLabel === '电脑使用' || topLabel === '手机使用') {
+        core = detailNames.length ? `${topLabel}（${detailNames.join('、')}）` : topLabel;
+        activitySummary = detailNames.join('、') || fmtDur(topMinutes);
+      } else if (topLabel.endsWith('停留')) {
+        core = topLabel;
+        activitySummary = topMinutes > 0 ? `停留 ${fmtDur(topMinutes)}` : topLabel;
+      } else {
+        core = detailNames.length ? `${topLabel}（${detailNames.slice(0, 2).join('、')}）` : topLabel;
+        activitySummary = detailNames.slice(0, 2).join('、') || `${counts.get(topLabel) ?? 1} 条`;
+      }
+      if (extras.length) activitySummary += ` · ${extras.join('，')}`;
+      const topText = core + (extras.length ? `；另有 ${extras.join('、')}` : '');
       const startDates = bucket.map((it) => Date.parse(it.start || '')).filter(Number.isFinite);
       const endDates = bucket.map((it) => Date.parse(it.end || it.start || '')).filter(Number.isFinite);
       const range = startDates.length && endDates.length
         ? `${hhmm(new Date(Math.min(...startDates)).toISOString())}–${hhmm(new Date(Math.max(...endDates)).toISOString())}`
         : '';
       blocks.push({ period, range, label: topLabel, text: topText });
+      if (startDates.length && endDates.length) {
+        const kindMap: Record<string, string> = { 电脑使用: 'window_focus', 手机使用: 'window_focus', 外出通勤: 'trip', 阅读: 'reading', 运动: 'workout', 录音记录: 'voice', 处理待办: 'task', 日程: 'calendar', AI对话: 'ai_doc' };
+        activities.push({
+          kind: kindMap[topLabel] ?? (topLabel.endsWith('停留') ? 'stay' : 'summary'),
+          title: topLabel,
+          summary: activitySummary,
+          start: new Date(Math.min(...startDates)).toISOString(),
+          end: new Date(Math.max(...endDates)).toISOString(),
+        });
+      }
     }
+    if (sleepItem) {
+      const sleepParts = [fmtDur(s.sleep_minutes ?? 0)];
+      if (hhmm(sleepItem.end || '') !== '--:--') sleepParts.push(`${hhmm(sleepItem.end || '')} 起床`);
+      if (s.steps) sleepParts.push(`步数 ${Math.round(s.steps)}`);
+      activities.push({ kind: 'sleep', title: '睡眠', summary: sleepParts.join(' · '), start: sleepItem.start, end: sleepItem.end });
+    }
+    activities.sort((a, b) => String(a.start || '').localeCompare(String(b.start || '')));
 
     const inferences: string[] = [];
     const pcMin = s.pc_minutes ?? 0;
@@ -2393,11 +2457,25 @@ export class PfcTimelinePanel {
     const headline = typeof s.headline === 'string' && s.headline.trim()
       ? s.headline.trim()
       : (states.length ? states.map((x) => `${x.label}${x.value}`).join('，') + '。' : '');
+    const briefParts: string[] = [];
+    if (sleepItem) {
+      briefParts.push(`${hhmm(sleepItem.end || '')} 起床`, `${hhmm(sleepItem.start || '')} 入睡`);
+    }
+    if (s.sleep_minutes) briefParts.push(`睡眠 ${fmtDur(s.sleep_minutes)}`);
+    if (s.steps) briefParts.push(`步数 ${Math.round(s.steps)}`);
+    const firstSentence = briefParts.length ? `${briefParts.join('，')}。` : '';
+    const secondParts = blocks
+      .filter((b) => b.label !== '处理待办' && b.label !== '录音记录')
+      .map((b) => b.label.endsWith('停留') ? `${b.period}${b.label}` : `${b.period}以${b.label}为主`);
+    const secondSentence = secondParts.length ? `${secondParts.join('，')}。` : '';
+    const brief = (firstSentence + secondSentence).trim() || headline;
     return {
-      version: 1,
+      version: 2,
       headline,
+      brief,
       states,
       blocks,
+      activities,
       inferences,
       context,
       patterns: ['暂无长期规律数据。'],
@@ -2418,11 +2496,17 @@ export class PfcTimelinePanel {
         ? raw.blocks.filter((x): x is { period: string; range?: string; label?: string; text: string } =>
           Boolean(x && typeof x.period === 'string' && typeof x.text === 'string'))
         : [];
+      const activities = Array.isArray(raw.activities)
+        ? raw.activities.filter((x): x is { kind?: string; title: string; summary?: string; start?: string; end?: string } =>
+          Boolean(x && typeof x.title === 'string' && x.title.trim()))
+        : [];
       return {
-        version: raw.version ?? 1,
+        version: raw.version ?? 2,
         headline: typeof raw.headline === 'string' ? raw.headline : '',
+        brief: typeof raw.brief === 'string' ? raw.brief : '',
         states,
         blocks,
+        activities,
         inferences: strList(raw.inferences),
         context: strList(raw.context),
         patterns: strList(raw.patterns),
@@ -2889,9 +2973,9 @@ export class PfcTimelinePanel {
     box.classList.remove('is-skeleton');
     if (!tl) return;
     const digest = this.resolveDigest(tl);
-    const headline = (digest.headline || tl.summary?.headline || '').trim();
-    if (!headline) return;
-    box.appendChild(createEl(doc, 'p', { cls: 'pfc-tl-brief__text', text: headline }));
+    const brief = (digest.brief || digest.headline || tl.summary?.headline || '').trim();
+    if (!brief) return;
+    box.appendChild(createEl(doc, 'p', { cls: 'pfc-tl-brief__text', text: brief }));
   }
 
   private renderSummary(tl: TimelineData | null): void {
@@ -3046,6 +3130,30 @@ export class PfcTimelinePanel {
 
   private renderDigestView(tl: TimelineData, doc: Document, list: HTMLElement): void {
     const wrap = createEl(doc, 'section', { cls: 'pfc-tl-digest', attrs: { 'data-role': 'tl-digest' } });
+    const activities = this.resolveDigest(tl).activities ?? [];
+    if (activities.length > 0) {
+      for (const act of activities) {
+        const kind = act.kind || 'summary';
+        const row = createEl(doc, 'div', { cls: 'pfc-tl-row', attrs: { 'data-kind': kind, 'data-ref': 'digest-summary' } });
+        row.title = act.summary || act.title;
+        const time = createEl(doc, 'div', { cls: 'pfc-tl-row__time' });
+        const startText = hhmm(act.start || '');
+        const endText = hhmm(act.end || '');
+        time.appendChild(createEl(doc, 'strong', { text: startText === '--:--' ? '' : startText }));
+        if (startText !== '--:--' && endText !== '--:--' && endText !== startText) time.appendChild(createEl(doc, 'span', { text: endText }));
+        row.appendChild(time);
+        const rail = createEl(doc, 'div', { cls: 'pfc-tl-row__rail' });
+        rail.appendChild(createEl(doc, 'i', { cls: `pfc-tl-dot pfc-tl-dot--${kind}` }));
+        row.appendChild(rail);
+        const body = createEl(doc, 'div', { cls: 'pfc-tl-row__body' });
+        body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-row__title', text: act.title }));
+        if (act.summary) body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-row__summary', text: act.summary }));
+        row.appendChild(body);
+        wrap.appendChild(row);
+      }
+      list.appendChild(wrap);
+      return;
+    }
     const items = [...(tl.items ?? [])]
       .filter((it) => it.kind !== 'notification')
       .sort((a, b) => String(a.start || '').localeCompare(String(b.start || '')));

@@ -38,11 +38,21 @@ export interface TimelineDigestBlock {
   text: string;
 }
 
+export interface TimelineDigestActivity {
+  kind?: string;
+  title: string;
+  summary?: string;
+  start?: string;
+  end?: string;
+}
+
 export interface TimelineDigest {
   version?: number;
   headline?: string;
+  brief?: string;
   states?: TimelineDigestState[];
   blocks?: TimelineDigestBlock[];
+  activities?: TimelineDigestActivity[];
   inferences?: string[];
   context?: string[];
   patterns?: string[];

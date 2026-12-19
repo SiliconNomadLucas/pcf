@@ -535,9 +535,12 @@ class HubApiTests(unittest.TestCase):
         self.assertTrue(any(row["label"] == "电脑" for row in tl["summary"]["overview"]))
         digest = tl["summary"].get("digest")
         self.assertIsInstance(digest, dict, "summary 应带当日摘要 digest")
-        self.assertEqual(digest.get("version"), 1)
+        self.assertEqual(digest.get("version"), 2)
         self.assertEqual(digest.get("headline"), tl["summary"]["headline"])
         self.assertTrue(digest.get("headline"))
+        self.assertTrue(digest.get("brief"))
+        self.assertIsInstance(digest.get("activities"), list)
+        self.assertTrue(any(a.get("title") for a in digest["activities"]))
         self.assertIsInstance(digest.get("states"), list)
         self.assertTrue(any(s.get("label") in {"主要状态", "末次状态"} for s in digest["states"]), digest["states"])
         self.assertTrue(any(b.get("period") == "上午" and b.get("text") for b in digest["blocks"]), digest["blocks"])
@@ -2211,9 +2214,13 @@ class TimelineDigestTests(unittest.TestCase):
             ]},
         ]
         d = pfc_hub._timeline_digest(day, summary, items, history)
-        self.assertEqual(d["version"], 1)
+        self.assertEqual(d["version"], 2)
         self.assertIn("07:30 起床", d["headline"])
         self.assertIn("入睡", d["headline"])
+        self.assertIn("睡眠 7 小时", d["brief"])
+        self.assertTrue(d.get("brief"))
+        self.assertEqual([a["kind"] for a in d["activities"]], ["sleep", "window_focus", "window_focus"])
+        self.assertIn("Obsidian", d["activities"][1]["summary"])
         states = {s["label"]: s["value"] for s in d["states"]}
         self.assertEqual(states.get("起床"), "07:30")
         self.assertEqual(states.get("入睡"), "00:30")
@@ -2254,9 +2261,10 @@ class TimelineDigestTests(unittest.TestCase):
         items = [{"kind": "stay", "title": "深圳湾·公司", "start": f"{day}T09:00:00+08:00", "end": f"{day}T12:00:00+08:00", "duration_minutes": 180}]
         d = pfc_hub._timeline_digest(day, {"stay_minutes": 180}, items, [])
         text = d["blocks"][0]["text"]
-        self.assertIn("主要在深圳湾·公司停留", text)
+        self.assertEqual(text, "在深圳湾·公司停留")
         self.assertNotIn("主要在在", text)
-        self.assertIn("上午主要在深圳湾·公司停留", d["headline"])
+        self.assertIn("在深圳湾·公司停留", d["headline"])
+        self.assertNotIn("在在", d["headline"])
 
 
 if __name__ == "__main__":
