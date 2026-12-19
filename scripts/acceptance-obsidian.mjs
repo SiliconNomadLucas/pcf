@@ -986,12 +986,19 @@ try {
         const root = todoLeaf?.view?.contentEl;
         return root && root.querySelector('.pfc-main[data-main-module="timeline"]') &&
           root.querySelector('[data-role="tl-status"]')?.textContent?.includes('Hub 在线') &&
-          root.querySelectorAll('.pfc-tl-row').length > 0;
+          root.querySelector('[data-role="tl-digest"]');
       }, 8000);
       const root = todoLeaf?.view?.contentEl;
       const main = root?.querySelector('.pfc-main');
       const panel = todoLeaf?.view?.timelinePanel;
       const selectedDate = panel?.state?.date ?? null;
+      const firstChip = root?.querySelector('[data-action="tl-filter"]');
+      const summaryFirst = firstChip?.dataset?.filter === 'summary' && firstChip.classList.contains('is-active');
+      const summaryRows = root?.querySelectorAll('.pfc-tl-row').length ?? 0;
+      const digestText = root?.querySelector('[data-role="tl-digest"]')?.textContent ?? '';
+      const digestSections = ['行为推断', '情境理解', '长期规律'].filter((x) => digestText.includes(x)).length;
+      root?.querySelector('[data-action="tl-filter"][data-filter="all"]')?.click();
+      await a.sleep(350);
       const rowCount = root?.querySelectorAll('.pfc-tl-row').length ?? 0;
       const summaryCards = root?.querySelectorAll('[data-role="tl-summary"] .pfc-tl-card').length ?? 0;
       const sourceRows = root?.querySelectorAll('[data-role="tl-sources"] .pfc-tl-source-row').length ?? 0;
@@ -1004,19 +1011,13 @@ try {
       const todoLeavesAfter = app.workspace.getLeavesOfType('pfc-todo-view').length;
       const embeddedInMain = Boolean(main?.querySelector('.pfc-timeline-view.pfc-timeline-view--embedded'));
       const taskToolbarHidden = !main?.querySelector('.pfc-toolbar');
-      // 隐私模式
-      root?.querySelector('[data-action="tl-privacy"]')?.click();
-      await a.sleep(350);
-      const privacyText = root?.textContent ?? '';
-      const privacyActive = root?.querySelector('[data-action="tl-privacy"]')?.classList.contains('is-active') === true;
-      const privacyMasksLocation = privacyText.includes('地点已隐藏') && !privacyText.includes('深圳·家');
-      root?.querySelector('[data-action="tl-privacy"]')?.click();
-      await a.sleep(250);
+      const privacyRemoved = !root?.querySelector('[data-action="tl-privacy"]') && !/隐私模式/.test(root?.textContent ?? '');
+      const hasImportantChip = Boolean(root?.querySelector('[data-filter="important"]'));
       // 过滤：录音
       root?.querySelector('[data-action="tl-filter"][data-filter="voice"]')?.click();
       await a.sleep(300);
       const voiceRows = root?.querySelectorAll('.pfc-tl-row[data-kind="voice"]').length ?? 0;
-      root?.querySelector('[data-action="tl-filter"][data-filter="all"]')?.click();
+      root?.querySelector('[data-action="tl-filter"][data-filter="summary"]')?.click();
       await a.sleep(250);
       // 自动同步：新增任务后等待防抖推送（2s + 网络余量）
       const added = await plugin.services.taskStore.addTask({
@@ -1033,16 +1034,16 @@ try {
         archivePath, archiveHasManaged: typeof archiveRaw === 'string' && /<!-- pfc:managed:start sha256=[0-9a-f]{64} -->/.test(archiveRaw),
         archiveHasHeading: typeof archiveRaw === 'string' && /## 当天总结/.test(archiveRaw) && /## 时间轴/.test(archiveRaw),
         archivePreservedNotes: typeof archiveRaw === 'string' && archiveRaw.includes('E2E 用户手写备注'),
-        archiveInfo, privacyActive, privacyMasksLocation, voiceRows,
+        archiveInfo, privacyRemoved, hasImportantChip, summaryFirst, summaryRows, digestSections, voiceRows,
         syncTaskId: added.task.pfcId,
         timelineLeaves, todoLeavesBefore, todoLeavesAfter, activeLeafIsTodo: app.workspace.activeLeaf === todoLeaf,
         embeddedInMain, taskToolbarHidden, allLeavesBefore,
       };
     }, hubCreds.url, hubCreds.token, hubCreds.latestDate, tomorrow, due2));
     if (timelineFlow) {
-      check('J1 行程时间轴内嵌在 Todo 右侧主界面（同一标签页，不新建时间轴标签）：从本地 Hub 拉取并展示摘要/时间轴/来源状态', timelineFlow.ok && timelineFlow.embeddedInMain && timelineFlow.taskToolbarHidden && timelineFlow.timelineLeaves === 0 && timelineFlow.todoLeavesAfter === timelineFlow.todoLeavesBefore && timelineFlow.activeLeafIsTodo && timelineFlow.rowCount > 0 && timelineFlow.summaryCards === 6 && timelineFlow.sourceRows === 6 && /Hub 在线/.test(timelineFlow.statusText) && /数据截至/.test(timelineFlow.generatedText), JSON.stringify({ ok: timelineFlow.ok, embedded: timelineFlow.embeddedInMain, timelineLeaves: timelineFlow.timelineLeaves, todoLeaves: [timelineFlow.todoLeavesBefore, timelineFlow.todoLeavesAfter], activeTodo: timelineFlow.activeLeafIsTodo, rows: timelineFlow.rowCount, cards: timelineFlow.summaryCards, sources: timelineFlow.sourceRows, status: timelineFlow.statusText }));
+      check('J1 行程时间轴内嵌在 Todo 右侧主界面，默认「摘要」前置并含行为推断/情境理解/长期规律；切「全部」展示原始行与来源状态', timelineFlow.ok && timelineFlow.embeddedInMain && timelineFlow.taskToolbarHidden && timelineFlow.timelineLeaves === 0 && timelineFlow.todoLeavesAfter === timelineFlow.todoLeavesBefore && timelineFlow.activeLeafIsTodo && timelineFlow.summaryFirst && timelineFlow.summaryRows === 0 && timelineFlow.digestSections === 3 && timelineFlow.rowCount > 0 && timelineFlow.summaryCards === 6 && timelineFlow.sourceRows === 6 && /Hub 在线/.test(timelineFlow.statusText) && /截至 \d{2}:\d{2}/.test(timelineFlow.generatedText), JSON.stringify({ ok: timelineFlow.ok, embedded: timelineFlow.embeddedInMain, timelineLeaves: timelineFlow.timelineLeaves, todoLeaves: [timelineFlow.todoLeavesBefore, timelineFlow.todoLeavesAfter], activeTodo: timelineFlow.activeLeafIsTodo, summaryFirst: timelineFlow.summaryFirst, summaryRows: timelineFlow.summaryRows, digestSections: timelineFlow.digestSections, rows: timelineFlow.rowCount, cards: timelineFlow.summaryCards, sources: timelineFlow.sourceRows, status: timelineFlow.statusText, generated: timelineFlow.generatedText }));
       check('J2 自动归档到 PFC/trace/YYYYMMDD.md（受管区块 + 可读 Markdown），保留用户手写备注', timelineFlow.archiveHasManaged && timelineFlow.archiveHasHeading && timelineFlow.archivePreservedNotes && /已写入|无变化/.test(timelineFlow.archiveInfo), JSON.stringify({ date: timelineFlow.selectedDate, path: timelineFlow.archivePath, managed: timelineFlow.archiveHasManaged, heading: timelineFlow.archiveHasHeading, notes: timelineFlow.archivePreservedNotes, info: timelineFlow.archiveInfo }));
-      check('J3 隐私模式隐藏地点/录音摘要，过滤芯片可筛选录音事件', timelineFlow.privacyActive && timelineFlow.privacyMasksLocation && timelineFlow.voiceRows >= 1, JSON.stringify({ active: timelineFlow.privacyActive, masked: timelineFlow.privacyMasksLocation, voiceRows: timelineFlow.voiceRows }));
+      check('J3 隐私模式已移除、「重要」筛选已改「摘要」并前置，分类芯片可筛选录音事件', timelineFlow.privacyRemoved && !timelineFlow.hasImportantChip && timelineFlow.summaryFirst && timelineFlow.voiceRows >= 1, JSON.stringify({ privacyRemoved: timelineFlow.privacyRemoved, hasImportantChip: timelineFlow.hasImportantChip, summaryFirst: timelineFlow.summaryFirst, voiceRows: timelineFlow.voiceRows }));
       // J4：轮询 Hub 检查插件自动推送 reminders / plan-context（设备 token，白名单）
       let syncFlow = null;
       const syncDeadline = Date.now() + 12000;

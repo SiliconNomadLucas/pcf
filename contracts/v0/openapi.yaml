@@ -209,7 +209,7 @@ paths:
         '400': { description: unsupported_event_type or invalid_request }
   /api/v1/timeline/{date}:
     get:
-      summary: 获取某日时间轴（按需触发聚合；同类连续采样已合并，summary 含 headline/overview）
+      summary: 获取某日时间轴（按需触发聚合；同类连续采样已合并，summary 含 headline/overview/digest）
       security: [{ bearerAuth: [] }]
       parameters:
         - in: path

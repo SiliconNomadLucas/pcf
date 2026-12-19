@@ -35,7 +35,7 @@ from typing import Any
 SCHEMA_VERSION = 1
 API_VERSION = "0.2.0"
 REFRESH_MINUTES = 15
-TIMELINE_AGG_VERSION = 2
+TIMELINE_AGG_VERSION = 3
 DEVICE_ONLINE_WINDOW_SECONDS = 120
 DEVICE_RECENT_WINDOW_SECONDS = 1800
 EVENT_TYPES = {
@@ -532,6 +532,328 @@ def _timeline_overview(summary: dict[str, Any], items: list[dict[str, Any]]) -> 
     else:
         headline = " · ".join(headline_parts[:5]) + "。"
     return headline, overview
+
+
+def _timeline_item_minutes(item: dict[str, Any]) -> int:
+    raw = item.get("duration_minutes")
+    if isinstance(raw, (int, float)) and raw > 0:
+        return int(round(raw))
+    try:
+        start = parse_dt(str(item.get("start") or ""))
+        end = parse_dt(str(item.get("end") or ""))
+        if end > start:
+            return max(1, int(round((end - start).total_seconds() / 60)))
+    except Exception:
+        pass
+    return 0
+
+
+def _timeline_activity(item: dict[str, Any]) -> tuple[str, str, int]:
+    """Return (category label, detail label, minutes) for a compressed timeline item."""
+    kind = str(item.get("kind") or "")
+    title = str(item.get("title") or "")
+    detail = title.split(" · ", 1)[-1] if " · " in title else title
+    minutes = _timeline_item_minutes(item)
+    if kind == "sleep":
+        return "睡眠", detail, minutes
+    if kind == "stay":
+        place = detail
+        label = "居家停留" if place in {"家", "宿舍", "住处", "酒店"} else f"在{place}停留"
+        return label, place, minutes
+    if kind == "trip":
+        return "外出/通勤", detail or title, minutes
+    if kind == "window_focus":
+        platform = "手机" if title.startswith("手机") else "电脑"
+        return f"{platform}使用", detail or platform, minutes
+    if kind == "browser_highlight":
+        return "浏览网页", detail, minutes
+    if kind == "reading":
+        return "阅读", detail, minutes
+    if kind == "workout":
+        return "运动", detail, minutes
+    if kind == "voice":
+        return "录音记录", detail, 0
+    if kind == "task":
+        return "处理待办", detail, 0
+    if kind == "calendar":
+        return "日程", detail, 0
+    if kind == "notification":
+        return "消息通知", detail, 0
+    if kind == "ai_doc":
+        return "AI 对话", detail, 0
+    return "活动", detail, minutes
+
+
+def _rank_item_values(items: list[dict[str, Any]], *, phone: bool | None = None) -> list[tuple[str, int]]:
+    totals: dict[str, int] = {}
+    for item in items:
+        if item.get("kind") != "window_focus":
+            continue
+        title = str(item.get("title") or "")
+        is_phone = title.startswith("手机")
+        if phone is True and not is_phone:
+            continue
+        if phone is False and is_phone:
+            continue
+        app = title.split(" · ", 1)[-1] if " · " in title else title
+        totals[app] = totals.get(app, 0) + _timeline_item_minutes(item)
+    return sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def _timeline_digest(
+    day: str,
+    summary: dict[str, Any],
+    items: list[dict[str, Any]],
+    history: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build a glanceable daily digest: state recognition, time blocks, behavioral inference,
+    context understanding and long-term pattern discovery. Pure function over timeline data."""
+    ordered = sorted(items, key=lambda it: str(it.get("start") or ""))
+    sleep_item = next((it for it in ordered if it.get("kind") == "sleep"), None)
+    non_sleep = [it for it in ordered if it.get("kind") != "sleep"]
+
+    states: list[dict[str, str]] = []
+    wake_time = ""
+    sleep_time = ""
+    if sleep_item:
+        try:
+            wake_time = parse_dt(str(sleep_item.get("end") or "")).strftime("%H:%M")
+            sleep_time = parse_dt(str(sleep_item.get("start") or "")).strftime("%H:%M")
+        except Exception:
+            pass
+    if wake_time:
+        states.append({"label": "起床", "value": wake_time})
+    elif isinstance(summary.get("sleep_minutes"), (int, float)) and summary.get("sleep_minutes"):
+        states.append({"label": "睡眠", "value": fmt_minutes(summary["sleep_minutes"])})
+    if sleep_time:
+        states.append({"label": "入睡", "value": sleep_time})
+
+    contributions: list[tuple[str, int]] = []
+    for label, key in (
+        ("电脑使用", "pc_minutes"),
+        ("手机使用", "phone_minutes"),
+        ("外出/通勤", "trip_minutes"),
+        ("阅读", "reading_minutes"),
+        ("运动", "workout_minutes"),
+    ):
+        value = summary.get(key)
+        if isinstance(value, (int, float)) and value > 0:
+            contributions.append((label, int(round(value))))
+    if isinstance(summary.get("stay_minutes"), (int, float)) and summary["stay_minutes"] > 0:
+        contributions.append(("固定场所停留", int(round(summary["stay_minutes"]))))
+    if contributions:
+        top_label, top_value = max(contributions, key=lambda kv: kv[1])
+        states.append({"label": "主要状态", "value": f"{top_label} {fmt_minutes(top_value)}"})
+    elif non_sleep:
+        top_label, _, _ = _timeline_activity(non_sleep[0])
+        states.append({"label": "主要状态", "value": top_label})
+
+    last_item = next((it for it in reversed(non_sleep) if it.get("kind") != "notification"), None)
+    if last_item:
+        last_label, last_detail, _ = _timeline_activity(last_item)
+        suffix = last_detail if last_detail and last_detail not in last_label else ""
+        states.append({
+            "label": "末次状态",
+            "value": f"{last_label}{(' · ' + suffix) if suffix else ''}",
+        })
+
+    # Time blocks: morning / afternoon / evening / late night.
+    windows = (
+        ("凌晨", 0, 6),
+        ("上午", 6, 12),
+        ("下午", 12, 18),
+        ("晚上", 18, 24),
+    )
+    blocks: list[dict[str, str]] = []
+    for period, start_h, end_h in windows:
+        bucket = []
+        for it in non_sleep:
+            try:
+                hour = parse_dt(str(it.get("start") or "")).astimezone(local_tz()).hour
+            except Exception:
+                continue
+            if start_h <= hour < end_h:
+                bucket.append(it)
+        if not bucket:
+            continue
+        totals: dict[str, int] = {}
+        counts: dict[str, int] = {}
+        details: dict[str, dict[str, int]] = {}
+        for it in bucket:
+            label, detail, minutes = _timeline_activity(it)
+            totals[label] = totals.get(label, 0) + minutes
+            counts[label] = counts.get(label, 0) + 1
+            if detail:
+                details.setdefault(label, {})
+                details[label][detail] = details[label].get(detail, 0) + max(minutes, 1)
+        top_label = max(totals, key=lambda key: (totals[key], counts.get(key, 0), key))
+        top_minutes = totals[top_label]
+        top_parts: list[str] = []
+        detail_rank = sorted(details.get(top_label, {}).items(), key=lambda kv: (-kv[1], kv[0]))
+        if detail_rank and top_label in {"电脑使用", "手机使用", "阅读", "浏览网页"}:
+            top_parts = [f"{name} {fmt_minutes(mins)}" for name, mins in detail_rank[:2]]
+        if top_minutes > 0 and top_label not in {"处理待办", "录音记录", "消息通知", "日程", "AI 对话"}:
+            top_text = f"主要{top_label}" if top_label.startswith("在") else f"主要在{top_label}"
+            if top_parts:
+                top_text += f"（{'、'.join(top_parts)}）"
+        else:
+            top_text = f"以{top_label}为主（{counts.get(top_label, 1)} 条）"
+        others = [
+            f"{label} {fmt_minutes(totals[label])}" if totals[label] > 0 else f"{label} {counts.get(label, 1)} 条"
+            for label in sorted(totals, key=lambda k: (-totals[k], k))
+            if label != top_label
+        ][:2]
+        if others:
+            top_text += f"；另有 {'、'.join(others)}"
+        try:
+            first_ts = min(parse_dt(str(it.get("start") or "")) for it in bucket)
+            last_ts = max(parse_dt(str(it.get("end") or it.get("start") or "")) for it in bucket)
+            time_range = f"{first_ts.astimezone(local_tz()).strftime('%H:%M')}–{last_ts.astimezone(local_tz()).strftime('%H:%M')}"
+        except Exception:
+            time_range = ""
+        blocks.append({
+            "period": period,
+            "range": time_range,
+            "label": top_label,
+            "text": clean_text(top_text, 140),
+        })
+
+    inferences: list[str] = []
+    pc_min = int(summary.get("pc_minutes") or 0)
+    phone_min = int(summary.get("phone_minutes") or 0)
+    if pc_min >= 30 or phone_min >= 30:
+        pc_apps = _rank_item_values(ordered, phone=False)
+        phone_apps = _rank_item_values(ordered, phone=True)
+        if pc_min >= phone_min and pc_min >= 30:
+            app_text = f"，以 {pc_apps[0][0]} 为主" if pc_apps else ""
+            inferences.append(f"电脑使用 {fmt_minutes(pc_min)}{app_text}，推断以桌面工作/学习为主。")
+        else:
+            app_text = f"，以 {phone_apps[0][0]} 为主" if phone_apps else ""
+            inferences.append(f"手机使用 {fmt_minutes(phone_min)}{app_text}，推断以移动端沟通或碎片浏览为主。")
+    places = [str(p) for p in (summary.get("places_visited") or []) if p]
+    trip_min = int(summary.get("trip_minutes") or 0)
+    if len(places) >= 2 or trip_min >= 20:
+        route = " → ".join(places[:4]) if places else "起点 → 终点"
+        modes = "、".join(summary.get("trip_modes") or [])
+        inferences.append(
+            f"{route}，出行 {fmt_minutes(trip_min)}" + (f"（{modes}）" if modes else "") + "，推断当天有通勤或外出安排。"
+        )
+    elif len(places) == 1 and int(summary.get("stay_minutes") or 0) >= 120:
+        inferences.append(f"主要停留在 {places[0]}，推断以固定场所活动为主。")
+    if int(summary.get("workout_minutes") or 0) or int(summary.get("reading_minutes") or 0):
+        bits = []
+        if summary.get("workout_minutes"):
+            bits.append(f"运动 {fmt_minutes(summary['workout_minutes'])}")
+        if summary.get("reading_minutes"):
+            bits.append(f"阅读 {fmt_minutes(summary['reading_minutes'])}")
+        inferences.append("、".join(bits) + "，推断有主动健康或学习安排。")
+    if summary.get("tasks_total") is not None:
+        done, total = int(summary.get("tasks_done") or 0), int(summary.get("tasks_total") or 0)
+        if total:
+            inferences.append(f"待办完成 {done}/{total}，推断当天有计划执行记录。")
+    if int(summary.get("voice_count") or 0):
+        inferences.append(f"录音 {summary['voice_count']} 条，推断包含会议、备忘或灵感记录。")
+    if not inferences:
+        inferences.append("当天记录较少，暂不足以判断稳定行为模式。")
+
+    context: list[str] = []
+    try:
+        dt = date_cls.fromisoformat(day)
+        weekday = "一二三四五六日"[dt.weekday()]
+        context.append(f"周{weekday}{'（周末）' if dt.weekday() >= 5 else '（工作日）'}")
+    except Exception:
+        pass
+    if summary.get("first_place") or summary.get("last_place"):
+        start_place = summary.get("first_place") or "未知"
+        end_place = summary.get("last_place") or "未知"
+        context.append(f"活动范围：{start_place} → {end_place}" + (f"（{len(places)} 个地点）" if places else ""))
+    source_labels = {"health": "健康", "location": "位置", "usage": "使用"}
+    sources = summary.get("sources") if isinstance(summary.get("sources"), dict) else {}
+    missing = [label for key, label in source_labels.items() if sources.get(key) != "ok"]
+    if missing and sources:
+        context.append(f"缺少{'、'.join(missing)}数据，判断仅基于已有记录。")
+    elif sources:
+        context.append("健康、位置、使用数据齐全。")
+
+    patterns: list[str] = []
+    history_days = [entry for entry in history if isinstance(entry.get("summary"), dict)]
+    hist_sleep = []
+    hist_wake: list[int] = []
+    hist_places: dict[str, int] = {}
+    hist_apps: dict[str, int] = {}
+    for entry in history_days:
+        hs = entry.get("summary") or {}
+        val = hs.get("sleep_minutes")
+        if isinstance(val, (int, float)) and val > 0:
+            hist_sleep.append(float(val))
+        for it in entry.get("items") or []:
+            if not isinstance(it, dict):
+                continue
+            if it.get("kind") == "sleep":
+                try:
+                    d = parse_dt(str(it.get("end") or "")).astimezone(local_tz())
+                    hist_wake.append(d.hour * 60 + d.minute)
+                except Exception:
+                    pass
+            elif it.get("kind") == "window_focus":
+                app = str(it.get("title") or "").split(" · ", 1)[-1]
+                if app:
+                    hist_apps[app] = hist_apps.get(app, 0) + _timeline_item_minutes(it)
+        fp = str(hs.get("first_place") or "")
+        if fp:
+            hist_places[fp] = hist_places.get(fp, 0) + 1
+    if len(hist_sleep) >= 2:
+        avg_sleep = sum(hist_sleep) / len(hist_sleep)
+        line = f"近 {len(hist_sleep)} 天平均睡眠 {fmt_minutes(avg_sleep)}"
+        today_sleep = summary.get("sleep_minutes")
+        if isinstance(today_sleep, (int, float)) and today_sleep > 0:
+            diff = float(today_sleep) - avg_sleep
+            if abs(diff) >= 15:
+                line += f"，今天{'多' if diff > 0 else '少'} {fmt_minutes(abs(diff))}"
+        patterns.append(line + "。")
+    if len(hist_wake) >= 2:
+        avg_wake = int(round(sum(hist_wake) / len(hist_wake)))
+        patterns.append(f"近 {len(hist_wake)} 天平均 {avg_wake // 60:02d}:{avg_wake % 60:02d} 起床。")
+    if len(history_days) >= 2 and hist_places:
+        place, count = max(hist_places.items(), key=lambda kv: (kv[1], kv[0]))
+        if count >= 2:
+            patterns.append(f"近 {len(history_days)} 天有 {count} 天主要在 {place}。")
+    if len(history_days) >= 2 and hist_apps:
+        app, minutes = max(hist_apps.items(), key=lambda kv: (kv[1], kv[0]))
+        if minutes >= 30:
+            patterns.append(f"近期最常用应用：{app}（累计 {fmt_minutes(minutes)}）。")
+    if not history_days:
+        patterns.append("暂无历史数据；连续记录 3 天后可识别长期规律。")
+    elif len(patterns) < 2 and len(history_days) < 2:
+        patterns.append(f"已有 {len(history_days)} 天历史记录，继续积累可识别更稳定的长期规律。")
+    if not patterns:
+        patterns.append("已有历史记录，暂未发现明显规律。")
+
+    headline = ""
+    if ordered:
+        pieces = []
+        if wake_time:
+            pieces.append(f"{wake_time} 起床")
+        for block in blocks[:3]:
+            label = block["label"]
+            pieces.append(f"{block['period']}{'主要' + label if label.startswith('在') else '主要在' + label}")
+        if sleep_time and sleep_item:
+            pieces.append(f"{sleep_time} 入睡")
+        if not pieces:
+            pieces.append(str(ordered[0].get("title") or "当天有活动记录"))
+        headline = clean_text("，".join(pieces) + "。", 160)
+    else:
+        headline = "当天暂无事件记录。"
+
+    return {
+        "version": 1,
+        "headline": headline,
+        "states": states,
+        "blocks": blocks,
+        "inferences": inferences[:4],
+        "context": context[:3],
+        "patterns": patterns[:3],
+    }
 
 
 def classify_device_category(source: Any) -> str:
@@ -1464,6 +1786,28 @@ class PfcHub:
             result.append(item)
         return result
 
+    def _recent_timelines(self, day: str, days: int = 7) -> list[dict[str, Any]]:
+        """Previous daily timelines within the window, oldest first (for long-term patterns)."""
+        try:
+            base = date_cls.fromisoformat(day)
+            since = (base - timedelta(days=days)).isoformat()
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT payload_json FROM timeline_days WHERE date < ? AND date >= ? ORDER BY date ASC",
+                    (day, since),
+                ).fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                try:
+                    payload = json.loads(row["payload_json"])
+                except Exception:
+                    continue
+                if isinstance(payload, dict):
+                    out.append(payload)
+            return out
+        except Exception:
+            return []
+
     def _build_timeline(self, day: str) -> dict[str, Any]:
         events = self._load_events(day)
         tz = local_tz()
@@ -1687,9 +2031,11 @@ class PfcHub:
             pass
 
         merged_items = _compress_timeline_items(items)
+        digest = _timeline_digest(day, summary, merged_items, self._recent_timelines(day, 7))
         headline, overview = _timeline_overview(summary, merged_items)
-        summary["headline"] = headline
+        summary["headline"] = digest.get("headline") or headline
         summary["overview"] = overview
+        summary["digest"] = digest
         gen = datetime.now(local_tz())
         return {
             "date": day,

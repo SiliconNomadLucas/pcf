@@ -47,12 +47,13 @@ test('网页地图：Esri 浅灰底图、轨迹折线与自动视野', () => {
   const { window } = dom;
   const host = window.document.getElementById('mapBox');
   assert.equal(typeof window.PfcTraceMap.render, 'function');
-  window.PfcTraceMap.render(host, { loading: false, error: '', privacy: false, data: payload(POINTS), hhmm });
+  window.PfcTraceMap.render(host, { loading: false, error: '', data: payload(POINTS), hhmm });
 
   assert.match(host.textContent, /地图与轨迹/);
   assert.match(host.textContent, /3 个点 · 1\.6 km/);
   assert.match(host.textContent, /08:00 → 18:00 · 家 → 公司/);
-  assert.match(host.textContent, /Esri 浅灰底图 · 按当天活动范围自动缩放/);
+  assert.match(host.textContent, /Esri/);
+  assert.doesNotMatch(host.textContent, /浅灰底图|自动缩放|隐私/);
   const stage = host.querySelector('.pfc-map__stage');
   assert.ok(stage);
   const base = host.querySelectorAll('img.pfc-map__tile--base');
@@ -83,20 +84,22 @@ test('网页地图：Esri 浅灰底图、轨迹折线与自动视野', () => {
   assert.equal(Number(stage.dataset.zoom), zoom);
 });
 
-test('网页地图：隐私模式、空数据与单点视野', () => {
+test('网页地图：无隐私模式、空数据与单点视野', () => {
   const dom = setup();
   const { window } = dom;
   const host = window.document.getElementById('mapBox');
-  window.PfcTraceMap.render(host, { loading: false, error: '', privacy: true, data: payload(POINTS), hhmm });
-  assert.equal(host.querySelector('.pfc-map__stage'), null);
-  assert.match(host.textContent, /隐私模式下已隐藏轨迹/);
+  window.PfcTraceMap.render(host, { loading: false, error: '', data: payload(POINTS), hhmm });
+  assert.ok(host.querySelector('.pfc-map__stage'), '轨迹地图应正常渲染');
+  assert.doesNotMatch(host.textContent, /隐私/);
+  assert.doesNotMatch(mapScript, /privacy|隐私模式/, '网页地图不再有隐私模式分支');
 
-  window.PfcTraceMap.render(host, { loading: false, error: '', privacy: false, data: payload([]), hhmm });
+  window.PfcTraceMap.render(host, { loading: false, error: '', data: payload([]), hhmm });
   assert.equal(host.querySelector('.pfc-map__stage'), null);
-  assert.match(host.textContent, /当天没有带坐标的位置记录/);
-  assert.match(host.textContent, /暂无轨迹可画/);
+  assert.match(host.textContent, /当天无位置记录/);
+  assert.match(host.textContent, /暂无轨迹/);
+  assert.doesNotMatch(host.textContent, /没有带坐标|可画/);
 
-  window.PfcTraceMap.render(host, { loading: false, error: '', privacy: false, data: payload([POINTS[0]]), hhmm });
+  window.PfcTraceMap.render(host, { loading: false, error: '', data: payload([POINTS[0]]), hhmm });
   assert.ok(host.querySelector('.pfc-map__marker--both'), '单点/原地不动时显示起终合并标记');
 
   const one = window.PfcTraceMap.fitViewport([POINTS[0]], 640, 300, 36);

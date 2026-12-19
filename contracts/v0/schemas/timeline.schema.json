@@ -14,8 +14,21 @@
     "summary": {
       "type": "object",
       "properties": {
-        "aggregation_version": { "type": "integer", "description": "2 = 同类连续采样已合并（v0.2.1+）" },
-        "headline": { "type": "string", "description": "可直接展示的一行当天概览" },
+        "aggregation_version": { "type": "integer", "description": "3 = 同类连续采样合并 + summary.digest 当日摘要（v0.2.1+）" },
+        "headline": { "type": "string", "description": "可直接展示的一行当天概览（与 digest.headline 一致）" },
+        "digest": {
+          "type": "object",
+          "description": "当日摘要：状态识别、分时段摘要、行为推断、情境理解与长期规律",
+          "properties": {
+            "version": { "type": "integer" },
+            "headline": { "type": "string" },
+            "states": { "type": "array", "items": { "type": "object", "properties": { "label": { "type": "string" }, "value": { "type": "string" } } } },
+            "blocks": { "type": "array", "items": { "type": "object", "properties": { "period": { "type": "string" }, "range": { "type": "string" }, "label": { "type": "string" }, "text": { "type": "string" } } } },
+            "inferences": { "type": "array", "items": { "type": "string" } },
+            "context": { "type": "array", "items": { "type": "string" } },
+            "patterns": { "type": "array", "items": { "type": "string" } }
+          }
+        },
         "overview": {
           "type": "array",
           "items": {
@@ -48,7 +61,7 @@
           "important": { "type": "boolean" },
           "duration_minutes": { "type": "number", "minimum": 0, "description": "合并后会话时长（仅 stay/trip/window_focus/browser_highlight/voice/reading/workout/sleep）" },
           "occurrences": { "type": "integer", "minimum": 1, "description": "被合并的原始采样/记录段数" },
-          "details": { "type": "array", "items": { "type": "string" }, "description": "合并后的补充细节（隐私模式不得展示）" },
+          "details": { "type": "array", "items": { "type": "string" }, "description": "合并后的补充细节（列表行悬停提示；客户端不再提供隐私模式）" },
           "refs": { "type": "array", "items": { "type": "string" }, "description": "合并前的原始证据引用" }
         }
       }

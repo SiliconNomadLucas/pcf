@@ -31,7 +31,6 @@ const TILE_BASE_URL =
   'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile';
 const TILE_LABEL_URL =
   'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile';
-const MAP_FOOTER_NOTE = 'Esri 浅灰底图 · 按当天活动范围自动缩放';
 const MAP_ATTRIBUTION = 'Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community';
 
 function svgEl<K extends keyof SVGElementTagNameMap>(
@@ -102,8 +101,8 @@ function drawTileMap(doc: Document, box: HTMLElement, points: TracePoint[], opts
   wrap.appendChild(controls);
 
   const foot = createEl(doc, 'div', { cls: 'pfc-map__foot' });
-  const footNote = createEl(doc, 'span', { text: MAP_FOOTER_NOTE, attrs: { title: MAP_ATTRIBUTION } });
-  const tileNote = createEl(doc, 'span', { cls: 'pfc-map__tile-note', text: '底图瓦片加载失败，仅显示轨迹' });
+  const footNote = createEl(doc, 'span', { text: MAP_ATTRIBUTION });
+  const tileNote = createEl(doc, 'span', { cls: 'pfc-map__tile-note', text: '底图加载失败，仅显示轨迹' });
   foot.append(footNote, tileNote);
 
   let viewport: MapViewport = initialViewport;
@@ -367,7 +366,7 @@ export function renderTraceMap(
   doc: Document,
   box: HTMLElement,
   state: MapViewState,
-  opts: { privacy: boolean; available: boolean; hhmm: (iso: string | null) => string },
+  opts: { available: boolean; hhmm: (iso: string | null) => string },
 ): void {
   controllers.get(box)?.destroy();
   controllers.delete(box);
@@ -391,10 +390,10 @@ export function renderTraceMap(
   }
   headText.appendChild(titleLine);
   const sub = createEl(doc, 'div', { cls: 'pfc-map__sub' });
-  if (state.loading) sub.textContent = '正在读取当天位置…';
-  else if (state.error) sub.textContent = `轨迹不可用：${state.error}`;
+  if (state.loading) sub.textContent = '正在读取…';
+  else if (state.error) sub.textContent = '轨迹不可用';
   else if (!state.data || !state.data.points || state.data.points.length === 0) {
-    sub.textContent = '当天没有带坐标的位置记录（检查手机位置权限或当天是否未出门）';
+    sub.textContent = '当天无位置记录';
   } else {
     const start = opts.hhmm(state.data.stats?.start ?? null);
     const end = opts.hhmm(state.data.stats?.end ?? null);
@@ -405,29 +404,18 @@ export function renderTraceMap(
   }
   headText.appendChild(sub);
   head.appendChild(headText);
-  head.appendChild(
-    createEl(doc, 'span', {
-      cls: 'pfc-map__privacy',
-      text: '坐标仅经 Hub 返回，不写入归档',
-      attrs: { title: '轨迹只在本机界面渲染，不会写进 PFC/trace Markdown' },
-    }),
-  );
   box.appendChild(head);
 
-  if (opts.privacy) {
-    box.appendChild(createEl(doc, 'div', { cls: 'pfc-map__empty', text: '隐私模式下已隐藏轨迹' }));
-    return;
-  }
   if (state.loading) {
     box.appendChild(createEl(doc, 'div', { cls: 'pfc-map__skeleton', attrs: { 'aria-hidden': 'true' } }));
     return;
   }
   if (state.error) {
-    box.appendChild(createEl(doc, 'div', { cls: 'pfc-map__empty', text: 'Hub 不可达或该日期无轨迹数据' }));
+    box.appendChild(createEl(doc, 'div', { cls: 'pfc-map__empty', text: '轨迹暂不可用' }));
     return;
   }
   if (!state.data || !state.data.points || state.data.points.length === 0) {
-    box.appendChild(createEl(doc, 'div', { cls: 'pfc-map__empty', text: '暂无轨迹可画' }));
+    box.appendChild(createEl(doc, 'div', { cls: 'pfc-map__empty', text: '暂无轨迹' }));
     return;
   }
   drawTileMap(doc, box, state.data.points, {

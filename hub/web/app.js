@@ -5,8 +5,7 @@
     date: '',
     timeline: null,
     days: [],
-    filter: 'all',
-    privacy: localStorage.getItem('pfc_privacy') === '1',
+    filter: 'summary',
     brief: null,
     refreshing: false,
     autoTimer: null,
@@ -67,8 +66,8 @@
         const w = await fetch('api/v1/web/auth').then((r) => r.json());
         if ($('setupHint')) {
           $('setupHint').textContent = w.configured
-            ? '使用服务器上设置的网页账号密码登录，查看你的行程时间轴。'
-            : '服务器尚未设置网页登录账号密码：请在服务器执行 pfc_hub.py --set-web-password 账号 密码。';
+            ? '账号密码登录'
+            : '服务器尚未设置网页账号密码';
         }
       } catch { /* ignore */ }
       $('setupPanel').classList.remove('hidden');
@@ -108,6 +107,10 @@
     $('refreshBtn').textContent = '刷新中…';
     showError('');
     try {
+      if (state.date !== date) {
+        state.filter = 'summary';
+        syncFilterChips();
+      }
       state.date = date;
       state.brief = null;
       localStorage.setItem('pfc_last_date', date);
@@ -133,22 +136,23 @@
     }
   }
 
+  function syncFilterChips() {
+    document.querySelectorAll('#filters .chip').forEach((c) => c.classList.toggle('active', c.dataset.filter === state.filter));
+  }
+
   function updateDateBar() {
     if (!state.date) return;
     const isToday = state.date === todayStr();
-    $('dateTitle').textContent = isToday ? '今天' : fmtDate(state.date);
-    $('dateSub').textContent = `${state.date}${isToday ? ' · 每 15 分钟自动刷新' : ' · 历史日期'}`;
+    $('dateTitle').textContent = isToday ? `今天 · ${fmtDate(state.date)}` : fmtDate(state.date);
   }
 
   function renderAll() {
     const tl = state.timeline;
     if (!tl) return;
     updateDateBar();
-    $('generatedText').textContent = `数据截至 ${hhmm(tl.generated_at)}`;
-    $('nextRefreshText').textContent = `下次更新 ${hhmm(tl.next_refresh_at)}`;
+    $('generatedText').textContent = `截至 ${hhmm(tl.generated_at)}`;
+    $('nextRefreshText').textContent = '';
     $('staleBadge').classList.toggle('hidden', !tl.stale);
-    $('privacyBtn').classList.toggle('active', state.privacy);
-    $('privacyBtn').textContent = state.privacy ? '隐私模式 · 开' : '隐私模式';
     renderSummary();
     renderMap();
     renderTimeline();
@@ -169,7 +173,6 @@
       loading: !!m.loading,
       error: m.error || '',
       data: m.data,
-      privacy: state.privacy,
       hhmm,
     });
   }
@@ -192,37 +195,33 @@
     renderMap();
   }
 
-  function srcDot(source) {
-    const stateName = state.timeline?.summary?.sources?.[source] || 'missing';
-    return `<i class="src-dot ${esc(stateName)}"></i>`;
-  }
-
   function renderSummary() {
-    const s = state.timeline.summary || {};
+    const tl = state.timeline;
+    const s = tl.summary || {};
+    const items = tl.items || [];
     const screen = (s.pc_minutes || 0) + (s.phone_minutes || 0);
-    const placeText = state.privacy ? '已隐藏' : (s.first_place && s.last_place ? `${s.first_place} → ${s.last_place}` : (s.first_place || '无位置数据'));
-    const tasksText = s.tasks_total == null ? '无任务数据' : `${s.tasks_done ?? 0} / ${s.tasks_total} 完成`;
+    const placeText = s.first_place && s.last_place ? `${s.first_place} → ${s.last_place}` : (s.first_place || s.last_place || '');
+    const sleepItem = items.find((i) => i.kind === 'sleep');
+    const wakeText = sleepItem && sleepItem.end ? `起床 ${hhmm(sleepItem.end)}` : '';
+    const tasksKnown = s.tasks_total != null;
     const cards = [
-      { label: '睡眠', value: s.sleep_minutes == null ? '无数据' : fmtDur(s.sleep_minutes), sub: `来源：健康${sourcesOk(s, 'health') ? '已同步' : '缺失'}`, accent: 'accent-blue', dot: 'health' },
-      { label: '位置与出行', value: fmtDur((s.stay_minutes || 0) + (s.trip_minutes || 0)), sub: `${placeText} · 出行 ${fmtDur(s.trip_minutes || 0)}`, accent: 'accent-green', dot: 'location' },
-      { label: '屏幕使用', value: screen ? fmtDur(screen) : '无数据', sub: `电脑 ${fmtDur(s.pc_minutes || 0)} · 手机 ${fmtDur(s.phone_minutes || 0)}`, accent: 'accent-purple', dot: 'usage' },
-      { label: '录音记录', value: `${s.voice_count ?? 0} 条`, sub: `合计 ${fmtDur(s.voice_minutes || 0)} · 音频在手机`, accent: '', dot: 'voice' },
-      { label: '待办完成', value: tasksText, sub: s.tasks_total == null ? '通过插件同步任务' : `完成率 ${Math.round(((s.tasks_done || 0) / Math.max(s.tasks_total, 1)) * 100)}%`, accent: 'accent-orange', dot: 'usage' },
-      { label: '阅读与运动', value: `${fmtDur(s.reading_minutes || 0)} / ${fmtDur(s.workout_minutes || 0)}`, sub: '阅读 / 运动', accent: 'accent-green', dot: 'reading' },
+      { label: '睡眠', value: s.sleep_minutes == null ? '无数据' : fmtDur(s.sleep_minutes), sub: wakeText, accent: 'accent-blue' },
+      { label: '位置与出行', value: fmtDur((s.stay_minutes || 0) + (s.trip_minutes || 0)), sub: [placeText, `出行 ${fmtDur(s.trip_minutes || 0)}`].filter(Boolean).join(' · '), accent: 'accent-green' },
+      { label: '屏幕使用', value: screen ? fmtDur(screen) : '无数据', sub: screen ? `电脑 ${fmtDur(s.pc_minutes || 0)} · 手机 ${fmtDur(s.phone_minutes || 0)}` : '', accent: 'accent-purple' },
+      { label: '录音记录', value: `${s.voice_count ?? 0} 条`, sub: s.voice_count ? `合计 ${fmtDur(s.voice_minutes || 0)}` : '', accent: '' },
+      { label: '待办完成', value: tasksKnown ? `${s.tasks_done ?? 0} / ${s.tasks_total} 完成` : '无数据', sub: tasksKnown && s.tasks_total ? `完成率 ${Math.round(((s.tasks_done || 0) / Math.max(s.tasks_total, 1)) * 100)}%` : '', accent: 'accent-orange' },
+      { label: '阅读 / 运动', value: `${fmtDur(s.reading_minutes || 0)} / ${fmtDur(s.workout_minutes || 0)}`, sub: '', accent: 'accent-green' },
     ];
     $('summaryGrid').innerHTML = cards.map((c) => `
       <div class="summary-card ${c.accent}">
-        <div class="label"><span>${esc(c.label)}</span>${srcDot(c.dot)}</div>
+        <div class="label">${esc(c.label)}</div>
         <div class="value">${esc(c.value)}</div>
-        <div class="sub">${esc(c.sub)}</div>
+        ${c.sub ? `<div class="sub">${esc(c.sub)}</div>` : ''}
       </div>`).join('');
   }
 
-  function sourcesOk(s, name) { return (s.sources || {})[name] === 'ok'; }
-
   function filterItems(items) {
     switch (state.filter) {
-      case 'important': return items.filter((i) => i.important);
       case 'trip': return items.filter((i) => i.kind === 'trip' || i.kind === 'stay');
       case 'voice': return items.filter((i) => i.kind === 'voice');
       case 'task': return items.filter((i) => i.kind === 'task');
@@ -235,25 +234,177 @@
 
   const KIND_LABEL = { stay: '停留', trip: '出行', voice: '录音', task: '任务', calendar: '日历', notification: '通知', workout: '运动', sleep: '睡眠', reading: '阅读', browser_highlight: '浏览', window_focus: '电脑', ai_doc: 'AI 文档' };
 
-  function maskItem(item) {
-    if (!state.privacy) return item;
-    const copy = Object.assign({}, item);
-    if (['stay', 'trip'].includes(item.kind)) { copy.title = '地点已隐藏'; copy.summary = '已开启隐私模式'; }
-    if (item.kind === 'voice') copy.summary = '转写摘要已隐藏（隐私模式）';
-    if (item.kind === 'notification') copy.summary = '消息摘要已隐藏（隐私模式）';
-    if (item.kind === 'browser_highlight' || item.kind === 'window_focus') copy.summary = '内容已隐藏（隐私模式）';
-    return copy;
+  function itemMinutes(item) {
+    if (typeof item.duration_minutes === 'number' && item.duration_minutes > 0) return Math.round(item.duration_minutes);
+    const start = Date.parse(item.start || '');
+    const end = Date.parse(item.end || '');
+    return Number.isFinite(start) && Number.isFinite(end) && end > start ? Math.max(1, Math.round((end - start) / 60000)) : 0;
+  }
+
+  function activityOf(item) {
+    const title = String(item.title || '');
+    const detail = title.includes(' · ') ? title.split(' · ').slice(1).join(' · ') : title;
+    const minutes = itemMinutes(item);
+    switch (item.kind) {
+      case 'sleep': return { label: '睡眠', detail, minutes };
+      case 'stay': return { label: ['家', '宿舍', '住处', '酒店'].includes(detail) ? '居家停留' : `在${detail}停留`, detail, minutes };
+      case 'trip': return { label: '外出/通勤', detail: detail || title, minutes };
+      case 'window_focus': return { label: title.startsWith('手机') ? '手机使用' : '电脑使用', detail: detail || title, minutes };
+      case 'browser_highlight': return { label: '浏览网页', detail, minutes };
+      case 'reading': return { label: '阅读', detail, minutes };
+      case 'workout': return { label: '运动', detail, minutes };
+      case 'voice': return { label: '录音记录', detail, minutes: 0 };
+      case 'task': return { label: '处理待办', detail, minutes: 0 };
+      case 'calendar': return { label: '日程', detail, minutes: 0 };
+      case 'notification': return { label: '消息通知', detail, minutes: 0 };
+      case 'ai_doc': return { label: 'AI 对话', detail, minutes: 0 };
+      default: return { label: '活动', detail, minutes };
+    }
+  }
+
+  function buildLocalDigest(tl) {
+    const s = tl.summary || {};
+    const ordered = [...(tl.items || [])].sort((a, b) => String(a.start || '').localeCompare(String(b.start || '')));
+    const sleepItem = ordered.find((it) => it.kind === 'sleep');
+    const nonSleep = ordered.filter((it) => it.kind !== 'sleep');
+    const states = [];
+    if (sleepItem) {
+      states.push({ label: '起床', value: hhmm(sleepItem.end) });
+      states.push({ label: '入睡', value: hhmm(sleepItem.start) });
+    } else if (s.sleep_minutes) {
+      states.push({ label: '睡眠', value: fmtDur(s.sleep_minutes) });
+    }
+    const contrib = [
+      ['电脑使用', s.pc_minutes || 0],
+      ['手机使用', s.phone_minutes || 0],
+      ['外出/通勤', s.trip_minutes || 0],
+      ['阅读', s.reading_minutes || 0],
+      ['运动', s.workout_minutes || 0],
+      ['固定场所停留', s.stay_minutes || 0],
+    ].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+    if (contrib.length) states.push({ label: '主要状态', value: `${contrib[0][0]} ${fmtDur(contrib[0][1])}` });
+    else if (nonSleep.length) states.push({ label: '主要状态', value: activityOf(nonSleep[0]).label });
+    const lastItem = [...nonSleep].reverse().find((it) => it.kind !== 'notification');
+    if (lastItem) {
+      const act = activityOf(lastItem);
+      states.push({ label: '末次状态', value: act.detail && act.detail !== act.label ? `${act.label} · ${act.detail}` : act.label });
+    }
+
+    const blocks = [];
+    const windows = [['凌晨', 0, 6], ['上午', 6, 12], ['下午', 12, 18], ['晚上', 18, 24]];
+    for (const [period, startH, endH] of windows) {
+      const bucket = nonSleep.filter((it) => {
+        const d = new Date(it.start || '');
+        const hour = Number.isNaN(d.getTime()) ? Number(String(it.start || '').slice(11, 13)) : d.getHours();
+        return hour >= startH && hour < endH;
+      });
+      if (!bucket.length) continue;
+      const totals = new Map();
+      for (const it of bucket) {
+        const act = activityOf(it);
+        totals.set(act.label, (totals.get(act.label) || 0) + act.minutes);
+      }
+      const topLabel = [...totals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || '活动';
+      const topMinutes = totals.get(topLabel) || 0;
+      const text = topMinutes > 0 && !['处理待办', '录音记录'].includes(topLabel)
+        ? `${topLabel.startsWith('在') ? '主要' : '主要在'}${topLabel}${['电脑使用', '手机使用'].includes(topLabel) ? ` ${fmtDur(topMinutes)}` : ''}`
+        : `以${topLabel}为主（${bucket.length} 条）`;
+      const startDates = bucket.map((it) => Date.parse(it.start || '')).filter(Number.isFinite);
+      const endDates = bucket.map((it) => Date.parse(it.end || it.start || '')).filter(Number.isFinite);
+      const range = startDates.length && endDates.length
+        ? `${hhmm(new Date(Math.min(...startDates)).toISOString())}–${hhmm(new Date(Math.max(...endDates)).toISOString())}`
+        : '';
+      blocks.push({ period, range, label: topLabel, text });
+    }
+
+    const inferences = [];
+    const pcMin = s.pc_minutes || 0;
+    const phoneMin = s.phone_minutes || 0;
+    if (pcMin >= 30 || phoneMin >= 30) {
+      inferences.push(pcMin >= phoneMin
+        ? `电脑使用 ${fmtDur(pcMin)}，推断以桌面工作/学习为主。`
+        : `手机使用 ${fmtDur(phoneMin)}，推断以移动端沟通或碎片浏览为主。`);
+    }
+    const places = s.places_visited || [];
+    if (places.length >= 2 || (s.trip_minutes || 0) >= 20) {
+      const modes = (s.trip_modes || []).length ? `（${(s.trip_modes || []).join('、')}）` : '';
+      inferences.push(`${s.first_place || '起点'} → ${s.last_place || '终点'}，出行 ${fmtDur(s.trip_minutes || 0)}${modes}，推断当天有通勤或外出安排。`);
+    } else if (places.length === 1 && (s.stay_minutes || 0) >= 120) {
+      inferences.push(`主要停留在 ${places[0]}，推断以固定场所活动为主。`);
+    }
+    if (s.tasks_total != null && s.tasks_total > 0) {
+      inferences.push(`待办完成 ${s.tasks_done ?? 0}/${s.tasks_total}，推断当天有计划执行记录。`);
+    }
+    if (!inferences.length) inferences.push('当天记录较少，暂不足以判断稳定行为模式。');
+
+    const context = [];
+    if (s.first_place || s.last_place) {
+      context.push(`活动范围：${s.first_place || '未知'} → ${s.last_place || '未知'}${places.length ? `（${places.length} 个地点）` : ''}`);
+    }
+    const sources = s.sources || {};
+    const missing = [sources.health === 'ok' ? '' : '健康', sources.location === 'ok' ? '' : '位置', sources.usage === 'ok' ? '' : '使用'].filter(Boolean);
+    if (missing.length && Object.keys(sources).length) context.push(`缺少${missing.join('、')}数据，判断仅基于已有记录。`);
+
+    const headline = typeof s.headline === 'string' && s.headline.trim()
+      ? s.headline.trim()
+      : (states.length ? states.map((x) => `${x.label}${x.value}`).join('，') + '。' : '');
+    return { version: 1, headline, states, blocks, inferences, context, patterns: ['暂无长期规律数据。'] };
+  }
+
+  function resolveDigest(tl) {
+    const raw = tl.summary && tl.summary.digest;
+    if (raw && typeof raw === 'object') {
+      const strList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()) : []);
+      return {
+        version: raw.version || 1,
+        headline: typeof raw.headline === 'string' ? raw.headline : '',
+        states: Array.isArray(raw.states) ? raw.states.filter((x) => x && typeof x.label === 'string' && typeof x.value === 'string') : [],
+        blocks: Array.isArray(raw.blocks) ? raw.blocks.filter((x) => x && typeof x.period === 'string' && typeof x.text === 'string') : [],
+        inferences: strList(raw.inferences),
+        context: strList(raw.context),
+        patterns: strList(raw.patterns),
+      };
+    }
+    return buildLocalDigest(tl);
+  }
+
+  function renderDigestHtml(d) {
+    const states = (d.states || []).length
+      ? `<div class="digest-states">${d.states.map((s) => `<div class="digest-state"><span>${esc(s.label)}</span><strong>${esc(s.value)}</strong></div>`).join('')}</div>`
+      : '';
+    const blocks = (d.blocks || []).length
+      ? `<div class="digest-blocks">${d.blocks.map((b) => `
+          <div class="digest-block">
+            <div class="digest-block-head"><span class="digest-period">${esc(b.period)}</span>${b.range ? `<span class="digest-range">${esc(b.range)}</span>` : ''}</div>
+            <div class="digest-block-text">${esc(b.text)}</div>
+          </div>`).join('')}</div>`
+      : '';
+    const section = (title, lines) => (lines && lines.length
+      ? `<div class="digest-section"><h4>${esc(title)}</h4><ul>${lines.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`
+      : '');
+    return `<div class="digest">
+      ${d.headline ? `<p class="digest-headline">${esc(d.headline)}</p>` : ''}
+      ${states}${blocks}
+      ${section('行为推断', d.inferences)}
+      ${section('情境理解', d.context)}
+      ${section('长期规律', d.patterns)}
+    </div>`;
   }
 
   function renderTimeline() {
     const tl = state.timeline;
     const all = tl.items || [];
+    syncFilterChips();
+    if (state.filter === 'summary') {
+      $('timeline').innerHTML = all.length
+        ? renderDigestHtml(resolveDigest(tl))
+        : '<div class="empty-card">当天暂无事件</div>';
+      return;
+    }
     const items = filterItems(all);
-    $('timelineCount').textContent = `共 ${all.length} 条事件，当前显示 ${items.length} 条 · ${state.privacy ? '隐私模式已开启' : '地点/摘要按归档口径脱敏'}`;
     const parts = [];
-    if (!all.length) parts.push('<div class="empty-card">当天暂无事件。可等待采集端上报，或查看左侧历史日期。</div>');
+    if (!all.length) parts.push('<div class="empty-card">当天暂无事件</div>');
     for (const raw of items) {
-      const item = maskItem(raw);
       const end = raw.end && raw.end !== raw.start ? `–${hhmm(raw.end)}` : '';
       const cls = ['window_focus', 'browser_highlight', 'ai_doc'].includes(raw.kind) ? ' pc' : '';
       parts.push(`
@@ -262,13 +413,11 @@
           <div class="tl-rail"><span class="tl-dot ${esc(raw.kind)}"></span></div>
           <div class="tl-body">
             <div class="tl-title-line">
-              <span class="tl-title">${esc(item.title)}</span>
-              <span class="tl-kind">${esc(KIND_LABEL[raw.kind] || raw.kind)}</span>
-              ${raw.important ? '<span class="tl-important">重要</span>' : ''}
-              <span class="tl-ref">置信度 ${esc(raw.confidence || 'medium')}</span>
+              <span class="tl-title">${esc(raw.title)}</span>
+              <span class="tl-kind">${esc(raw.kind === 'window_focus' && String(raw.title).startsWith('手机') ? '手机' : (KIND_LABEL[raw.kind] || raw.kind))}</span>
+              ${raw.important ? '<span class="tl-important">重点</span>' : ''}
             </div>
-            <div class="tl-summary">${esc(item.summary)}</div>
-            <div class="tl-ref">${esc(raw.ref || '')}</div>
+            <div class="tl-summary">${esc(raw.summary)}</div>
           </div>
         </div>`);
     }
@@ -280,16 +429,15 @@
 
   function renderFacts() {
     const s = state.timeline.summary || {};
-    const p = (v) => (state.privacy ? '已隐藏（隐私模式）' : v);
     const rows = [
-      ['首次地点', p(s.first_place || '无数据')],
-      ['最后地点', p(s.last_place || '无数据')],
-      ['到访地点', p((s.places_visited || []).join('、') || '无数据')],
+      ['首次地点', s.first_place || '无数据'],
+      ['最后地点', s.last_place || '无数据'],
+      ['到访地点', (s.places_visited || []).join('、') || '无数据'],
       ['停留 / 出行', `${fmtDur(s.stay_minutes || 0)} / ${fmtDur(s.trip_minutes || 0)}`],
       ['出行方式', (s.trip_modes || []).join('、') || '无数据'],
       ['语音记录', `${s.voice_count || 0} 条 · ${fmtDur(s.voice_minutes || 0)}`],
       ['屏幕使用', `电脑 ${fmtDur(s.pc_minutes || 0)} · 手机 ${fmtDur(s.phone_minutes || 0)}`],
-      ['通知', `${s.notifications || 0} 条（仅白名单摘要）`],
+      ['通知', `${s.notifications || 0} 条`],
       ['睡眠 / 运动', `${fmtDur(s.sleep_minutes)} / ${fmtDur(s.workout_minutes || 0)}`],
     ];
     $('factList').innerHTML = rows.map(([k, v]) => `<div class="fact-row"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('');
@@ -324,7 +472,7 @@
     const box = $('briefBox');
     const brief = state.brief;
     if (!brief) {
-      box.innerHTML = '<p class="muted small">点击“生成建议”，基于当天时间轴给出带证据的可执行建议。</p>';
+      box.innerHTML = '<p class="muted small">点击生成建议</p>';
       return;
     }
     box.innerHTML = `
@@ -333,9 +481,9 @@
         <div class="sug">
           <div class="sug-title"><span>${esc(s.title)}</span><span class="conf">${esc(s.confidence || 'medium')}</span></div>
           <div class="sug-detail">${esc(s.detail)}</div>
-          <div class="sug-evidence">证据：${esc((s.evidence || []).join('、') || '无')} · 仅草稿，不自动写入</div>
+          <div class="sug-evidence">证据：${esc((s.evidence || []).join('、') || '无')}</div>
         </div>`).join('')}
-      <p class="muted small" style="margin:8px 0 0">已保存草稿 ${esc(hhmm(brief.generated_at))}，需回到 Obsidian 手动确认。</p>`;
+      <p class="muted small" style="margin:8px 0 0">草稿 · ${esc(hhmm(brief.generated_at))}</p>`;
   }
 
   async function generateBrief() {
@@ -354,7 +502,7 @@
     if (state.autoTimer) { clearTimeout(state.autoTimer); state.autoTimer = null; }
     if (!state.timeline) return;
     const isToday = state.date === todayStr();
-    $('nextRefreshText').textContent = isToday ? `下次更新 ${hhmm(state.timeline.next_refresh_at)}` : '历史日期不自动刷新';
+    $('nextRefreshText').textContent = isToday ? `下次 ${hhmm(state.timeline.next_refresh_at)}` : '';
     if (!isToday) return;
     const delay = Math.max(10000, new Date(state.timeline.next_refresh_at).getTime() - Date.now() + 3000);
     state.autoTimer = setTimeout(() => {
@@ -371,11 +519,6 @@
       loadTimeline(target);
     });
     $('refreshBtn').addEventListener('click', () => state.date && loadTimeline(state.date, true));
-    $('privacyBtn').addEventListener('click', () => {
-      state.privacy = !state.privacy;
-      localStorage.setItem('pfc_privacy', state.privacy ? '1' : '0');
-      renderAll();
-    });
     $('briefBtn').addEventListener('click', generateBrief);
     $('loginBtn').addEventListener('click', webLogin);
     $('loginPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') webLogin(); });
@@ -383,7 +526,7 @@
       const btn = e.target.closest('.chip');
       if (!btn) return;
       state.filter = btn.dataset.filter;
-      document.querySelectorAll('#filters .chip').forEach((c) => c.classList.toggle('active', c === btn));
+      syncFilterChips();
       if (state.timeline) renderTimeline();
     });
     document.addEventListener('visibilitychange', () => {
@@ -396,7 +539,6 @@
 
   async function start() {
     const authOk = await ensureAuth();
-    $('apiBaseText').textContent = `API ${new URL('api/v1', location.href.replace(/[^/]*$/, '')).href.replace(/\/$/, '')}`;
     if (!authOk) return;
     const days = await loadDays();
     const params = new URLSearchParams(location.search);

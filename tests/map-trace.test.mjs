@@ -113,7 +113,7 @@ function localDate() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-test('时间轴地图：显示轨迹、点位数与起终点，隐私模式隐藏', async () => {
+test('时间轴地图：显示轨迹、点位数与起终点，不再有隐私模式', async () => {
   const date = localDate();
   const env = await openPlugin({
     files: { 'PFC/Todo.md': '' },
@@ -152,7 +152,10 @@ test('时间轴地图：显示轨迹、点位数与起终点，隐私模式隐�
     assert.equal(stage.dataset.tileCount, String(baseTiles.length));
     const fitZoom = Number(stage.dataset.zoom);
     assert.ok(Number.isFinite(fitZoom) && fitZoom > 2 && fitZoom < 18);
-    assert.match(box.textContent, /Esri 浅灰底图 · 按当天活动范围自动缩放/);
+    assert.match(box.textContent, /Esri/);
+    assert.doesNotMatch(box.textContent, /浅灰底图|自动缩放|隐私/);
+    assert.equal(view.contentEl.querySelector('[data-action="tl-privacy"]'), null, '隐私按钮已移除');
+    assert.ok(stage, '无隐私模式，轨迹地图始终渲染');
 
     const svg = box.querySelector('svg.pfc-map__canvas');
     assert.ok(svg, '应渲染轨迹叠加层 SVG');
@@ -184,16 +187,7 @@ test('时间轴地图：显示轨迹、点位数与起终点，隐私模式隐�
     await flush(1);
     assert.equal(stage.dataset.center, centerBefore);
 
-    click(view.contentEl.querySelector('[data-action="tl-privacy"]'), env.win);
-    await flush(2);
-    assert.equal(box.querySelector('.pfc-map__stage'), null, '隐私模式不应渲染轨迹和底图');
-    assert.match(box.textContent, /隐私模式下已隐藏轨迹/);
-    assert.match(box.textContent, /地图与轨迹/);
-
-    click(view.contentEl.querySelector('[data-action="tl-privacy"]'), env.win);
-    await flush(2);
-    assert.ok(box.querySelector('.pfc-map__stage'), '关闭隐私模式后恢复轨迹地图');
-  } finally {
+    } finally {
     globalThis.fetch = originalFetch;
     if (view) await view.onClose();
     await env.cleanup();
@@ -221,8 +215,9 @@ test('时间轴地图：当天无坐标时给出空状态', async () => {
     await flush(8);
     const box = view.contentEl.querySelector('[data-role="tl-map"]');
     assert.equal(box.hidden, false);
-    assert.match(box.textContent, /当天没有带坐标的位置记录/);
-    assert.match(box.textContent, /暂无轨迹可画/);
+    assert.match(box.textContent, /当天无位置记录/);
+    assert.match(box.textContent, /暂无轨迹/);
+    assert.doesNotMatch(box.textContent, /没有带坐标|可画/);
     assert.equal(box.querySelector('svg'), null);
   } finally {
     globalThis.fetch = originalFetch;

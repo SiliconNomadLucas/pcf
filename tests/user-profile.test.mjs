@@ -280,6 +280,9 @@ test('行程时间轴：嵌入当前 Todo 标签页右侧主界面，不新建�
     assert.equal(main.querySelector('.pfc-toolbar'), null, '不渲染任务工具栏');
     assert.equal(root.querySelector('.pfc-timeline-entry').classList.contains('is-active'), true);
     assert.equal(root.querySelector('.pfc-nav-item[data-scope="today"]').classList.contains('is-active'), false);
+    assert.ok(main.querySelector('[data-role="tl-digest"]'), '时间轴默认展示摘要');
+    click(main.querySelector('[data-action="tl-filter"][data-filter="all"]'), win);
+    await flush(2);
     assert.equal(main.querySelectorAll('.pfc-tl-row').length, 1);
     assert.ok(app._files.has(`PFC/trace/${date.replace(/-/g, '')}.md`), '仍可自动归档到 PFC/trace');
 

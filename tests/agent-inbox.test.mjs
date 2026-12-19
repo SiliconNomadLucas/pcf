@@ -411,7 +411,7 @@ test('时间轴「Agent 建议」：加载、接受写入、拒绝、同步失�
     assert.equal(createdTask.priority, 'medium');
     assert.match(env.app._files.get('PFC/Todo.md'), /整理周报模板/);
     assert.equal(root.querySelectorAll('[data-agent-proposal-id]').length, 0);
-    assert.match(root.querySelector('[data-role="tl-agent-body"]').textContent, /暂无待确认的 Agent 提案/);
+    assert.match(root.querySelector('[data-role="tl-agent-body"]').textContent, /暂无待确认的提案/);
 
     // 规则生成今日安排 → 新提案出现在列表
     click(root.querySelector('[data-action="tl-agent-generate"]'), env.win);

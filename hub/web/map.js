@@ -172,9 +172,8 @@
     wrap.appendChild(controls);
 
     const foot = make(doc, 'div', 'pfc-map__foot');
-    const footNote = make(doc, 'span', '', 'Esri 浅灰底图 · 按当天活动范围自动缩放');
-    footNote.title = 'Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community';
-    const tileNote = make(doc, 'span', 'pfc-map__tile-note', '底图瓦片加载失败，仅显示轨迹');
+    const footNote = make(doc, 'span', '', 'Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community');
+    const tileNote = make(doc, 'span', 'pfc-map__tile-note', '底图加载失败，仅显示轨迹');
     foot.appendChild(footNote);
     foot.appendChild(tileNote);
 
@@ -368,9 +367,9 @@
     }
     headText.appendChild(titleLine);
     const sub = make(doc, 'div', 'pfc-map__sub');
-    if (state.loading) sub.textContent = '正在读取当天位置…';
-    else if (state.error) sub.textContent = `轨迹不可用：${state.error}`;
-    else if (!points.length) sub.textContent = '当天没有带坐标的位置记录（检查手机位置权限或当天是否未出门）';
+    if (state.loading) sub.textContent = '正在读取…';
+    else if (state.error) sub.textContent = '轨迹不可用';
+    else if (!points.length) sub.textContent = '当天无位置记录';
     else {
       const start = state.hhmm(data.stats && data.stats.start ? data.stats.start : null);
       const end = state.hhmm(data.stats && data.stats.end ? data.stats.end : null);
@@ -379,20 +378,16 @@
     }
     headText.appendChild(sub);
     head.appendChild(headText);
-    const privacyNote = make(doc, 'span', 'pfc-map__privacy', '坐标仅经 Hub 返回，不写入归档');
-    privacyNote.title = '轨迹只在浏览器界面渲染，不会写入 PFC/trace 归档';
-    head.appendChild(privacyNote);
     host.appendChild(head);
 
-    if (state.privacy) { host.appendChild(make(doc, 'div', 'pfc-map__empty', '隐私模式下已隐藏轨迹')); return; }
     if (state.loading) {
       const sk = make(doc, 'div', 'pfc-map__skeleton');
       sk.setAttribute('aria-hidden', 'true');
       host.appendChild(sk);
       return;
     }
-    if (state.error) { host.appendChild(make(doc, 'div', 'pfc-map__empty', 'Hub 不可达或该日期无轨迹数据')); return; }
-    if (!points.length) { host.appendChild(make(doc, 'div', 'pfc-map__empty', '暂无轨迹可画')); return; }
+    if (state.error) { host.appendChild(make(doc, 'div', 'pfc-map__empty', '轨迹暂不可用')); return; }
+    if (!points.length) { host.appendChild(make(doc, 'div', 'pfc-map__empty', '暂无轨迹')); return; }
     drawMap(doc, host, points, {
       hhmm: (iso) => (iso ? state.hhmm(iso) : '--:--'),
     });

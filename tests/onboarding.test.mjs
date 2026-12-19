@@ -177,7 +177,9 @@ test('零配置首次使用：时间轴显示 3 步引导而非报错空仪表�
     assert.match(card.textContent, /当前是本地模式/);
     assert.equal(card.querySelectorAll('.pfc-tl-onboard__step').length, 3);
     assert.match(card.textContent, /生成配对码/);
-    assert.equal(tlRoot.querySelector('[data-role="tl-health"]').textContent.trim(), '', '未配置时不显示「检查中」的小米健康条');
+    const healthIcon = tlRoot.querySelector('[data-role="tl-health-icon"]');
+    assert.ok(healthIcon, '右上角健康图标元素应存在');
+    assert.equal(healthIcon.hidden, true, '未配置 Hub 时隐藏健康图标，不显示「检查中」');
     assert.equal(tlRoot.querySelector('[data-role="tl-banner"]').classList.contains('is-visible'), false, '不再显示红色报错条');
     assert.equal(tlRoot.querySelector('[data-role="tl-status"]').textContent, '未连接');
     assert.equal(networkCalls, 0, '引导态不应发起 Hub 请求');

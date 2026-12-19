@@ -134,7 +134,7 @@ test('trace 归档：路径/哈希/受管区块与用户备注保留，哈希未
   assert.equal(trace.latestTraceDateFromFiles(['PFC/trace/20261216.md', 'PFC/trace/20261217.md', 'PFC/trace/readme.md'], 'PFC/trace'), '2026-12-17');
 });
 
-test('行程时间轴视图：从 Hub 拉取、摘要/来源/缺口展示、隐私模式、自动归档保留备注', async () => {
+test('行程时间轴视图：从 Hub 拉取、默认摘要与分类筛选、无隐私模式、自动归档保留备注', async () => {
   const date = localDate();
   const path = `PFC/trace/${date.replace(/-/g, '')}.md`;
   const env = await openPlugin({
@@ -160,7 +160,23 @@ test('行程时间轴视图：从 Hub 拉取、摘要/来源/缺口展示、隐�
     assert.equal(calls[0], `http://hub.test/api/v1/timeline/${date}`);
     assert.match(root.querySelector('[data-role="tl-status"]').textContent, /Hub 在线/);
     assert.equal(root.querySelectorAll('[data-role="tl-summary"] .pfc-tl-card').length, 6);
-    assert.equal(root.querySelectorAll('.pfc-tl-row').length, 3);
+    assert.equal(root.querySelector('.pfc-tl-brief'), null, '顶部旧 brief 卡片已移除');
+    assert.equal(root.querySelector('[data-role="tl-date-sub"]'), null, '日期副标题已移除');
+    const chips = [...root.querySelectorAll('[data-action="tl-filter"]')];
+    assert.equal(chips[0].dataset.filter, 'summary', '「摘要」应排在筛选第一位');
+    assert.match(chips[0].textContent, /摘要/);
+    assert.equal(chips[1].dataset.filter, 'all');
+    assert.equal(root.querySelector('[data-filter="important"]'), null, '「重要」筛选已改名/移除');
+    assert.equal(chips[0].classList.contains('is-active'), true, '默认选中摘要');
+    assert.equal(root.querySelector('[data-role="tl-count"]').textContent, '今日摘要');
+    assert.equal(root.querySelectorAll('.pfc-tl-row').length, 0, '默认摘要不直接铺原始行');
+    const digest = root.querySelector('[data-role="tl-digest"]');
+    assert.ok(digest, '默认展示当日摘要');
+    assert.ok(digest.querySelector('.pfc-tl-digest__headline').textContent.trim().length > 0);
+    assert.match(digest.textContent, /起床/);
+    assert.match(digest.textContent, /行为推断/);
+    assert.match(digest.textContent, /情境理解/);
+    assert.match(digest.textContent, /长期规律/);
     assert.match(root.querySelector('[data-role="tl-sources"]').textContent, /健康 \/ 睡眠/);
     assert.match(root.querySelector('[data-role="tl-gaps"]').textContent, /位置服务关闭/);
     assert.match(root.querySelector('[data-role="tl-archive-info"]').textContent, /PFC\/trace\/\d{8}\.md/);
@@ -170,18 +186,25 @@ test('行程时间轴视图：从 Hub 拉取、摘要/来源/缺口展示、隐�
     assert.match(archived, /手动写的备注/);
     assert.match(root.querySelector('[data-role="tl-archive-info"]').textContent, /已写入|无变化/);
 
-    // 隐私模式隐藏地点与录音摘要
-    click(root.querySelector('[data-action="tl-privacy"]'), env.win);
+    // 无隐私模式：全部行直接展示地点与录音摘要
+    assert.equal(root.querySelector('[data-action="tl-privacy"]'), null, '隐私按钮已移除');
+    click(root.querySelector('[data-action="tl-filter"][data-filter="all"]'), env.win);
     await flush(2);
-    const text = root.textContent;
-    assert.equal(text.includes('深圳·家'), false, '隐私模式隐藏地点');
-    assert.equal(text.includes('复盘今天的计划'), false, '隐私模式隐藏录音摘要');
-    assert.match(text, /地点已隐藏/);
+    assert.equal(root.querySelectorAll('.pfc-tl-row').length, 3);
+    const allText = root.querySelector('[data-role="tl-list"]').textContent;
+    assert.equal(allText.includes('深圳·家'), true);
+    assert.equal(allText.includes('复盘今天的计划'), true);
+    assert.equal(allText.includes('隐私'), false);
+    assert.equal(root.querySelector('[data-role="tl-count"]').textContent, '共 3 条');
     // 过滤：录音
     click(root.querySelector('[data-action="tl-filter"][data-filter="voice"]'), env.win);
     await flush(2);
     assert.equal(root.querySelectorAll('.pfc-tl-row').length, 1);
     assert.equal(root.querySelector('.pfc-tl-row').dataset.kind, 'voice');
+    // 切回摘要
+    click(root.querySelector('[data-action="tl-filter"][data-filter="summary"]'), env.win);
+    await flush(2);
+    assert.ok(root.querySelector('[data-role="tl-digest"]'));
   } finally {
     globalThis.fetch = originalFetch;
     if (view) await view.onClose();
@@ -222,8 +245,13 @@ test('行程时间轴视图：今天为空聚合时跳过 0 事件日期，自�
     await view.onOpen();
     await flush(4);
     const root = view.contentEl;
+    const [yy, mm, dd] = yesterday.split('-').map(Number);
+    assert.match(root.querySelector('[data-role="tl-date-title"]').textContent, new RegExp(`${mm} 月 ${dd} 日`));
+    assert.doesNotMatch(root.querySelector('[data-role="tl-date-title"]').textContent, /^今天/);
+    assert.ok(root.querySelector('[data-role="tl-digest"]'), '回退后默认展示摘要');
+    click(root.querySelector('[data-action="tl-filter"][data-filter="all"]'), env.win);
+    await flush(2);
     assert.equal(root.querySelectorAll('.pfc-tl-row').length, 3, '自动回退后展示昨天事件');
-    assert.match(root.querySelector('[data-role="tl-date-sub"]').textContent, new RegExp(yesterday));
     assert.ok(calls.some((u) => u.includes('/api/v1/days?limit=7')), '查询最近 7 天寻找有数据日期');
     assert.ok(env.app._files.has(`PFC/trace/${yesterday.replace(/-/g, '')}.md`), '归档写入实际有数据的日期');
   } finally {
@@ -339,8 +367,12 @@ test('行程时间轴视图：Hub 不可达时回退读取本地 PFC/trace 归�
     await flush(4);
     const root = view.contentEl;
     assert.match(root.querySelector('[data-role="tl-status"]').textContent, /离线归档/);
+    assert.ok(root.querySelector('[data-role="tl-digest"]'), '离线归档默认也展示摘要');
+    assert.equal(root.querySelector('[data-role="tl-count"]').textContent, '今日摘要');
+    click(root.querySelector('[data-action="tl-filter"][data-filter="all"]'), env.win);
+    await flush(2);
     assert.equal(root.querySelectorAll('.pfc-tl-row').length, 3);
-    assert.match(root.querySelector('[data-role="tl-count"]').textContent, /共 3 条行程记录/);
+    assert.match(root.querySelector('[data-role="tl-count"]').textContent, /共 3 条/);
     assert.match(root.querySelector('[data-role="tl-archive-info"]').textContent, /已读取本地归档/);
     assert.match(root.querySelector('[data-role="tl-banner"]').textContent, /未配置 Hub/);
   } finally {

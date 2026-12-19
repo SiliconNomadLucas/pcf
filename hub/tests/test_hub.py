@@ -368,7 +368,10 @@ class HubApiTests(unittest.TestCase):
         self.assertNotIn("'/api/v1", mobile)
         self.assertNotIn("`/api/v1", mobile)
         self.assertIn("api/v1/health", app_js)
-        self.assertIn("api/v1/health", mobile)
+        self.assertIn("api/v1/web/auth", mobile)
+        self.assertIn("api/v1/timeline/", mobile)
+        self.assertIn("resolveDigest", mobile)
+        self.assertNotIn("privacy: false", mobile)
         self.assertIn('href="./styles.css"', index)
         self.assertIn('href="./map.css"', index)
         self.assertIn('src="./map.js"', index)
@@ -530,6 +533,20 @@ class HubApiTests(unittest.TestCase):
         self.assertEqual(tl["summary"]["aggregation_version"], pfc_hub.TIMELINE_AGG_VERSION)
         self.assertTrue(tl["summary"]["headline"])
         self.assertTrue(any(row["label"] == "电脑" for row in tl["summary"]["overview"]))
+        digest = tl["summary"].get("digest")
+        self.assertIsInstance(digest, dict, "summary 应带当日摘要 digest")
+        self.assertEqual(digest.get("version"), 1)
+        self.assertEqual(digest.get("headline"), tl["summary"]["headline"])
+        self.assertTrue(digest.get("headline"))
+        self.assertIsInstance(digest.get("states"), list)
+        self.assertTrue(any(s.get("label") in {"主要状态", "末次状态"} for s in digest["states"]), digest["states"])
+        self.assertTrue(any(b.get("period") == "上午" and b.get("text") for b in digest["blocks"]), digest["blocks"])
+        self.assertTrue(all(isinstance(b.get("range"), str) for b in digest["blocks"]), digest["blocks"])
+        self.assertIsInstance(digest.get("inferences"), list)
+        self.assertTrue(digest["inferences"])
+        self.assertIsInstance(digest.get("context"), list)
+        self.assertIsInstance(digest.get("patterns"), list)
+        self.assertTrue(digest["patterns"])
         win = [i for i in tl["items"] if i["kind"] == "window_focus" and i["title"] == "电脑 · Obsidian"]
         self.assertEqual(len(win), 1, tl["items"])
         self.assertEqual(win[0]["occurrences"], 3)
@@ -2167,6 +2184,79 @@ elif a.cmd == "export":
         "workouts": [{"start": day + "T18:00:00+08:00", "end": day + "T18:40:00+08:00", "sport": "running", "minutes": 40}],
         "notes": []}))
 '''
+
+class TimelineDigestTests(unittest.TestCase):
+    def test_digest_states_blocks_inferences_context_and_patterns(self):
+        day = "2026-12-19"
+        items = [
+            {"kind": "sleep", "title": "睡眠", "start": f"{day}T00:30:00+08:00", "end": f"{day}T07:30:00+08:00"},
+            {"kind": "stay", "title": "深圳·家", "start": f"{day}T08:00:00+08:00", "end": f"{day}T09:00:00+08:00", "duration_minutes": 60},
+            {"kind": "window_focus", "title": "电脑 · Obsidian", "start": f"{day}T09:00:00+08:00", "end": f"{day}T11:00:00+08:00", "duration_minutes": 120},
+            {"kind": "window_focus", "title": "手机 · 微信", "start": f"{day}T13:00:00+08:00", "end": f"{day}T13:40:00+08:00", "duration_minutes": 40},
+        ]
+        summary = {
+            "sleep_minutes": 420, "pc_minutes": 120, "phone_minutes": 40, "stay_minutes": 60,
+            "first_place": "深圳·家", "last_place": "深圳·公司", "places_visited": ["深圳·家", "深圳·公司"],
+            "trip_minutes": 35, "trip_modes": ["地铁"], "tasks_total": 3, "tasks_done": 2, "voice_count": 1,
+            "sources": {"health": "ok", "location": "ok", "usage": "ok"},
+        }
+        history = [
+            {"date": "2026-12-17", "summary": {"sleep_minutes": 360, "first_place": "深圳·家"}, "items": [
+                {"kind": "sleep", "title": "睡眠", "start": "2026-12-17T00:10:00+08:00", "end": "2026-12-17T07:00:00+08:00"},
+                {"kind": "window_focus", "title": "电脑 · Obsidian", "duration_minutes": 40},
+            ]},
+            {"date": "2026-12-18", "summary": {"sleep_minutes": 400, "first_place": "深圳·家"}, "items": [
+                {"kind": "sleep", "title": "睡眠", "start": "2026-12-18T00:20:00+08:00", "end": "2026-12-18T07:20:00+08:00"},
+            ]},
+        ]
+        d = pfc_hub._timeline_digest(day, summary, items, history)
+        self.assertEqual(d["version"], 1)
+        self.assertIn("07:30 起床", d["headline"])
+        self.assertIn("入睡", d["headline"])
+        states = {s["label"]: s["value"] for s in d["states"]}
+        self.assertEqual(states.get("起床"), "07:30")
+        self.assertEqual(states.get("入睡"), "00:30")
+        self.assertIn("电脑使用", states.get("主要状态", ""))
+        self.assertIn("手机使用", states.get("末次状态", ""))
+        morning = next(b for b in d["blocks"] if b["period"] == "上午")
+        self.assertIn("电脑使用", morning["text"])
+        self.assertIn("Obsidian", morning["text"])
+        afternoon = next(b for b in d["blocks"] if b["period"] == "下午")
+        self.assertIn("手机使用", afternoon["text"])
+        joined_inf = " ".join(d["inferences"])
+        self.assertIn("电脑使用", joined_inf)
+        self.assertIn("Obsidian", joined_inf)
+        self.assertIn("深圳·家 → 深圳·公司", joined_inf)
+        self.assertIn("地铁", joined_inf)
+        self.assertIn("待办完成 2/3", joined_inf)
+        joined_ctx = " ".join(d["context"])
+        self.assertIn("周六（周末）", joined_ctx)
+        self.assertIn("活动范围：深圳·家 → 深圳·公司", joined_ctx)
+        self.assertIn("健康、位置、使用数据齐全", joined_ctx)
+        joined_pat = " ".join(d["patterns"])
+        self.assertIn("近 2 天平均睡眠", joined_pat)
+        self.assertIn("今天多 40 分钟", joined_pat)
+        self.assertIn("07:10 起床", joined_pat)
+        self.assertIn("深圳·家", joined_pat)
+
+    def test_digest_empty_day(self):
+        d = pfc_hub._timeline_digest("2026-12-19", {}, [], [])
+        self.assertEqual(d["headline"], "当天暂无事件记录。")
+        self.assertEqual(d["states"], [])
+        self.assertEqual(d["blocks"], [])
+        self.assertIn("暂不足以判断", " ".join(d["inferences"]))
+        self.assertIn("连续记录 3 天后", " ".join(d["patterns"]))
+        self.assertEqual(d["context"], ["周六（周末）"], "无数据源时不应堆叠缺失数据说明")
+
+    def test_digest_stay_text_has_no_duplicate_prefix(self):
+        day = "2026-12-19"
+        items = [{"kind": "stay", "title": "深圳湾·公司", "start": f"{day}T09:00:00+08:00", "end": f"{day}T12:00:00+08:00", "duration_minutes": 180}]
+        d = pfc_hub._timeline_digest(day, {"stay_minutes": 180}, items, [])
+        text = d["blocks"][0]["text"]
+        self.assertIn("主要在深圳湾·公司停留", text)
+        self.assertNotIn("主要在在", text)
+        self.assertIn("上午主要在深圳湾·公司停留", d["headline"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -7,6 +7,7 @@ import {
   tracePathFor,
   writeTraceArchive,
   type TimelineData,
+  type TimelineDigest,
   type TimelineGap,
   type TimelineItem,
   type TimelineSummary,
@@ -59,8 +60,8 @@ import { initialMapState, renderTraceMap, type MapViewState } from './pfc-trace-
 import { emptyMapTrace, type MapTrace } from '../core/map-trace';
 
 const FILTER_DEFS: { id: string; label: string }[] = [
+  { id: 'summary', label: '摘要' },
   { id: 'all', label: '全部' },
-  { id: 'important', label: '重要' },
   { id: 'trip', label: '行程' },
   { id: 'voice', label: '录音' },
   { id: 'task', label: '任务' },
@@ -194,6 +195,7 @@ interface HealthUiState {
   busy: boolean;
   qr: { loginId: string; png: string; expiresAt: string } | null;
   pollTimer: ReturnType<typeof setInterval> | null;
+  modalOpen: boolean;
 }
 
 function initialHealthState(): HealthUiState {
@@ -209,6 +211,7 @@ function initialHealthState(): HealthUiState {
     busy: false,
     qr: null,
     pollTimer: null,
+    modalOpen: false,
   };
 }
 
@@ -222,7 +225,6 @@ interface TimelineState {
   offlineReason: string;
   refreshError: string;
   filter: string;
-  privacy: boolean;
   archiveText: string;
   ai: AiUiState;
   agent: AgentUiState;
@@ -316,8 +318,7 @@ export class PfcTimelinePanel {
       error: '',
       offlineReason: '',
       refreshError: '',
-      filter: 'all',
-      privacy: false,
+      filter: 'summary',
       archiveText: '',
       ai: initialAiState(),
       agent: initialAgentState(),
@@ -417,33 +418,38 @@ export class PfcTimelinePanel {
     brand.appendChild(mark);
     const brandText = createEl(doc, 'div', { cls: 'pfc-tl-brand__text' });
     brandText.appendChild(createEl(doc, 'h2', { cls: 'pfc-tl-brand__title', text: '行程时间轴' }));
-    brandText.appendChild(createEl(doc, 'p', { cls: 'pfc-tl-brand__sub', text: '我的一天 · 睡眠 / 位置 / 设备 / 录音 / 待办' }));
     brand.appendChild(brandText);
     header.appendChild(brand);
 
     const actions = createEl(doc, 'div', { cls: 'pfc-tl-header__actions' });
+    actions.appendChild(
+      createEl(doc, 'button', {
+        cls: 'pfc-tl-healthbtn',
+        attrs: {
+          type: 'button',
+          'data-action': 'tl-health-open',
+          'data-role': 'tl-health-icon',
+          'aria-label': '小米运动健康',
+          hidden: 'hidden',
+        },
+      }),
+    );
     const status = createEl(doc, 'span', { cls: 'pfc-tl-status', attrs: { 'data-role': 'tl-status' } });
     status.appendChild(createEl(doc, 'i', { cls: 'pfc-tl-status__dot' }));
     status.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-status__text', text: '连接中…' }));
     actions.appendChild(status);
-    const privacyBtn = createEl(doc, 'button', {
-      cls: 'pfc-tl-btn',
-      text: '隐私模式',
-      attrs: { type: 'button', 'data-action': 'tl-privacy', title: '隐藏地点、转写与通知摘要' },
-    });
-    actions.appendChild(privacyBtn);
     actions.appendChild(
       createEl(doc, 'button', {
         cls: 'pfc-tl-btn',
         text: '归档到 Vault',
-        attrs: { type: 'button', 'data-action': 'tl-archive', title: '立即写入 PFC/trace/YYYYMMDD.md' },
+        attrs: { type: 'button', 'data-action': 'tl-archive' },
       }),
     );
     actions.appendChild(
       createEl(doc, 'button', {
         cls: 'pfc-tl-btn pfc-tl-btn--primary',
         text: '刷新',
-        attrs: { type: 'button', 'data-action': 'tl-refresh', title: '立即从 Hub 重新聚合' },
+        attrs: { type: 'button', 'data-action': 'tl-refresh' },
       }),
     );
     header.appendChild(actions);
@@ -460,7 +466,6 @@ export class PfcTimelinePanel {
     );
     const dateText = createEl(doc, 'div', { cls: 'pfc-tl-datebar__text' });
     dateText.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-datebar__title', attrs: { 'data-role': 'tl-date-title' } }));
-    dateText.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-datebar__sub', attrs: { 'data-role': 'tl-date-sub' } }));
     nav.appendChild(dateText);
     nav.appendChild(
       createEl(doc, 'button', {
@@ -487,8 +492,6 @@ export class PfcTimelinePanel {
 
     root.appendChild(createEl(doc, 'section', { cls: 'pfc-tl-onboarding', attrs: { 'data-role': 'tl-onboarding' } }));
 
-    root.appendChild(createEl(doc, 'section', { cls: 'pfc-tl-health', attrs: { 'data-role': 'tl-health' } }));
-
     const summary = createEl(doc, 'section', { cls: 'pfc-tl-summary', attrs: { 'data-role': 'tl-summary' } });
     root.appendChild(summary);
 
@@ -505,7 +508,7 @@ export class PfcTimelinePanel {
     for (const def of FILTER_DEFS) {
       filters.appendChild(
         createEl(doc, 'button', {
-          cls: `pfc-tl-chip${def.id === 'all' ? ' is-active' : ''}`,
+          cls: `pfc-tl-chip${def.id === 'summary' ? ' is-active' : ''}`,
           text: def.label,
           attrs: { type: 'button', 'data-action': 'tl-filter', 'data-filter': def.id },
         }),
@@ -550,17 +553,18 @@ export class PfcTimelinePanel {
     side.appendChild(gapPanel);
 
     const archivePanel = createEl(doc, 'div', { cls: 'pfc-tl-panel pfc-tl-panel--archive' });
-    archivePanel.appendChild(createEl(doc, 'h3', { text: '归档与隐私' }));
+    archivePanel.appendChild(createEl(doc, 'h3', { text: '归档' }));
     archivePanel.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-archive', attrs: { 'data-role': 'tl-archive-info' } }));
     side.appendChild(archivePanel);
     body.appendChild(side);
     root.appendChild(body);
 
-    const footer = createEl(doc, 'footer', { cls: 'pfc-tl-footer' });
-    footer.appendChild(createEl(doc, 'span', { text: 'PFC 行程时间轴 · 15 分钟自动刷新 · Vault 只写 PFC/trace 归档' }));
-    const apiText = createEl(doc, 'span', { attrs: { 'data-role': 'tl-api' } });
-    footer.appendChild(apiText);
-    root.appendChild(footer);
+    const modal = createEl(doc, 'div', {
+      cls: 'pfc-tl-health-modal',
+      attrs: { 'data-role': 'tl-health-modal', 'data-action': 'tl-health-close', hidden: 'hidden' },
+    });
+    modal.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health-dialog', attrs: { 'data-role': 'tl-health-dialog' } }));
+    root.appendChild(modal);
 
     host.appendChild(root);
   }
@@ -648,7 +652,7 @@ export class PfcTimelinePanel {
     const sameDay = previousDate === date;
     this.state.date = date;
     // 自动刷新时不打断用户当前筛选，也不闪回骨架屏；只有切换日期/首次加载才清筛选。
-    if (initial || !sameDay) this.state.filter = 'all';
+    if (initial || !sameDay) this.state.filter = 'summary';
     this.state.loading = true;
     this.state.error = '';
     this.state.offlineReason = '';
@@ -754,7 +758,7 @@ export class PfcTimelinePanel {
       };
       this.state.source = 'archive';
       this.state.facts = parsed.facts;
-      this.state.filter = 'all';
+      this.state.filter = 'summary';
       this.state.loading = false;
       this.state.error = '';
       this.state.refreshError = '';
@@ -847,9 +851,12 @@ export class PfcTimelinePanel {
       void this.loadDate(this.state.date, false, true);
       return;
     }
-    if (action === 'tl-privacy') {
-      this.state.privacy = !this.state.privacy;
-      this.render();
+    if (action === 'tl-health-open') {
+      void this.openHealthModal();
+      return;
+    }
+    if (action === 'tl-health-close') {
+      this.closeHealthModal();
       return;
     }
     if (action === 'tl-archive') {
@@ -1635,7 +1642,7 @@ export class PfcTimelinePanel {
     }));
     details.appendChild(createEl(doc, 'div', {
       cls: 'pfc-tl-muted pfc-tl-agent-external-hint',
-      text: '签发专用 Agent 令牌并复制定时任务指令，豆包工作 / WorkBuddy 等即可读取 PFC 上下文并提交待办提案；它们不能替你决策，也不能直接写 Vault。',
+      text: '签发令牌后，豆包工作 / WorkBuddy 可定时读取上下文并提交待办提案。',
     }));
     const createRow = createEl(doc, 'div', { cls: 'pfc-tl-agent-external-row' });
     const nameInput = createEl(doc, 'input', {
@@ -1691,7 +1698,7 @@ export class PfcTimelinePanel {
       copyRow.appendChild(copyBtn);
       copyRow.appendChild(createEl(doc, 'span', {
         cls: 'pfc-tl-muted pfc-tl-agent-external-hint',
-        text: '粘贴到豆包工作 / WorkBuddy 的定时任务提示词中（建议每天 06:30）。',
+        text: '粘贴到定时任务提示词（建议每天 06:30）。',
       }));
       details.appendChild(copyRow);
     }
@@ -1769,7 +1776,7 @@ export class PfcTimelinePanel {
       } else {
         let statusText = '';
         if (!info.enabled || !info.schedule.enabled) {
-          statusText = '自动生成今日安排已关闭（仍可手动生成）';
+          statusText = '自动生成今日安排已关闭';
         } else if (info.today_run) {
           statusText = `每天 ${info.schedule.label} 自动生成今日安排 · 今日已自动生成 ${info.today_run.created} 条`;
         } else {
@@ -1813,7 +1820,7 @@ export class PfcTimelinePanel {
           ? '离线归档模式'
           : agent.status === 'loading'
             ? '读取中…'
-            : `待确认 ${visiblePending} 条 · 来自服务端 Agent 与规则草案`;
+            : `待确认 ${visiblePending} 条`;
     }
     const actions = createEl(doc, 'div', { cls: 'pfc-tl-ai-actions' });
     const refreshBtn = createEl(doc, 'button', {
@@ -1857,7 +1864,7 @@ export class PfcTimelinePanel {
         cls: 'pfc-tl-muted',
         text: agent.status === 'error'
           ? '暂时无法读取 Agent 建议，可点“刷新”重试。'
-          : '暂无待确认的 Agent 提案。可点“生成今日安排”让规则先给一版；外部 Agent 或定时任务也能通过 Hub API 提交提案。',
+          : '暂无待确认的提案。',
       }));
     }
     const tasks = this.services.taskStore.snapshot?.().tasks ?? [];
@@ -1977,10 +1984,6 @@ export class PfcTimelinePanel {
         body.appendChild(item);
       }
     }
-    body.appendChild(createEl(doc, 'div', {
-      cls: 'pfc-tl-muted pfc-tl-ai-hint',
-      text: 'Agent 只提交提案；接受后由插件写入 Markdown，若任务在提案生成后已被修改会先拦截并让你确认；最近已应用的改期/优先级可在任务未被再次修改时一键撤销。',
-    }));
     body.appendChild(this.buildExternalAgentSection(doc));
   }
 
@@ -2017,7 +2020,7 @@ export class PfcTimelinePanel {
 
     if (!settings.aiEnabled) {
       if (meta) meta.textContent = '未启用';
-      body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-hint', text: '按需 AI 默认关闭。到“设置 → 按需 AI”开启并配置接口后，才会生成提案；不开启时本页只展示确定性摘要。' }));
+      body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-ai-hint', text: '按需 AI 默认关闭；到“设置 → 按需 AI”开启。' }));
       return;
     }
     if (meta) {
@@ -2177,56 +2180,189 @@ export class PfcTimelinePanel {
     }
   }
 
-  private mask(item: TimelineItem): TimelineItem {
-    if (!this.state.privacy) return item;
-    if (item.kind === 'stay' || item.kind === 'trip') {
-      return { ...item, title: '地点已隐藏', summary: '已开启隐私模式' };
-    }
-    if (item.kind === 'voice') return { ...item, summary: '转写摘要已隐藏（隐私模式）' };
-    if (item.kind === 'notification') return { ...item, summary: '消息摘要已隐藏（隐私模式）', details: undefined };
-    if (item.kind === 'browser_highlight' || item.kind === 'window_focus') {
-      return { ...item, summary: '内容已隐藏（隐私模式）', details: undefined };
-    }
-    return item;
+  private itemMinutes(item: TimelineItem): number {
+    if (typeof item.duration_minutes === 'number' && item.duration_minutes > 0) return Math.round(item.duration_minutes);
+    const start = Date.parse(item.start || '');
+    const end = Date.parse(item.end || '');
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) return Math.max(1, Math.round((end - start) / 60000));
+    return Math.max(0, Math.round(Number(item.duration_minutes) || 0));
   }
 
-  /** Build the human-readable day brief; works for new Hub payloads and old archives. */
-  private timelineBrief(tl: TimelineData): { headline: string; rows: { label: string; text: string }[] } {
-    const s: TimelineSummary = tl.summary ?? {};
-    if (this.state.privacy) {
-      return { headline: '已开启隐私模式：地点、窗口与消息内容已隐藏，仅保留时间结构与统计。', rows: [] };
+  private activityOf(item: TimelineItem): { label: string; detail: string; minutes: number } {
+    const title = String(item.title || '');
+    const detail = title.includes(' · ') ? title.split(' · ').slice(1).join(' · ') : title;
+    const minutes = this.itemMinutes(item);
+    switch (item.kind) {
+      case 'sleep':
+        return { label: '睡眠', detail, minutes };
+      case 'stay':
+        return { label: ['家', '宿舍', '住处', '酒店'].includes(detail) ? '居家停留' : `在${detail}停留`, detail, minutes };
+      case 'trip':
+        return { label: '外出/通勤', detail: detail || title, minutes };
+      case 'window_focus':
+        return { label: title.startsWith('手机') ? '手机使用' : '电脑使用', detail: detail || title, minutes };
+      case 'browser_highlight':
+        return { label: '浏览网页', detail, minutes };
+      case 'reading':
+        return { label: '阅读', detail, minutes };
+      case 'workout':
+        return { label: '运动', detail, minutes };
+      case 'voice':
+        return { label: '录音记录', detail, minutes: 0 };
+      case 'task':
+        return { label: '处理待办', detail, minutes: 0 };
+      case 'calendar':
+        return { label: '日程', detail, minutes: 0 };
+      case 'notification':
+        return { label: '消息通知', detail, minutes: 0 };
+      case 'ai_doc':
+        return { label: 'AI 对话', detail, minutes: 0 };
+      default:
+        return { label: '活动', detail, minutes };
     }
-    const rows: { label: string; text: string }[] = [];
-    if (typeof s.headline === 'string' && s.headline.trim()) {
-      if (Array.isArray(s.overview)) {
-        for (const row of s.overview) {
-          if (row && typeof row.label === 'string' && typeof row.text === 'string' && row.text.trim()) {
-            rows.push({ label: row.label, text: row.text });
-          }
+  }
+
+  private buildLocalDigest(tl: TimelineData): TimelineDigest {
+    const s: TimelineSummary = tl.summary ?? {};
+    const ordered = [...(tl.items ?? [])].sort((a, b) => String(a.start || '').localeCompare(String(b.start || '')));
+    const sleepItem = ordered.find((it) => it.kind === 'sleep');
+    const nonSleep = ordered.filter((it) => it.kind !== 'sleep');
+    const states: { label: string; value: string }[] = [];
+    if (sleepItem) {
+      states.push({ label: '起床', value: hhmm(sleepItem.end || '') });
+      states.push({ label: '入睡', value: hhmm(sleepItem.start || '') });
+    } else if (s.sleep_minutes) {
+      states.push({ label: '睡眠', value: fmtDur(s.sleep_minutes) });
+    }
+    const rawContrib: [string, number][] = [
+      ['电脑使用', s.pc_minutes ?? 0],
+      ['手机使用', s.phone_minutes ?? 0],
+      ['外出/通勤', s.trip_minutes ?? 0],
+      ['阅读', s.reading_minutes ?? 0],
+      ['运动', s.workout_minutes ?? 0],
+      ['固定场所停留', s.stay_minutes ?? 0],
+    ];
+    const contrib = rawContrib.filter(([, n]) => n > 0);
+    if (contrib.length > 0) {
+      contrib.sort((a, b) => b[1] - a[1]);
+      states.push({ label: '主要状态', value: `${contrib[0][0]} ${fmtDur(contrib[0][1])}` });
+    } else if (nonSleep.length > 0) {
+      states.push({ label: '主要状态', value: this.activityOf(nonSleep[0]).label });
+    }
+    const lastItem = [...nonSleep].reverse().find((it) => it.kind !== 'notification');
+    if (lastItem) {
+      const act = this.activityOf(lastItem);
+      states.push({ label: '末次状态', value: act.detail && act.detail !== act.label ? `${act.label} · ${act.detail}` : act.label });
+    }
+
+    const windows: [string, number, number][] = [
+      ['凌晨', 0, 6],
+      ['上午', 6, 12],
+      ['下午', 12, 18],
+      ['晚上', 18, 24],
+    ];
+    const blocks: { period: string; range: string; label: string; text: string }[] = [];
+    for (const [period, startH, endH] of windows) {
+      const bucket = nonSleep.filter((it) => {
+        const d = new Date(it.start || '');
+        const hour = Number.isNaN(d.getTime()) ? Number(String(it.start || '').slice(11, 13)) : d.getHours();
+        return hour >= startH && hour < endH;
+      });
+      if (bucket.length === 0) continue;
+      const totals = new Map<string, number>();
+      const details = new Map<string, Map<string, number>>();
+      for (const it of bucket) {
+        const act = this.activityOf(it);
+        totals.set(act.label, (totals.get(act.label) ?? 0) + act.minutes);
+        if (act.detail) {
+          const inner = details.get(act.label) ?? new Map<string, number>();
+          inner.set(act.detail, (inner.get(act.detail) ?? 0) + Math.max(act.minutes, 1));
+          details.set(act.label, inner);
         }
       }
-      return { headline: s.headline.trim(), rows };
+      const topLabel = [...totals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? '活动';
+      const topMinutes = totals.get(topLabel) ?? 0;
+      const topText = topMinutes > 0 && topLabel !== '处理待办' && topLabel !== '录音记录'
+        ? `${topLabel.startsWith('在') ? '主要' : '主要在'}${topLabel}${topLabel === '电脑使用' || topLabel === '手机使用' ? ` ${fmtDur(topMinutes)}` : ''}`
+        : `以${topLabel}为主（${bucket.length} 条）`;
+      const startDates = bucket.map((it) => Date.parse(it.start || '')).filter(Number.isFinite);
+      const endDates = bucket.map((it) => Date.parse(it.end || it.start || '')).filter(Number.isFinite);
+      const range = startDates.length && endDates.length
+        ? `${hhmm(new Date(Math.min(...startDates)).toISOString())}–${hhmm(new Date(Math.max(...endDates)).toISOString())}`
+        : '';
+      blocks.push({ period, range, label: topLabel, text: topText });
     }
-    // Older archived payload: derive a concise overview from summary fields.
-    if (s.sleep_minutes !== null && s.sleep_minutes !== undefined) rows.push({ label: '睡眠', text: `睡眠 ${fmtDur(s.sleep_minutes)}` });
+
+    const inferences: string[] = [];
+    const pcMin = s.pc_minutes ?? 0;
+    const phoneMin = s.phone_minutes ?? 0;
+    if (pcMin >= 30 || phoneMin >= 30) {
+      if (pcMin >= phoneMin) inferences.push(`电脑使用 ${fmtDur(pcMin)}，推断以桌面工作/学习为主。`);
+      else inferences.push(`手机使用 ${fmtDur(phoneMin)}，推断以移动端沟通或碎片浏览为主。`);
+    }
+    const places = s.places_visited ?? [];
+    if (places.length >= 2 || (s.trip_minutes ?? 0) >= 20) {
+      const modes = (s.trip_modes ?? []).length ? `（${(s.trip_modes ?? []).join('、')}）` : '';
+      inferences.push(`${(s.first_place || '起点')} → ${(s.last_place || '终点')}，出行 ${fmtDur(s.trip_minutes ?? 0)}${modes}，推断当天有通勤或外出安排。`);
+    } else if (places.length === 1 && (s.stay_minutes ?? 0) >= 120) {
+      inferences.push(`主要停留在 ${places[0]}，推断以固定场所活动为主。`);
+    }
+    if (s.tasks_total !== null && s.tasks_total !== undefined && s.tasks_total > 0) {
+      inferences.push(`待办完成 ${s.tasks_done ?? 0}/${s.tasks_total}，推断当天有计划执行记录。`);
+    }
+    if (inferences.length === 0) inferences.push('当天记录较少，暂不足以判断稳定行为模式。');
+
+    const context: string[] = [];
     if (s.first_place || s.last_place) {
-      rows.push({
-        label: '行程',
-        text: `${s.first_place || '无数据'} → ${s.last_place || '无数据'} · 停留 ${fmtDur(s.stay_minutes ?? 0)} · 出行 ${fmtDur(s.trip_minutes ?? 0)}`,
-      });
+      context.push(`活动范围：${s.first_place || '未知'} → ${s.last_place || '未知'}${places.length ? `（${places.length} 个地点）` : ''}`);
     }
-    if ((s.pc_minutes ?? 0) + (s.phone_minutes ?? 0) > 0) {
-      rows.push({ label: '屏幕', text: `电脑 ${fmtDur(s.pc_minutes ?? 0)} · 手机 ${fmtDur(s.phone_minutes ?? 0)}` });
+    const sources = s.sources ?? {};
+    const missing = [
+      sources.health === 'ok' ? '' : '健康',
+      sources.location === 'ok' ? '' : '位置',
+      sources.usage === 'ok' ? '' : '使用',
+    ].filter(Boolean);
+    if (missing.length && Object.keys(sources).length) context.push(`缺少${missing.join('、')}数据，判断仅基于已有记录。`);
+
+    const headline = typeof s.headline === 'string' && s.headline.trim()
+      ? s.headline.trim()
+      : (states.length ? states.map((x) => `${x.label}${x.value}`).join('，') + '。' : '');
+    return {
+      version: 1,
+      headline,
+      states,
+      blocks,
+      inferences,
+      context,
+      patterns: ['暂无长期规律数据。'],
+    };
+  }
+
+  private resolveDigest(tl: TimelineData): TimelineDigest {
+    const raw = tl.summary?.digest;
+    if (raw && typeof raw === 'object') {
+      const strList = (value: unknown): string[] => Array.isArray(value)
+        ? value.filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+        : [];
+      const states = Array.isArray(raw.states)
+        ? raw.states.filter((x): x is { label: string; value: string } =>
+          Boolean(x && typeof x.label === 'string' && typeof x.value === 'string'))
+        : [];
+      const blocks = Array.isArray(raw.blocks)
+        ? raw.blocks.filter((x): x is { period: string; range?: string; label?: string; text: string } =>
+          Boolean(x && typeof x.period === 'string' && typeof x.text === 'string'))
+        : [];
+      return {
+        version: raw.version ?? 1,
+        headline: typeof raw.headline === 'string' ? raw.headline : '',
+        states,
+        blocks,
+        inferences: strList(raw.inferences),
+        context: strList(raw.context),
+        patterns: strList(raw.patterns),
+      };
     }
-    if (s.tasks_total !== null && s.tasks_total !== undefined) {
-      rows.push({ label: '待办', text: `完成 ${s.tasks_done ?? 0}/${s.tasks_total}` });
-    }
-    if ((s.workout_minutes ?? 0) + (s.reading_minutes ?? 0) > 0) {
-      rows.push({ label: '健康', text: `运动 ${fmtDur(s.workout_minutes ?? 0)} · 阅读 ${fmtDur(s.reading_minutes ?? 0)}` });
-    }
-    if ((s.voice_count ?? 0) > 0) rows.push({ label: '语音', text: `${s.voice_count} 条记录` });
-    if (rows.length === 0) return { headline: '', rows: [] };
-    return { headline: rows.slice(0, 4).map((r) => r.text).join(' · ') + '。', rows };
+    return this.buildLocalDigest(tl);
   }
 
   private render(): void {
@@ -2257,29 +2393,16 @@ export class PfcTimelinePanel {
     }
     // date header
     this.setText('tl-date-title', isToday ? `今天 · ${fmtDate(this.state.date)}` : fmtDate(this.state.date));
-    this.setText(
-      'tl-date-sub',
-      `${this.state.date}${isToday ? ' · 每 15 分钟自动刷新' : ' · 历史日期'}${this.state.source === 'archive' ? ' · 来自 PFC/trace 归档' : ''}`,
-    );
-    this.setText('tl-generated', tl ? `数据截至 ${hhmm(tl.generated_at)}` : '');
+    this.setText('tl-generated', tl ? `截至 ${hhmm(tl.generated_at)}` : '');
     this.setText(
       'tl-next-refresh',
-      tl && this.state.source === 'hub'
-        ? isToday && tl.next_refresh_at
-          ? `下次更新 ${hhmm(tl.next_refresh_at)}`
-          : '历史日期不自动刷新'
+      tl && this.state.source === 'hub' && isToday && tl.next_refresh_at
+        ? `下次 ${hhmm(tl.next_refresh_at)}`
         : '',
     );
-    const apiText = this.q('tl-api');
-    if (apiText) apiText.textContent = this.state.source === 'hub' ? `API ${settings.hubUrl}` : '';
-    const privacyBtn = this.root.querySelector<HTMLElement>('[data-action="tl-privacy"]');
-    if (privacyBtn) {
-      privacyBtn.classList.toggle('is-active', this.state.privacy);
-      privacyBtn.textContent = this.state.privacy ? '隐私模式 · 开' : '隐私模式';
-    }
 
     this.updateBanner();
-    this.renderHealthBar();
+    this.renderHealthUi();
     this.renderMap();
 
     this.renderSummary(tl);
@@ -2363,7 +2486,6 @@ export class PfcTimelinePanel {
     const box = this.root?.querySelector<HTMLElement>('[data-role="tl-map"]');
     if (!box) return;
     renderTraceMap(box.ownerDocument, box, this.state.map, {
-      privacy: this.state.privacy,
       available: this.state.source === 'hub',
       hhmm: (iso) => (iso ? hhmm(iso) : '--:--'),
     });
@@ -2388,101 +2510,103 @@ export class PfcTimelinePanel {
     this.renderMap();
   }
 
-  private renderHealthBar(): void {
-    const box = this.q('tl-health');
-    if (!box) return;
+  private renderHealthUi(): void {
+    this.renderHealthIcon();
+    this.renderHealthModal();
+  }
+
+  private renderHealthIcon(): void {
+    const btn = this.q('tl-health-icon');
+    if (!btn) return;
     const settings = this.settings();
+    clearNode(btn);
+    btn.classList.remove('is-ok', 'is-off', 'is-warn', 'is-unknown');
     if (!settings.hubUrl || !settings.hubToken) {
-      clearNode(box);
-      box.classList.remove('is-connected');
+      btn.hidden = true;
       return;
     }
-    const doc = box.ownerDocument;
+    btn.hidden = false;
+    const doc = btn.ownerDocument;
     const h = this.state.health;
-    clearNode(box);
-    const row = createEl(doc, 'div', { cls: 'pfc-tl-health__row' });
+    const tone = !h.loaded ? 'unknown' : (h.error || !h.configured) ? (h.error ? 'warn' : 'off') : 'ok';
+    btn.classList.add(`is-${tone}`);
+    const disconnected = h.loaded && (!h.configured || Boolean(h.error));
+    btn.title = h.loaded
+      ? (disconnected ? '小米运动健康 · 断联' : '小米运动健康 · 已连接')
+      : '小米运动健康';
+    btn.appendChild(createIcon(doc, 'heart-pulse'));
+    btn.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-healthbtn__dot' }));
+    if (disconnected) {
+      btn.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-healthbtn__label', text: '断联' }));
+    }
+  }
 
-    const icon = createEl(doc, 'div', { cls: 'pfc-tl-health__icon' });
-    icon.appendChild(createIcon(doc, 'heart-pulse'));
-    row.appendChild(icon);
+  private renderHealthModal(): void {
+    const modal = this.q('tl-health-modal');
+    const dialog = this.q('tl-health-dialog');
+    if (!modal || !dialog) return;
+    const doc = modal.ownerDocument;
+    const h = this.state.health;
+    modal.hidden = !h.modalOpen;
+    clearNode(dialog);
+    if (!h.modalOpen) return;
 
-    const text = createEl(doc, 'div', { cls: 'pfc-tl-health__text' });
-    const titleLine = createEl(doc, 'div', { cls: 'pfc-tl-health__title-line' });
-    titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-health__title', text: '小米健康' }));
+    const head = createEl(doc, 'div', { cls: 'pfc-tl-health-dialog__head' });
+    head.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health-dialog__title', text: '小米运动健康' }));
+    const close = createEl(doc, 'button', {
+      cls: 'pfc-tl-iconbtn',
+      attrs: { type: 'button', 'data-action': 'tl-health-close', 'aria-label': '关闭' },
+    });
+    close.appendChild(createIcon(doc, 'x'));
+    head.appendChild(close);
+    dialog.appendChild(head);
+
     let tone = 'unknown';
     let badge = '检查中';
-    if (h.error) {
-      tone = 'warn';
-      badge = '不可用';
-    } else if (h.loaded && h.configured) {
+    if (h.loaded && h.configured && !h.error) {
       tone = 'ok';
       badge = '已连接';
-    } else if (h.loaded && h.available) {
-      tone = 'off';
-      badge = '未连接';
-    } else if (h.loaded) {
+    } else if (h.loaded && h.error) {
       tone = 'warn';
-      badge = '服务器未启用';
+      badge = '断联';
+    } else if (h.loaded) {
+      tone = 'off';
+      badge = '断联';
     }
-    titleLine.appendChild(createEl(doc, 'span', { cls: `pfc-tl-health__badge is-${tone}`, text: badge }));
-    text.appendChild(titleLine);
-
-    let sub = '';
-    if (h.error) sub = h.error;
-    else if (!h.loaded) sub = '正在从 Hub 读取数据源状态…';
-    else if (h.configured) sub = `睡眠与运动同步自小米云端${h.lastSyncAt ? ` · 上次同步 ${hhmm(h.lastSyncAt)}` : ''}${h.detail ? ` · ${h.detail}` : ''}`;
-    else if (h.available) sub = '扫码一次即可自动同步睡眠/步数/运动（服务器每 15 分钟拉取）';
-    else sub = 'Hub 未安装 mifit 适配器，健康数据暂不可用';
-    if (h.notice) sub = h.notice;
-    text.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health__sub', text: sub }));
-    row.appendChild(text);
-
-    const actions = createEl(doc, 'div', { cls: 'pfc-tl-health__actions' });
-    if (h.loaded && h.configured) {
-      actions.appendChild(
-        createEl(doc, 'button', {
-          cls: 'pfc-tl-btn pfc-tl-btn--sm',
-          text: h.busy ? '同步中…' : '立即同步',
-          attrs: { type: 'button', 'data-action': 'tl-health-sync', title: '立即拉取最近 3 天睡眠与运动' },
-        }),
-      );
-      actions.appendChild(
-        createEl(doc, 'button', {
-          cls: 'pfc-tl-btn pfc-tl-btn--sm',
-          text: '重新连接',
-          attrs: { type: 'button', 'data-action': 'tl-health-connect', title: '重新扫码登录小米账号' },
-        }),
-      );
-    } else if (h.loaded && h.available) {
-      actions.appendChild(
-        createEl(doc, 'button', {
-          cls: 'pfc-tl-btn pfc-tl-btn--primary pfc-tl-btn--sm',
-          text: h.busy ? '正在生成二维码…' : '连接小米健康',
-          attrs: { type: 'button', 'data-action': 'tl-health-connect' },
-        }),
-      );
+    const status = createEl(doc, 'div', { cls: 'pfc-tl-health-dialog__status' });
+    status.appendChild(createEl(doc, 'span', { cls: `pfc-tl-health__badge is-${tone}`, text: badge }));
+    if (h.loaded && h.configured && h.lastSyncAt) {
+      status.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-health-dialog__meta', text: `上次同步 ${hhmm(h.lastSyncAt)}` }));
     }
-    row.appendChild(actions);
-    box.appendChild(row);
+    dialog.appendChild(status);
+
+    if (h.error) {
+      dialog.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health-dialog__msg is-error', text: h.error }));
+    } else if (h.notice) {
+      dialog.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health-dialog__msg', text: h.notice }));
+    } else if (h.loaded && !h.configured && !h.available) {
+      dialog.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health-dialog__msg', text: '服务器未启用小米健康适配器，暂无法连接。' }));
+    }
 
     if (h.qr) {
       const qrRow = createEl(doc, 'div', { cls: 'pfc-tl-health__qr' });
-      const img = createEl(doc, 'img', {
-        cls: 'pfc-tl-health__qr-img',
-        attrs: {
-          src: `data:image/png;base64,${h.qr.png}`,
-          alt: '小米账号登录二维码',
-          width: '164',
-          height: '164',
-        },
-      });
-      qrRow.appendChild(img);
+      qrRow.appendChild(
+        createEl(doc, 'img', {
+          cls: 'pfc-tl-health__qr-img',
+          attrs: {
+            src: `data:image/png;base64,${h.qr.png}`,
+            alt: '小米账号登录二维码',
+            width: '164',
+            height: '164',
+          },
+        }),
+      );
       const side = createEl(doc, 'div', { cls: 'pfc-tl-health__qr-side' });
       side.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health__qr-title', text: '用手机扫码登录' }));
       side.appendChild(
         createEl(doc, 'div', {
           cls: 'pfc-tl-health__hint',
-          text: '打开「小米运动健康」或「小米账号」App 扫一扫并确认；二维码 5 分钟内有效。',
+          text: '打开「小米运动健康」或「小米账号」App 扫一扫',
         }),
       );
       side.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-health__hint', text: `有效期至 ${hhmm(h.qr.expiresAt)}` }));
@@ -2494,9 +2618,59 @@ export class PfcTimelinePanel {
         }),
       );
       qrRow.appendChild(side);
-      box.appendChild(qrRow);
+      dialog.appendChild(qrRow);
     }
-    box.classList.toggle('is-connected', Boolean(h.loaded && h.configured));
+
+    const actions = createEl(doc, 'div', { cls: 'pfc-tl-health-dialog__actions' });
+    if (h.qr) {
+      // QR panel already carries its own cancel action.
+    } else if (h.loaded && h.configured) {
+      actions.appendChild(
+        createEl(doc, 'button', {
+          cls: 'pfc-tl-btn pfc-tl-btn--primary pfc-tl-btn--sm',
+          text: h.busy ? '同步中…' : '立即同步',
+          attrs: { type: 'button', 'data-action': 'tl-health-sync' },
+        }),
+      );
+      actions.appendChild(
+        createEl(doc, 'button', {
+          cls: 'pfc-tl-btn pfc-tl-btn--sm',
+          text: '重新连接',
+          attrs: { type: 'button', 'data-action': 'tl-health-connect' },
+        }),
+      );
+    } else if (h.loaded && h.available) {
+      actions.appendChild(
+        createEl(doc, 'button', {
+          cls: 'pfc-tl-btn pfc-tl-btn--primary pfc-tl-btn--sm',
+          text: h.busy ? '正在生成二维码…' : '连接小米运动健康',
+          attrs: { type: 'button', 'data-action': 'tl-health-connect' },
+        }),
+      );
+    }
+    if (actions.childNodes.length > 0) dialog.appendChild(actions);
+  }
+
+  private async openHealthModal(): Promise<void> {
+    const settings = this.settings();
+    if (!settings.hubUrl || !settings.hubToken) return;
+    this.state.health = { ...this.state.health, modalOpen: true, error: '', notice: '' };
+    this.renderHealthUi();
+    if (!this.state.health.loaded) await this.refreshHealthSource();
+    const h = this.state.health;
+    if (!h.modalOpen || h.busy || h.qr) return;
+    if (h.loaded && !h.configured && h.available) {
+      await this.connectXiaomi();
+    } else if (h.loaded && !h.configured && !h.available) {
+      this.state.health = { ...this.state.health, error: '服务器未启用小米健康适配器，暂无法连接。' };
+      this.renderHealthUi();
+    }
+  }
+
+  private closeHealthModal(): void {
+    if (!this.state.health.modalOpen) return;
+    this.state.health = { ...this.state.health, modalOpen: false };
+    this.renderHealthUi();
   }
 
   private async refreshHealthSource(): Promise<void> {
@@ -2524,7 +2698,7 @@ export class PfcTimelinePanel {
         error: `读取数据源失败：${err instanceof Error ? err.message : String(err)}`,
       };
     }
-    this.renderHealthBar();
+    this.renderHealthUi();
   }
 
   private clearHealthTimer(): void {
@@ -2535,14 +2709,15 @@ export class PfcTimelinePanel {
   }
 
   private async connectXiaomi(): Promise<void> {
+    if (this.state.health.busy) return;
     const settings = this.settings();
     if (!settings.hubUrl || !settings.hubToken) {
       this.state.health = { ...this.state.health, error: '未配置 Hub 地址或设备 Token' };
-      this.renderHealthBar();
+      this.renderHealthUi();
       return;
     }
-    this.state.health = { ...this.state.health, busy: true, error: '', notice: '' };
-    this.renderHealthBar();
+    this.state.health = { ...this.state.health, busy: true, error: '', notice: '', qr: null };
+    this.renderHealthUi();
     try {
       const session = await startXiaomiLogin(settings.hubUrl, settings.hubToken);
       if (!session.qr_png_base64) throw new Error('Hub 没有返回二维码');
@@ -2554,14 +2729,14 @@ export class PfcTimelinePanel {
         qr: { loginId: session.login_id, png: session.qr_png_base64, expiresAt: session.expires_at },
         pollTimer: setInterval(() => void this.pollXiaomi(session.login_id), 3000),
       };
-      this.renderHealthBar();
+      this.renderHealthUi();
     } catch (err) {
       this.state.health = {
         ...this.state.health,
         busy: false,
         error: `发起登录失败：${err instanceof Error ? err.message : String(err)}`,
       };
-      this.renderHealthBar();
+      this.renderHealthUi();
     }
   }
 
@@ -2575,28 +2750,29 @@ export class PfcTimelinePanel {
       this.clearHealthTimer();
       if (session.status === 'success') {
         this.state.health = { ...this.state.health, qr: null, notice: '登录成功，正在拉取最近 3 天数据…' };
-        this.renderHealthBar();
+        this.renderHealthUi();
         await this.refreshHealthSource();
         await this.syncHealthNow();
         return;
       }
       const reason = session.status === 'expired' ? '二维码已过期，请重新生成' : '登录未完成，请重试';
       this.state.health = { ...this.state.health, qr: null, error: reason };
-      this.renderHealthBar();
+      this.renderHealthUi();
     } catch (err) {
       this.state.health = {
         ...this.state.health,
         error: `查询登录状态失败：${err instanceof Error ? err.message : String(err)}`,
       };
-      this.renderHealthBar();
+      this.renderHealthUi();
     }
   }
 
   private async syncHealthNow(): Promise<void> {
+    if (this.state.health.busy) return;
     const settings = this.settings();
     if (!settings.hubUrl || !settings.hubToken) return;
     this.state.health = { ...this.state.health, busy: true, error: '', notice: '' };
-    this.renderHealthBar();
+    this.renderHealthUi();
     try {
       const result = await syncXiaomi(settings.hubUrl, settings.hubToken, 3);
       this.state.health = {
@@ -2613,14 +2789,14 @@ export class PfcTimelinePanel {
         busy: false,
         error: `同步失败：${err instanceof Error ? err.message : String(err)}`,
       };
-      this.renderHealthBar();
+      this.renderHealthUi();
     }
   }
 
   private cancelXiaomi(): void {
     this.clearHealthTimer();
     this.state.health = { ...this.state.health, qr: null, notice: '已取消扫码登录' };
-    this.renderHealthBar();
+    this.renderHealthUi();
   }
 
   private updateBanner(): void {
@@ -2643,86 +2819,53 @@ export class PfcTimelinePanel {
     const doc = box.ownerDocument;
     clearNode(box);
     if (this.state.loading && !tl) {
-      const briefSkeleton = createEl(doc, 'div', { cls: 'pfc-tl-brief is-skeleton' });
-      briefSkeleton.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-brief__eyebrow', text: '今日概览' }));
-      briefSkeleton.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-brief__headline', text: '正在整理今天的行程…' }));
-      box.appendChild(briefSkeleton);
       for (let i = 0; i < 3; i += 1) box.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-card is-skeleton' }));
       return;
     }
     const s: TimelineSummary = tl?.summary ?? {};
-    if (tl) {
-      const brief = this.timelineBrief(tl);
-      if (brief.headline) {
-        const briefEl = createEl(doc, 'section', { cls: 'pfc-tl-brief', attrs: { 'data-role': 'tl-brief' } });
-        const head = createEl(doc, 'div', { cls: 'pfc-tl-brief__head' });
-        head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-brief__eyebrow', text: '今日概览' }));
-        const mergedCount = (tl.items ?? []).filter((i) => (i.occurrences ?? 1) > 1).length;
-        head.appendChild(
-          createEl(doc, 'span', {
-            cls: 'pfc-tl-brief__meta',
-            text: `${(tl.items ?? []).length} 条行程${mergedCount ? ` · ${mergedCount} 条已合并重复采样` : ''}`,
-          }),
-        );
-        briefEl.appendChild(head);
-        briefEl.appendChild(createEl(doc, 'p', { cls: 'pfc-tl-brief__headline', text: brief.headline }));
-        if (brief.rows.length > 0) {
-          const grid = createEl(doc, 'div', { cls: 'pfc-tl-brief__grid' });
-          for (const row of brief.rows) {
-            const item = createEl(doc, 'div', { cls: 'pfc-tl-brief__item' });
-            item.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-brief__label', text: row.label }));
-            item.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-brief__text', text: row.text }));
-            grid.appendChild(item);
-          }
-          briefEl.appendChild(grid);
-        }
-        box.appendChild(briefEl);
-      }
-    }
     const screen = (s.pc_minutes ?? 0) + (s.phone_minutes ?? 0);
-    const placeText = this.state.privacy
-      ? '已隐藏'
-      : s.first_place && s.last_place
-        ? `${s.first_place} → ${s.last_place}`
-        : s.first_place || '无位置数据';
-    const tasksText = s.tasks_total === null || s.tasks_total === undefined
-      ? '无任务数据'
-      : `${s.tasks_done ?? 0} / ${s.tasks_total} 完成`;
+    const placeText = s.first_place && s.last_place
+      ? `${s.first_place} → ${s.last_place}`
+      : s.first_place || s.last_place || '';
+    const sleepItem = (tl?.items ?? []).find((i) => i.kind === 'sleep');
+    const wakeText = sleepItem ? `起床 ${hhmm(sleepItem.end || '')}` : '';
+    const tasksKnown = s.tasks_total !== null && s.tasks_total !== undefined;
+    const tasksText = tasksKnown ? `${s.tasks_done ?? 0} / ${s.tasks_total} 完成` : '无数据';
     const cards: { label: string; value: string; sub: string; accent: string }[] = [
       {
         label: '睡眠',
         value: s.sleep_minutes === null || s.sleep_minutes === undefined ? '无数据' : fmtDur(s.sleep_minutes),
-        sub: '来源：健康',
+        sub: wakeText,
         accent: 'is-blue',
       },
       {
         label: '位置与出行',
         value: fmtDur((s.stay_minutes ?? 0) + (s.trip_minutes ?? 0)),
-        sub: `${placeText} · 出行 ${fmtDur(s.trip_minutes ?? 0)}`,
+        sub: [placeText, `出行 ${fmtDur(s.trip_minutes ?? 0)}`].filter(Boolean).join(' · '),
         accent: 'is-green',
       },
       {
         label: '屏幕使用',
         value: screen ? fmtDur(screen) : '无数据',
-        sub: `电脑 ${fmtDur(s.pc_minutes ?? 0)} · 手机 ${fmtDur(s.phone_minutes ?? 0)}`,
+        sub: screen ? `电脑 ${fmtDur(s.pc_minutes ?? 0)} · 手机 ${fmtDur(s.phone_minutes ?? 0)}` : '',
         accent: 'is-purple',
       },
       {
         label: '录音记录',
         value: `${s.voice_count ?? 0} 条`,
-        sub: `合计 ${fmtDur(s.voice_minutes ?? 0)} · 音频在手机`,
+        sub: s.voice_count ? `合计 ${fmtDur(s.voice_minutes ?? 0)}` : '',
         accent: '',
       },
       {
         label: '待办完成',
         value: tasksText,
-        sub: s.tasks_total ? `完成率 ${Math.round(((s.tasks_done ?? 0) / Math.max(s.tasks_total, 1)) * 100)}%` : '来自插件任务快照',
+        sub: tasksKnown && s.tasks_total ? `完成率 ${Math.round(((s.tasks_done ?? 0) / Math.max(s.tasks_total, 1)) * 100)}%` : '',
         accent: 'is-orange',
       },
       {
         label: '阅读 / 运动',
         value: `${fmtDur(s.reading_minutes ?? 0)} / ${fmtDur(s.workout_minutes ?? 0)}`,
-        sub: '阅读 / 运动',
+        sub: '',
         accent: 'is-green',
       },
     ];
@@ -2730,7 +2873,7 @@ export class PfcTimelinePanel {
       const card = createEl(doc, 'div', { cls: `pfc-tl-card ${c.accent}`.trim() });
       card.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-card__label', text: c.label }));
       card.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-card__value', text: c.value }));
-      card.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-card__sub', text: c.sub }));
+      if (c.sub) card.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-card__sub', text: c.sub }));
       box.appendChild(card);
     }
   }
@@ -2741,40 +2884,46 @@ export class PfcTimelinePanel {
     clearNode(list);
     const all = tl?.items ?? [];
     const items = this.filteredItems(all);
-    this.setText(
-      'tl-count',
-      tl
-        ? `共 ${all.length} 条行程记录${all.some((i) => (i.occurrences ?? 1) > 1) ? '（同类连续采样已合并）' : ''} · 当前显示 ${items.length} 条 · ${this.state.privacy ? '隐私模式已开启' : '按归档口径脱敏（无坐标/完整转写）'}`
-        : '',
-    );
+    const summaryMode = this.state.filter === 'summary';
+    const countText = !tl
+      ? ''
+      : summaryMode
+        ? '今日摘要'
+        : this.state.filter === 'all'
+          ? `共 ${all.length} 条`
+          : `${items.length} 条`;
+    this.setText('tl-count', countText);
     this.root?.querySelectorAll<HTMLElement>('[data-action="tl-filter"]').forEach((chip) => {
       chip.classList.toggle('is-active', chip.dataset.filter === this.state.filter);
     });
     if (this.state.loading && !tl) {
-      list.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-empty', text: '正在加载当天时间轴…' }));
+      list.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-empty', text: '正在加载…' }));
       return;
     }
     if (!tl) {
-      list.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-empty', text: '暂无可显示的时间轴数据。' }));
+      list.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-empty', text: '暂无时间轴数据' }));
+      return;
+    }
+    if (summaryMode) {
+      if (all.length === 0 && !tl.summary?.headline) {
+        list.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-empty', text: '当天暂无事件' }));
+        return;
+      }
+      this.renderDigestView(tl, doc, list);
       return;
     }
     if (all.length === 0) {
-      list.appendChild(
-        createEl(doc, 'div', {
-          cls: 'pfc-tl-empty',
-          text: '当天暂无事件。可等待采集端上报，或点击“最近有数据”查看历史日期。',
-        }),
-      );
+      list.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-empty', text: '当天暂无事件' }));
+      return;
     }
     for (const raw of items) {
-      const item = this.mask(raw);
       const cls = ['window_focus', 'browser_highlight', 'ai_doc'].includes(raw.kind) ? ' is-pc' : '';
       const merged = (raw.occurrences ?? 1) > 1;
       const row = createEl(doc, 'div', {
         cls: `pfc-tl-row${cls}${merged ? ' is-merged' : ''}`,
         attrs: { 'data-kind': raw.kind, 'data-ref': raw.ref || '' },
       });
-      if (raw.details?.length && !this.state.privacy) row.title = raw.details.join(' · ');
+      if (raw.details?.length) row.title = raw.details.join(' · ');
       const time = createEl(doc, 'div', { cls: 'pfc-tl-row__time' });
       time.appendChild(createEl(doc, 'strong', { text: hhmm(raw.start) }));
       if (raw.end && raw.end !== raw.start) time.appendChild(createEl(doc, 'span', { text: hhmm(raw.end) }));
@@ -2784,17 +2933,17 @@ export class PfcTimelinePanel {
       row.appendChild(rail);
       const body = createEl(doc, 'div', { cls: 'pfc-tl-row__body' });
       const titleLine = createEl(doc, 'div', { cls: 'pfc-tl-row__title-line' });
-      titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-row__title', text: item.title }));
-      const kindLabel = raw.kind === 'window_focus' && item.title.startsWith('手机') ? '手机' : KIND_LABEL[raw.kind] || raw.kind;
+      titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-row__title', text: raw.title }));
+      const kindLabel = raw.kind === 'window_focus' && raw.title.startsWith('手机') ? '手机' : KIND_LABEL[raw.kind] || raw.kind;
       titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-kind', text: kindLabel }));
       if (typeof raw.duration_minutes === 'number' && raw.duration_minutes > 0 && !merged) {
         titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-duration', text: fmtDur(raw.duration_minutes) }));
       }
       if (merged) titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-merged', text: `合并 ${raw.occurrences} 段` }));
-      if (raw.important) titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-important', text: '重要' }));
+      if (raw.important) titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-important', text: '重点' }));
       if (raw.confidence === 'low') titleLine.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-confidence', text: '待确认' }));
       body.appendChild(titleLine);
-      body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-row__summary', text: item.summary }));
+      body.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-row__summary', text: raw.summary }));
       row.appendChild(body);
       list.appendChild(row);
     }
@@ -2808,22 +2957,67 @@ export class PfcTimelinePanel {
     }
   }
 
+  private renderDigestView(tl: TimelineData, doc: Document, list: HTMLElement): void {
+    const digest = this.resolveDigest(tl);
+    const wrap = createEl(doc, 'section', { cls: 'pfc-tl-digest', attrs: { 'data-role': 'tl-digest' } });
+    if (digest.headline) {
+      wrap.appendChild(createEl(doc, 'p', { cls: 'pfc-tl-digest__headline', text: digest.headline }));
+    }
+    if ((digest.states ?? []).length > 0) {
+      const states = createEl(doc, 'div', { cls: 'pfc-tl-digest__states', attrs: { 'data-role': 'tl-digest-states' } });
+      for (const state of digest.states ?? []) {
+        const chip = createEl(doc, 'div', { cls: 'pfc-tl-digest__state' });
+        chip.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-digest__state-label', text: state.label }));
+        chip.appendChild(createEl(doc, 'strong', { cls: 'pfc-tl-digest__state-value', text: state.value }));
+        states.appendChild(chip);
+      }
+      wrap.appendChild(states);
+    }
+    if ((digest.blocks ?? []).length > 0) {
+      const blocks = createEl(doc, 'div', { cls: 'pfc-tl-digest__blocks', attrs: { 'data-role': 'tl-digest-blocks' } });
+      for (const block of digest.blocks ?? []) {
+        const row = createEl(doc, 'div', { cls: 'pfc-tl-digest__block' });
+        const head = createEl(doc, 'div', { cls: 'pfc-tl-digest__block-head' });
+        head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-digest__period', text: block.period }));
+        if (block.range) head.appendChild(createEl(doc, 'span', { cls: 'pfc-tl-digest__range', text: block.range }));
+        row.appendChild(head);
+        row.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-digest__block-text', text: block.text }));
+        blocks.appendChild(row);
+      }
+      wrap.appendChild(blocks);
+    }
+    const sections: [string, string[] | undefined][] = [
+      ['行为推断', digest.inferences],
+      ['情境理解', digest.context],
+      ['长期规律', digest.patterns],
+    ];
+    for (const [title, lines] of sections) {
+      if (!lines || lines.length === 0) continue;
+      const section = createEl(doc, 'div', { cls: 'pfc-tl-digest__section' });
+      section.appendChild(createEl(doc, 'h4', { text: title }));
+      const ul = createEl(doc, 'ul');
+      for (const line of lines) ul.appendChild(createEl(doc, 'li', { text: line }));
+      section.appendChild(ul);
+      wrap.appendChild(section);
+    }
+    list.appendChild(wrap);
+  }
+
   private factValue(tl: TimelineData | null): string[] {
     if (this.state.source === 'archive') {
       const facts = this.state.facts;
       return facts.length ? facts : ['归档中未记录总结'];
     }
     const s = tl?.summary ?? {};
-    const p = (v: string) => (this.state.privacy ? '已隐藏（隐私模式）' : v);
     return [
-      `首次地点：${p(s.first_place || '无数据')}`,
-      `最后地点：${p(s.last_place || '无数据')}`,
-      `到访地点：${p((s.places_visited ?? []).join('、') || '无数据')}`,
+      `首次地点：${s.first_place || '无数据'}`,
+      `最后地点：${s.last_place || '无数据'}`,
+      `到访地点：${(s.places_visited ?? []).join('、') || '无数据'}`,
       `停留 / 出行：${fmtDur(s.stay_minutes ?? 0)} / ${fmtDur(s.trip_minutes ?? 0)}`,
       `出行方式：${(s.trip_modes ?? []).join('、') || '无数据'}`,
       `语音记录：${s.voice_count ?? 0} 条 · ${fmtDur(s.voice_minutes ?? 0)}`,
       `屏幕使用：电脑 ${fmtDur(s.pc_minutes ?? 0)} · 手机 ${fmtDur(s.phone_minutes ?? 0)}`,
-      `通知：${s.notifications ?? 0} 条（仅白名单摘要）`,
+      `通知：${s.notifications ?? 0} 条`,
     ];
   }
 
@@ -2843,7 +3037,7 @@ export class PfcTimelinePanel {
     const doc = box.ownerDocument;
     clearNode(box);
     if (this.state.source === 'archive') {
-      box.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted', text: '离线归档模式下不展示实时来源状态。' }));
+      box.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-muted', text: '离线归档' }));
       return;
     }
     const sources = tl?.summary?.sources ?? {};
@@ -2887,17 +3081,11 @@ export class PfcTimelinePanel {
     const settings = this.settings();
     const folder = settings.traceFolder || 'PFC/trace';
     const path = tracePathFor(folder, this.state.date);
-    box.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-archive-line', text: `归档路径：${path}` }));
+    box.appendChild(createEl(doc, 'div', { cls: 'pfc-tl-archive-line', text: `路径：${path}` }));
     box.appendChild(
       createEl(doc, 'div', {
         cls: 'pfc-tl-archive-line',
-        text: `自动归档：${settings.hubAutoArchive ? '开启' : '关闭'} · 受管区块哈希未变不重写，保留“用户备注”`,
-      }),
-    );
-    box.appendChild(
-      createEl(doc, 'div', {
-        cls: 'pfc-tl-archive-line pfc-tl-muted',
-        text: '归档不含精确坐标、完整 URL、通知原文与原始音频；Hub 不可达时可离线只读打开。',
+        text: `自动归档：${settings.hubAutoArchive ? '开启' : '关闭'}`,
       }),
     );
     if (this.state.archiveText) {

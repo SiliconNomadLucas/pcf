@@ -26,6 +26,28 @@ export interface TimelineGap {
   reason: string;
 }
 
+export interface TimelineDigestState {
+  label: string;
+  value: string;
+}
+
+export interface TimelineDigestBlock {
+  period: string;
+  range?: string;
+  label?: string;
+  text: string;
+}
+
+export interface TimelineDigest {
+  version?: number;
+  headline?: string;
+  states?: TimelineDigestState[];
+  blocks?: TimelineDigestBlock[];
+  inferences?: string[];
+  context?: string[];
+  patterns?: string[];
+}
+
 export interface TimelineSummary {
   sleep_minutes?: number | null;
   first_place?: string | null;
@@ -46,6 +68,7 @@ export interface TimelineSummary {
   sources?: Record<string, string>;
   headline?: string;
   overview?: { label: string; text: string }[];
+  digest?: TimelineDigest;
   aggregation_version?: number;
   [key: string]: unknown;
 }
@@ -196,6 +219,33 @@ export function renderTraceManagedBody(
       const label = cleanInline(row.label, 12);
       const text = cleanInline(row.text, 260);
       if (label && text) lines.push(`- ${label}：${text}`);
+    }
+  }
+  const digest = s.digest;
+  if (digest && typeof digest === 'object') {
+    if (Array.isArray(digest.states) && digest.states.length > 0) {
+      const states = digest.states
+        .filter((x) => x && x.label && x.value)
+        .map((x) => `${cleanInline(x.label, 12)} ${cleanInline(x.value, 60)}`)
+        .join(' · ');
+      if (states) lines.push(`- 状态识别：${states}`);
+    }
+    if (Array.isArray(digest.blocks)) {
+      for (const block of digest.blocks) {
+        if (!block || typeof block.text !== 'string' || !block.text.trim()) continue;
+        const period = cleanInline(block.period, 12);
+        const range = block.range ? ` ${cleanInline(block.range, 24)}` : '';
+        lines.push(`- ${period}${range}：${cleanInline(block.text, 260)}`);
+      }
+    }
+    if (Array.isArray(digest.inferences) && digest.inferences.length > 0) {
+      lines.push(`- 行为推断：${cleanInline(digest.inferences.join(' '), 360)}`);
+    }
+    if (Array.isArray(digest.context) && digest.context.length > 0) {
+      lines.push(`- 情境理解：${cleanInline(digest.context.join('；'), 300)}`);
+    }
+    if (Array.isArray(digest.patterns) && digest.patterns.length > 0) {
+      lines.push(`- 长期规律：${cleanInline(digest.patterns.join(' '), 360)}`);
     }
   }
   lines.push(`- 睡眠：${fmtDur(s.sleep_minutes)}`);
