@@ -1816,7 +1816,7 @@ class PfcHub:
         items: list[dict[str, Any]] = []
         gaps: list[dict[str, Any]] = []
         summary: dict[str, Any] = {
-            "sleep_minutes": None, "first_place": None, "last_place": None,
+            "sleep_minutes": None, "steps": None, "first_place": None, "last_place": None,
             "stay_minutes": 0, "trip_minutes": 0, "trip_modes": [], "places_visited": [],
             "voice_count": 0, "voice_minutes": 0, "tasks_done": None, "tasks_total": None,
             "workout_minutes": 0, "reading_minutes": 0, "pc_minutes": 0, "phone_minutes": 0,
@@ -1880,6 +1880,12 @@ class PfcHub:
                     detail.append(f"睡眠 {sleep_min // 60} 小时 {sleep_min % 60} 分")
                 if p.get("steps"):
                     detail.append(f"步数 {int(p['steps'])}")
+                    try:
+                        step_val = int(float(p["steps"]))
+                    except (TypeError, ValueError):
+                        step_val = 0
+                    if step_val > 0:
+                        summary["steps"] = max(int(summary.get("steps") or 0), step_val)
                 wake = end or ts
                 start = wake - timedelta(minutes=sleep_min or 0)
                 add_item("sleep", start, wake, "睡眠", " · ".join(detail) or "健康数据", ref)

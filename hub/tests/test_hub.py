@@ -1860,6 +1860,7 @@ class MifitAdapterTests(unittest.TestCase):
         self.assertTrue(sleep, tl["items"])
         self.assertIn("7 小时 30 分", sleep[0]["summary"])
         self.assertIn("步数 8123", sleep[0]["summary"])
+        self.assertEqual(tl["summary"]["steps"], 8123)
         workout = [i for i in tl["items"] if i["kind"] == "workout"]
         self.assertTrue(workout, tl["items"])
 

@@ -103,6 +103,7 @@
     "headline": "睡眠 7 小时 · 家 → 公司 · 电脑 2 小时（Obsidian） · 手机 1 小时 · 待办 2/3。",
     "overview": [{"label": "电脑", "text": "2 小时（Obsidian）"}],
     "sleep_minutes": 420,
+    "steps": 6200,
     "first_place": "家",
     "last_place": "公司",
     "stay_minutes": 300,
