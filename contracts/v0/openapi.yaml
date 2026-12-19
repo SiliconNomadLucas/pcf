@@ -424,10 +424,30 @@ paths:
         '400': { description: invalid_key }
   /api/v1/sources/weread/test:
     post:
-      summary: 测试 WeRead 连接（demo 返回 ok）
+      summary: 测试 WeRead 连接（官方 Agent Gateway /user + 本周阅读统计；demo 返回 ok）
       security: [{ bearerAuth: [] }]
       responses:
-        '200': { description: source_status }
+        '200': { description: 'source_status {ok,status,adapter,message,nickname,week_read_minutes,week_read_days}（不回显 Key）' }
+        '400': { description: weread_not_configured }
+        '401': { description: weread_auth_failed（Key 无效或过期） }
+        '502': { description: weread_error（微信读书接口失败） }
+  /api/v1/sources/weread/sync:
+    post:
+      summary: 同步最近 N 天 WeRead 每日阅读时长为行程时间轴 reading 事件（默认 7 天，范围 1–30；覆盖同一天旧事件）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                days: { type: integer, minimum: 1, maximum: 30, default: 7 }
+      responses:
+        '200': { description: '同步结果 {ok,adapter,days,events,accepted,days_read,total_minutes,range,message}' }
+        '400': { description: weread_not_configured }
+        '401': { description: weread_auth_failed }
+        '502': { description: weread_error }
   /api/v1/admin/rotate:
     post:
       summary: 轮换 admin 令牌（旧 token 立即失效，写审计）

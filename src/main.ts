@@ -4,7 +4,14 @@ import { normalizeVaultPath, resolvePfcPaths } from './core/paths';
 import { buildPlanContextPayload, buildRemindersPayload, pushHubPlanSync } from './core/hub-sync';
 import { buildProfileContextPayload, type HubProfileContextPayload } from './core/profile-context';
 import { loadUserProfileDocuments } from './core/user-profile';
-import { resetCloudData as resetHubCloudData } from './core/data-source';
+import {
+  resetCloudData as resetHubCloudData,
+  saveWereadKey as saveWereadKeyHub,
+  syncWeread as syncWereadHub,
+  testWeread as testWereadHub,
+  type WereadSyncResult,
+  type WereadTestResult,
+} from './core/data-source';
 import { fetchAiModels as fetchAiModelsCore, testAiModel as testAiModelCore, type AiModelTestResult } from './core/ai';
 import type { AiReasoningEffort } from './core/settings';
 import {
@@ -676,6 +683,31 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
       model: options.model,
       reasoningEffort: options.reasoningEffort,
     });
+  }
+
+  /** 设置页微信读书：可选先保存 Key 到 Hub，再测试连接（不回显 Key）。 */
+  async wereadSaveAndTest(apiKey: string): Promise<WereadTestResult> {
+    const settings = this.services.preferences.getSettings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      throw new Error('请先在「行程时间轴（PFC Hub）」填写 Hub 地址与设备 Token');
+    }
+    const key = String(apiKey ?? '').trim();
+    if (key) await saveWereadKeyHub(settings.hubUrl, settings.hubToken, key);
+    return testWereadHub(settings.hubUrl, settings.hubToken);
+  }
+
+  /** 设置页微信读书：立即同步阅读记录并刷新已打开的时间轴模块。 */
+  async wereadSync(days = 7): Promise<WereadSyncResult> {
+    const settings = this.services.preferences.getSettings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      throw new Error('请先在「行程时间轴（PFC Hub）」填写 Hub 地址与设备 Token');
+    }
+    const res = await syncWereadHub(settings.hubUrl, settings.hubToken, days);
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_TODO)) {
+      const view = (leaf as unknown as { view?: PfcTodoView } | undefined)?.view;
+      if (view && typeof view.refreshTimelineModule === 'function') view.refreshTimelineModule();
+    }
+    return res;
   }
 
   /** 设置页「重置云端数据」：调用 Hub /api/v1/admin/reset（不可撤销），成功后刷新打开的时间轴模块。 */

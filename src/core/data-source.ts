@@ -1,8 +1,9 @@
 /**
- * 数据源适配器客户端：目前只有小米运动健康（服务器端 mifit）。
+ * 数据源适配器客户端：小米运动健康（服务器端 mifit）与微信读书阅读记录（服务器端 weread）。
  *
  * 所有请求都带 Hub 设备 Token；登录二维码由 Hub 生成（PNG base64），插件只负责显示与轮询状态，
- * 不接触小米账号凭据，也不把二维码内容写入 Vault。
+ * 不接触小米账号凭据，也不把二维码内容写入 Vault。微信读书 API Key 只提交到 Hub 服务器保存，
+ * 插件 data.json 与 DOM 均不落 Key/不读取已保存 Key。
  */
 
 export interface MifitInfo {
@@ -25,9 +26,42 @@ export interface XiaomiSourceInfo {
   latest_login?: { login_id?: string; status?: string; expires_at?: string } | null;
 }
 
+export interface WereadSourceInfo {
+  configured: boolean;
+  status: string;
+  adapter: string;
+  masked?: string;
+  nickname?: string;
+  last_sync_at?: string | null;
+  last_sync_detail?: string;
+  note?: string;
+}
+
+export interface WereadTestResult {
+  ok: boolean;
+  status: string;
+  adapter?: string;
+  message: string;
+  nickname?: string;
+  week_read_minutes?: number;
+  week_read_days?: number;
+}
+
+export interface WereadSyncResult {
+  ok: boolean;
+  adapter?: string;
+  days: number;
+  events: number;
+  accepted: number;
+  days_read: number;
+  total_minutes: number;
+  range?: { start: string; end: string };
+  message: string;
+}
+
 export interface SourcesResponse {
   sources: { source: string; status: string; detail?: string; last_event_at?: string | null; updated_at?: string }[];
-  adapters: { xiaomi: XiaomiSourceInfo; weread?: { configured: boolean; status: string } };
+  adapters: { xiaomi: XiaomiSourceInfo; weread?: WereadSourceInfo };
 }
 
 export interface XiaomiLoginSession {
@@ -119,6 +153,37 @@ export async function syncXiaomi(hubUrl: string, hubToken: string, days = 3): Pr
     method: 'POST',
     body: { days },
     timeoutMs: 120000,
+  });
+}
+
+/** 保存微信读书 API Key（只进不出；Hub 仅返回 ***last4）。 */
+export async function saveWereadKey(
+  hubUrl: string,
+  hubToken: string,
+  apiKey: string,
+): Promise<{ ok: boolean; configured: boolean; status?: string; masked?: string }> {
+  return request(hubUrl, hubToken, '/api/v1/sources/weread/key', {
+    method: 'PUT',
+    body: { api_key: apiKey },
+    timeoutMs: 12000,
+  });
+}
+
+/** 测试微信读书连接：Hub 调官方 /user 与本周阅读统计，不回显 Key。 */
+export async function testWeread(hubUrl: string, hubToken: string): Promise<WereadTestResult> {
+  return request<WereadTestResult>(hubUrl, hubToken, '/api/v1/sources/weread/test', {
+    method: 'POST',
+    body: {},
+    timeoutMs: 30000,
+  });
+}
+
+/** 立即同步最近 N 天微信读书阅读时长到行程时间轴 reading 事件。 */
+export async function syncWeread(hubUrl: string, hubToken: string, days = 7): Promise<WereadSyncResult> {
+  return request<WereadSyncResult>(hubUrl, hubToken, '/api/v1/sources/weread/sync', {
+    method: 'POST',
+    body: { days },
+    timeoutMs: 60000,
   });
 }
 

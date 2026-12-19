@@ -10,7 +10,7 @@
 | --- | --- |
 | 在 Obsidian 里用待办、规划表、日程、关于我 | 下载 `release/pfc-obsidian-0.2.0.zip` 解压到 `<Vault>/.obsidian/plugins/`，在 Obsidian 设置 → 第三方插件启用 **外置前额叶（PFC）**。**不需要 Hub、Node 或 Token。** |
 | 从源码库直接安装插件 | 仓库根目录已含可安装三件套 `main.js`、`manifest.json`、`styles.css`；复制到 `<Vault>/.obsidian/plugins/pfc-obsidian/` 即可。或运行 `python pfc-setup/scripts/pfcctl.py install-plugin --vault "<Vault路径>"`。 |
-| 同步 Windows 电脑 / Android 手机、看时间轴与小米健康 | 先让部署者或 Agent 准备好 Hub 地址与设备 Token；在 Obsidian **设置 → 数据与同步 → 行程时间轴（PFC Hub）** 填好后点 **测试连接**，再点 **生成配对码**，在 `release/PFC-Desktop-0.2.0.exe` 或 `release/PFC-Android-0.2.0.apk` 里输入 6 位码。详见 `QUICKSTART.md` 第 2 节。 |
+| 同步 Windows 电脑 / Android 手机、看时间轴、小米健康与微信读书阅读记录 | 先让部署者或 Agent 准备好 Hub 地址与设备 Token；在 Obsidian **设置 → 数据与同步 → 行程时间轴（PFC Hub）** 填好后点 **测试连接**，再点 **生成配对码**，在 `release/PFC-Desktop-0.2.0.exe` 或 `release/PFC-Android-0.2.0.apk` 里输入 6 位码。微信读书阅读记录在同一「数据与同步」页的 **微信读书（可选）** 填入 API Key 并点 **保存并测试 / 立即同步**，之后 Hub 每 60 分钟自动同步近 7 天阅读时长。详见 `QUICKSTART.md` 第 2 节。 |
 | 让豆包工作 / WorkBuddy 等外部 Agent 帮我排期待办 | 时间轴 → **Agent 建议 → 外部 Agent 接入** → 生成专用令牌并复制一次性定时任务指令。详见 `QUICKSTART.md` 第 3 节。 |
 | 自己部署/维护 Hub 与服务器 | 看 `pfc-setup/SKILL.md`、`hub/README.md`、`acceptance/` 与本文下方历史交付记录。 |
 
@@ -446,7 +446,7 @@ pfc-obsidian/
 | 移动端 | `hub/web/mobile.html`（`/m`） | PWA 原型：设备配对、手动上报睡眠/使用/地点/语音摘要、查看时间轴；正式 Android APK（UsageStats/定位/通知白名单/本地转写）需 Android SDK 打包，本次不覆盖真机验收。 |
 | Skill / 自动规则 | `pfc-setup/SKILL.md`、`pfc-setup/scripts/pfcctl.py`、`pfc_agent_brief.py`、`pfc-setup/templates/` | `pfcctl` 支持 doctor/plan/bootstrap/pair/status/brief/sources/backup/restore/verify/repair/rotate/install-plugin；`pfc_agent_brief.py` 定时生成 `PFC/briefs/YYYYMMDD.md`（受管区块+用户备注，不自动改任务）；提供 systemd/Caddy/cron/Windows 计划任务模板。 |
 | 按需 AI（阶段 3，默认关闭） | `src/core/ai.ts`、`src/ui/pfc-timeline-view.ts`、`contracts/ai/`、`tests/ai.test.mjs` | 时间轴 AI 面板支持调整建议/日简报/快速录入/周回顾；上下文白名单（不含录音/备注/附件/工作日志）、HTML/URL 清洗、证据与 JSON schema 校验、缓存/预算/30 分钟过期、接受写入 Markdown 后可撤销、拒绝仅记录；设置页可一键 `GET /models` 获取可用模型并下拉选择快速/智能模型（保留「自定义模型…」手填）；快速模型与智能模型各自独立选择推理强度 `reasoning_effort`（默认不传，支持 `none/low/high/max`；时间轴快速/智能链路与「关于我」画像草案分别使用对应设置）；每个模型都有「发送 hi 测试」按钮，用当前模型与推理强度发送最小请求并展示回复/错误。 |
-| 数据源与自动同步 | `hub/pfc_hub.py`、`src/core/hub-sync.ts`、`pfc-setup/scripts/pfcctl.py` | 插件任务变化防抖推送 reminders/plan-context（白名单、≤60 条/64KB、不含备注/转写）；Hub 数据源适配器 demo（小米登录 start/status/confirm、WeRead Key 只进不出掩码/test、源状态、admin token 轮换）；reminders 结构化 ID/ISO 时间不被脱敏误伤。 |
+| 数据源与自动同步 | `hub/pfc_hub.py`、`src/core/data-source.ts`、`src/core/hub-sync.ts`、`pfc-setup/scripts/pfcctl.py` | 插件任务变化防抖推送 reminders/plan-context（白名单、≤60 条/64KB、不含备注/转写）；Hub 数据源适配器：小米运动健康 demo（登录 start/status/confirm、二维码）与真实 mifit 桥接；微信读书官方 Agent Gateway 真实接入（`/user` 测试、`/readdata/detail` 按自然周取近 1–30 天逐日阅读时长、写入/覆盖当日 `reading` 事件、配置 Key 后每 60 分钟自动同步）；WeRead Key 只保存在 Hub 服务器（chmod 600、只进不出仅 `***last4` 掩码），Obsidian 设置页「微信读书（可选）」提供密码框输入、保存并测试、立即同步与状态提示，不把 Key 写入 Vault/data.json 或显示在 DOM；reminders 结构化 ID/ISO 时间不被脱敏误伤。 |
 
 ### 本地快速体验
 

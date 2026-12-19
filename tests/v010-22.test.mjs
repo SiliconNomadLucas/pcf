@@ -530,7 +530,7 @@ test('设置页：分组卡片包含新增设置项与存储位置说明；视�
     const hint = settingsEl.querySelector('[data-role="task-path-hint"]');
     assert.ok(hint && /PFC\/Todo\.md/.test(hint.textContent) && /PFC\/items\//.test(hint.textContent));
     assert.equal(settingsEl.querySelectorAll('.pfc-settings__section-icon[data-icon]').length >= 5, true, '分组带图标');
-    assert.equal(settingsEl.querySelectorAll('.pfc-settings__section').length, 10, '10 个设置分组卡片（新增按需 AI）');
+    assert.equal(settingsEl.querySelectorAll('.pfc-settings__section').length, 11, '11 个设置分组卡片（按需 AI + 微信读书）');
     // 修改默认视图并保存
     const scope = settingsEl.querySelector('[data-setting="defaultScope"]');
     scope.value = 'planned';

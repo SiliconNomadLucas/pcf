@@ -389,6 +389,7 @@ class HubApiTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         openapi = (root / "contracts" / "v0" / "openapi.yaml").read_text(encoding="utf-8")
         for path in ("/api/v1/sources:", "/api/v1/sources/xiaomi/login/start:", "/api/v1/sources/weread/key:",
+                     "/api/v1/sources/weread/test:", "/api/v1/sources/weread/sync:",
                      "/api/v1/admin/rotate:", "/api/v1/admin/prune:"):
             self.assertIn(path, openapi)
 

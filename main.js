@@ -640,6 +640,27 @@ async function syncXiaomi(hubUrl, hubToken, days = 3) {
     timeoutMs: 12e4
   });
 }
+async function saveWereadKey(hubUrl, hubToken, apiKey) {
+  return request(hubUrl, hubToken, "/api/v1/sources/weread/key", {
+    method: "PUT",
+    body: { api_key: apiKey },
+    timeoutMs: 12e3
+  });
+}
+async function testWeread(hubUrl, hubToken) {
+  return request(hubUrl, hubToken, "/api/v1/sources/weread/test", {
+    method: "POST",
+    body: {},
+    timeoutMs: 3e4
+  });
+}
+async function syncWeread(hubUrl, hubToken, days = 7) {
+  return request(hubUrl, hubToken, "/api/v1/sources/weread/sync", {
+    method: "POST",
+    body: { days },
+    timeoutMs: 6e4
+  });
+}
 async function resetCloudData(hubUrl, hubToken, scope = "data") {
   return request(hubUrl, hubToken, "/api/v1/admin/reset", {
     method: "POST",
@@ -19141,6 +19162,8 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     this.hubTest = null;
     this.hubPairCode = null;
     this.hubPairError = null;
+    this.wereadBusy = null;
+    this.wereadResult = null;
     this.aiModels = [];
     this.aiModelsBusy = false;
     this.aiModelsNotice = null;
@@ -19328,6 +19351,49 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     hubFeedback.setAttribute("data-role", "hub-feedback");
     hubSection.appendChild(hubFeedback);
     cards.appendChild(hubSection);
+    const wereadSection = this.createSection(doc, {
+      id: "weread",
+      title: "\u5FAE\u4FE1\u8BFB\u4E66\uFF08\u53EF\u9009\uFF09",
+      icon: "book-open",
+      description: "\u901A\u8FC7\u5FAE\u4FE1\u8BFB\u4E66\u5B98\u65B9 Agent Gateway \u62C9\u53D6\u8FD1 7 \u5929\u6BCF\u65E5\u9605\u8BFB\u65F6\u957F\uFF0C\u5199\u5165\u884C\u7A0B\u65F6\u95F4\u8F74\u7684\u300C\u9605\u8BFB\u300D\u4E8B\u4EF6\uFF1BHub \u914D\u7F6E Key \u540E\u6BCF 60 \u5206\u949F\u81EA\u52A8\u540C\u6B65\u4E00\u6B21\u3002API Key \u53EA\u4FDD\u5B58\u5728 Hub \u670D\u52A1\u5668\u4E14\u53EA\u8FDB\u4E0D\u51FA\uFF0C\u4E0D\u5199\u5165\u672C\u673A Vault\u3002"
+    });
+    const wereadRow = make(doc, "div", "pfc-setting-row pfc-setting-row--actions");
+    const wereadInfo = make(doc, "div", "pfc-setting-row__info");
+    wereadInfo.appendChild(make(doc, "div", "pfc-setting-label", "\u5FAE\u4FE1\u8BFB\u4E66 API Key"));
+    wereadInfo.appendChild(
+      make(
+        doc,
+        "div",
+        "pfc-setting-desc",
+        "\u5728\u5FAE\u4FE1\u8BFB\u4E66 Skills \u9875\u9762\uFF08weread.qq.com/r/weread-skills\uFF09\u83B7\u53D6\u4EE5 wrk- \u5F00\u5934\u7684 API Key\u3002\u586B\u5199\u540E\u70B9\u300C\u4FDD\u5B58\u5E76\u6D4B\u8BD5\u300D\uFF1B\u5DF2\u4FDD\u5B58\u8FC7\u53EF\u7559\u7A7A\u76F4\u63A5\u6D4B\u8BD5\u6216\u540C\u6B65\u3002"
+      )
+    );
+    const wereadControl = make(doc, "div", "pfc-setting-control pfc-weread-control");
+    const wereadKeyInput = make(doc, "input", "pfc-setting-input pfc-weread-key");
+    wereadKeyInput.type = "password";
+    wereadKeyInput.setAttribute("data-role", "weread-api-key");
+    wereadKeyInput.setAttribute("aria-label", "\u5FAE\u4FE1\u8BFB\u4E66 API Key");
+    wereadKeyInput.setAttribute("placeholder", "wrk-\u2026\uFF08\u53EA\u63D0\u4EA4\u5230 Hub\uFF09");
+    wereadKeyInput.setAttribute("autocomplete", "off");
+    wereadKeyInput.setAttribute("spellcheck", "false");
+    wereadControl.appendChild(wereadKeyInput);
+    const wereadActions = make(doc, "div", "pfc-settings__button-row pfc-weread-actions");
+    const wereadTestBtn = make(doc, "button", "pfc-btn pfc-btn--accent", "\u4FDD\u5B58\u5E76\u6D4B\u8BD5");
+    wereadTestBtn.type = "button";
+    wereadTestBtn.setAttribute("data-action", "weread-save-test");
+    const wereadSyncBtn = make(doc, "button", "pfc-btn", "\u7ACB\u5373\u540C\u6B65");
+    wereadSyncBtn.type = "button";
+    wereadSyncBtn.setAttribute("data-action", "weread-sync");
+    wereadActions.appendChild(wereadTestBtn);
+    wereadActions.appendChild(wereadSyncBtn);
+    wereadControl.appendChild(wereadActions);
+    wereadRow.appendChild(wereadInfo);
+    wereadRow.appendChild(wereadControl);
+    wereadSection.appendChild(wereadRow);
+    const wereadFeedback = make(doc, "div", "pfc-hub-feedback-wrap");
+    wereadFeedback.setAttribute("data-role", "weread-feedback");
+    wereadSection.appendChild(wereadFeedback);
+    cards.appendChild(wereadSection);
     const aiSection = this.createSection(doc, {
       id: "ai",
       title: "\u6309\u9700 AI\uFF08\u53EF\u9009\uFF09",
@@ -19868,6 +19934,7 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
       file: "general",
       behavior: "general",
       hub: "data",
+      weread: "data",
       plan: "tasks",
       shortSyntax: "tasks",
       day: "time",
@@ -20455,6 +20522,14 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
       await this.handleHubTest();
       return;
     }
+    if (action === "weread-save-test") {
+      await this.handleWereadSaveAndTest();
+      return;
+    }
+    if (action === "weread-sync") {
+      await this.handleWereadSync();
+      return;
+    }
     if (action === "hub-create-pair-code") {
       await this.handleHubCreatePairCode();
       return;
@@ -20706,6 +20781,75 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
         )
       );
       box.appendChild(card);
+    }
+  }
+  async handleWereadSaveAndTest() {
+    var _a;
+    if (this.wereadBusy) return;
+    this.wereadBusy = "test";
+    this.wereadResult = null;
+    this.updateWereadFeedback();
+    try {
+      await this.syncHubInputs();
+      const input = this.containerEl.querySelector('[data-role="weread-api-key"]');
+      const key = String((_a = input == null ? void 0 : input.value) != null ? _a : "").trim();
+      if (key && (key.length < 8 || /\s/.test(key))) throw new Error("\u5FAE\u4FE1\u8BFB\u4E66 API Key \u683C\u5F0F\u4E0D\u5408\u6CD5\uFF08\u81F3\u5C11 8 \u4F4D\u4E14\u4E0D\u542B\u7A7A\u767D\uFF09");
+      if (!this.host.wereadSaveAndTest) throw new Error("\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u6D4B\u8BD5\u5FAE\u4FE1\u8BFB\u4E66\u8FDE\u63A5");
+      const res = await this.host.wereadSaveAndTest(key);
+      if (key && input) input.value = "";
+      this.wereadResult = { ok: true, text: res.message || "\u5FAE\u4FE1\u8BFB\u4E66\u8FDE\u63A5\u6210\u529F" };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.wereadResult = { ok: false, text: `\u5FAE\u4FE1\u8BFB\u4E66\u8FDE\u63A5\u5931\u8D25\uFF1A${message}` };
+    } finally {
+      this.wereadBusy = null;
+      this.updateWereadFeedback();
+    }
+  }
+  async handleWereadSync() {
+    if (this.wereadBusy) return;
+    this.wereadBusy = "sync";
+    this.wereadResult = null;
+    this.updateWereadFeedback();
+    try {
+      await this.syncHubInputs();
+      if (!this.host.wereadSync) throw new Error("\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u540C\u6B65\u5FAE\u4FE1\u8BFB\u4E66");
+      const res = await this.host.wereadSync(7);
+      this.wereadResult = { ok: true, text: `\u5DF2\u540C\u6B65\u5FAE\u4FE1\u8BFB\u4E66\uFF1A${res.message || `\u8FD1 ${res.days} \u5929\u9605\u8BFB ${res.days_read} \u5929`}` };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.wereadResult = { ok: false, text: `\u5FAE\u4FE1\u8BFB\u4E66\u540C\u6B65\u5931\u8D25\uFF1A${message}` };
+    } finally {
+      this.wereadBusy = null;
+      this.updateWereadFeedback();
+    }
+  }
+  /** 局部刷新微信读书按钮与结果，不重绘整个设置页（避免丢失 Key 输入与滚动位置）。 */
+  updateWereadFeedback() {
+    var _a;
+    const box = this.containerEl.querySelector('[data-role="weread-feedback"]');
+    const testBtn = this.containerEl.querySelector('[data-action="weread-save-test"]');
+    const syncBtn = this.containerEl.querySelector('[data-action="weread-sync"]');
+    if (testBtn) {
+      testBtn.disabled = this.wereadBusy !== null;
+      testBtn.textContent = this.wereadBusy === "test" ? "\u8FDE\u63A5\u4E2D\u2026" : "\u4FDD\u5B58\u5E76\u6D4B\u8BD5";
+    }
+    if (syncBtn) {
+      syncBtn.disabled = this.wereadBusy !== null;
+      syncBtn.textContent = this.wereadBusy === "sync" ? "\u540C\u6B65\u4E2D\u2026" : "\u7ACB\u5373\u540C\u6B65";
+    }
+    if (!box) return;
+    const doc = (_a = box.ownerDocument) != null ? _a : document;
+    box.replaceChildren();
+    if (this.wereadBusy === "test") {
+      box.appendChild(make(doc, "div", "pfc-hub-feedback", "\u6B63\u5728\u4FDD\u5B58\u5E76\u6D4B\u8BD5\u5FAE\u4FE1\u8BFB\u4E66\u8FDE\u63A5\u2026"));
+    } else if (this.wereadBusy === "sync") {
+      box.appendChild(make(doc, "div", "pfc-hub-feedback", "\u6B63\u5728\u540C\u6B65\u8FD1 7 \u5929\u5FAE\u4FE1\u8BFB\u4E66\u9605\u8BFB\u8BB0\u5F55\u2026"));
+    } else if (this.wereadResult) {
+      const res = make(doc, "div", `pfc-hub-feedback ${this.wereadResult.ok ? "is-ok" : "is-error"}`, this.wereadResult.text);
+      res.setAttribute("data-role", "weread-result");
+      res.setAttribute("role", "status");
+      box.appendChild(res);
     }
   }
   /** 模型下拉变更：选具体模型即保存；选「自定义模型…」则显示文本输入等待手填。 */
@@ -41201,6 +41345,29 @@ var PfcPlugin = class extends import_obsidian5.Plugin {
       model: options.model,
       reasoningEffort: options.reasoningEffort
     });
+  }
+  /** 设置页微信读书：可选先保存 Key 到 Hub，再测试连接（不回显 Key）。 */
+  async wereadSaveAndTest(apiKey) {
+    const settings = this.services.preferences.getSettings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      throw new Error("\u8BF7\u5148\u5728\u300C\u884C\u7A0B\u65F6\u95F4\u8F74\uFF08PFC Hub\uFF09\u300D\u586B\u5199 Hub \u5730\u5740\u4E0E\u8BBE\u5907 Token");
+    }
+    const key = String(apiKey != null ? apiKey : "").trim();
+    if (key) await saveWereadKey(settings.hubUrl, settings.hubToken, key);
+    return testWeread(settings.hubUrl, settings.hubToken);
+  }
+  /** 设置页微信读书：立即同步阅读记录并刷新已打开的时间轴模块。 */
+  async wereadSync(days = 7) {
+    const settings = this.services.preferences.getSettings();
+    if (!settings.hubUrl || !settings.hubToken) {
+      throw new Error("\u8BF7\u5148\u5728\u300C\u884C\u7A0B\u65F6\u95F4\u8F74\uFF08PFC Hub\uFF09\u300D\u586B\u5199 Hub \u5730\u5740\u4E0E\u8BBE\u5907 Token");
+    }
+    const res = await syncWeread(settings.hubUrl, settings.hubToken, days);
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_TODO)) {
+      const view = leaf == null ? void 0 : leaf.view;
+      if (view && typeof view.refreshTimelineModule === "function") view.refreshTimelineModule();
+    }
+    return res;
   }
   /** 设置页「重置云端数据」：调用 Hub /api/v1/admin/reset（不可撤销），成功后刷新打开的时间轴模块。 */
   async resetCloudData(scope) {

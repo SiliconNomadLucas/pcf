@@ -43,7 +43,7 @@ test('V010-26 设置页：页签切换、搜索过滤、分组折叠，保留既
     const tab = plugin.settingTab;
     tab.display();
     const el = tab.containerEl;
-    assert.equal(el.querySelectorAll('.pfc-settings__section').length, 10, '保留 8 个基础分组 + PFC Hub + 按需 AI 分组');
+    assert.equal(el.querySelectorAll('.pfc-settings__section').length, 11, '保留 8 个基础分组 + PFC Hub + 按需 AI + 微信读书分组');
     const tabs = el.querySelectorAll('[data-action="settings-tab"]');
     assert.equal(tabs.length, 4, '4 个 SP 风格分类页签');
     assert.ok(el.querySelector('[data-role="settings-search"]'), '顶部搜索框存在');
@@ -55,6 +55,7 @@ test('V010-26 设置页：页签切换、搜索过滤、分组折叠，保留既
     click(el.querySelector('[data-action="settings-tab"][data-tab="data"]'), win);
     await flush(2);
     assert.ok(sec('data').classList.contains('is-filter-hidden') === false, '数据页签显示数据分组');
+    assert.ok(sec('weread').classList.contains('is-filter-hidden') === false, '数据页签显示微信读书分组');
     assert.ok(sec('file').classList.contains('is-filter-hidden'), '数据页签隐藏文件分组');
     // 搜索「备份」：跨页签显示匹配分组并更新计数/空态
     const search = el.querySelector('[data-role="settings-search"]');

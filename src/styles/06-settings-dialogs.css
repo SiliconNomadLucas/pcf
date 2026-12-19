@@ -243,6 +243,24 @@
   color: var(--text-error);
 }
 
+.pfc-weread-control {
+  flex-direction: column;
+  align-items: stretch;
+  flex: 1 1 280px;
+  max-width: 420px;
+  min-width: 260px;
+  width: auto;
+}
+
+.pfc-weread-key {
+  width: 100%;
+  min-width: 0;
+}
+
+.pfc-weread-actions {
+  justify-content: flex-start;
+}
+
 .pfc-ai-model-control {
   flex-wrap: wrap;
   align-items: flex-end;

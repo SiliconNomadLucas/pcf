@@ -23,7 +23,9 @@ import sqlite3
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 import zipfile
 from datetime import date as date_cls, datetime, timedelta, timezone
@@ -47,6 +49,10 @@ NOTIFICATION_WHITELIST = {"微信", "飞书", "短信"}
 MAX_BODY = 1024 * 1024
 MIFIT_BRIDGE = Path(__file__).with_name("mifit_bridge.py")
 MIFIT_PYTHON_DEFAULT = "/opt/pfc/venv-mifit/bin/python"
+WEREAD_GATEWAY_DEFAULT = "https://i.weread.qq.com/api/agent/gateway"
+WEREAD_SKILL_VERSION = "1.0.7"
+WEREAD_TIMEOUT = 15
+WEREAD_AUTO_SYNC_SECONDS = 60 * 60
 AGENT_PROPOSAL_KINDS = {"reschedule", "prioritize", "create_task", "advice"}
 AGENT_PATCH_KEYS = {"title", "scheduled", "scheduledTime", "due", "dueTime", "priority", "project", "tags", "timeEstimate"}
 AGENT_BASE_FIELDS = {
@@ -1137,6 +1143,9 @@ class PfcHub:
         self._mifit_lock = threading.RLock()
         self._mifit_last_attempt = 0.0
         self._mifit_auth_failed = False
+        self._weread_lock = threading.RLock()
+        self._weread_last_attempt = 0.0
+        self._weread_auth_failed = False
         try:
             self.retention_days = max(7, int(os.environ.get("PFC_RETENTION_DAYS") or 90))
         except ValueError:
@@ -2502,17 +2511,26 @@ class PfcHub:
 
     def get_source_adapters(self) -> dict[str, Any]:
         xiaomi_session = self.secrets_dir / "xiaomi_session.json"
-        weread_key = self.secrets_dir / "weread_key"
         with self._connect() as conn:
             latest = conn.execute(
                 "SELECT * FROM source_sessions WHERE kind='xiaomi' ORDER BY created_at DESC LIMIT 1"
             ).fetchone()
             health_row = conn.execute("SELECT * FROM source_status WHERE source='health'").fetchone()
+            weread_row = conn.execute("SELECT * FROM source_status WHERE source='weread'").fetchone()
         mifit = {"available": False, "logged_in": False, "adapter": "demo" if self.demo_mode else "unavailable"}
         if not self.demo_mode:
             mifit = self.mifit_status()
             if xiaomi_session.exists() and not mifit.get("logged_in"):
                 mifit["logged_in"] = True  # 兼容旧标记文件
+        key_text = self._weread_key()
+        meta = self._weread_meta()
+        weread_configured = bool(key_text)
+        if self.demo_mode:
+            weread_status = "ok" if weread_configured else "missing"
+        elif weread_row:
+            weread_status = str(weread_row["status"] or ("partial" if weread_configured else "missing"))
+        else:
+            weread_status = "partial" if weread_configured else "missing"
         return {
             "xiaomi": {
                 "configured": xiaomi_session.exists() or bool(mifit.get("logged_in")),
@@ -2524,10 +2542,14 @@ class PfcHub:
                 "last_sync_detail": (dict(health_row)["detail"] if health_row else "") or "",
             },
             "weread": {
-                "configured": weread_key.exists(),
-                "status": "ok" if weread_key.exists() else "missing",
-                "adapter": "demo" if self.demo_mode else "unavailable",
-                "note": "Key 只进不出；日阅读分钟由安卓 UsageStats 提供，不混算",
+                "configured": weread_configured,
+                "status": weread_status,
+                "adapter": "demo" if self.demo_mode else "weread",
+                "masked": ("***" + key_text[-4:]) if weread_configured else "",
+                "nickname": meta.get("name") or "",
+                "last_sync_at": (dict(weread_row)["updated_at"] if weread_row else None) or meta.get("last_sync_at"),
+                "last_sync_detail": (dict(weread_row)["detail"] if weread_row else "") or "",
+                "note": "Key 只保存在 Hub 服务器且只进不出；每日阅读时长来自微信读书官方 Agent Gateway",
             },
         }
 
@@ -2843,18 +2865,302 @@ class PfcHub:
             os.chmod(target, 0o600)
         except OSError:
             pass
-        self._upsert_source_status("weread", "ok" if self.demo_mode else "partial", "demo" if self.demo_mode else "key saved")
+        self._weread_auth_failed = False
+        self._upsert_source_status("weread", "ok" if self.demo_mode else "partial", "demo" if self.demo_mode else "Key 已保存，待测试连接")
         self.audit(actor, "sources.weread.key", "configured")
-        return {"ok": True, "configured": True, "status": "ok", "masked": "***" + key[-4:], "adapter": "demo" if self.demo_mode else "unavailable"}
+        return {
+            "ok": True,
+            "configured": True,
+            "status": "ok" if self.demo_mode else "partial",
+            "masked": "***" + key[-4:],
+            "adapter": "demo" if self.demo_mode else "weread",
+        }
+
+    def _weread_key(self) -> str:
+        target = self.secrets_dir / "weread_key"
+        if not target.exists():
+            return ""
+        try:
+            return target.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    def _weread_meta(self) -> dict[str, Any]:
+        target = self.secrets_dir / "weread_meta.json"
+        if not target.exists():
+            return {}
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _write_weread_meta(self, meta: dict[str, Any]) -> None:
+        target = self.secrets_dir / "weread_meta.json"
+        try:
+            target.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+
+    def _weread_call(self, api_key: str, api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """调用微信读书官方 Agent Gateway；只把错误摘要抛给上层，日志/响应绝不回显 Key。"""
+        url = (os.environ.get("PFC_WEREAD_GATEWAY") or WEREAD_GATEWAY_DEFAULT).strip()
+        version = (os.environ.get("PFC_WEREAD_SKILL_VERSION") or WEREAD_SKILL_VERSION).strip()
+        payload: dict[str, Any] = {"api_name": api_name, "skill_version": version}
+        if params:
+            payload.update(params)
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "pfc-hub/" + API_VERSION,
+            },
+            method="POST",
+        )
+        raw = ""
+        try:
+            with urllib.request.urlopen(request, timeout=WEREAD_TIMEOUT) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            try:
+                raw = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                raw = ""
+            detail = self._weread_error_text(raw)
+            if exc.code in (401, 403):
+                raise HttpError(401, "weread_auth_failed", "微信读书 API Key 无效或已过期")
+            raise HttpError(502, "weread_error", f"微信读书接口失败（HTTP {exc.code}）" + (f"：{detail}" if detail else ""))
+        except Exception:
+            raise HttpError(502, "weread_error", "无法连接微信读书接口，请稍后重试")
+        try:
+            data = json.loads(raw) if raw else {}
+        except ValueError:
+            raise HttpError(502, "weread_error", "微信读书接口返回了无法解析的结果")
+        if not isinstance(data, dict):
+            raise HttpError(502, "weread_error", "微信读书接口返回格式不正确")
+        for code_key in ("errCode", "errcode", "code"):
+            if code_key in data and data.get(code_key) not in (None, 0, "0", "ok", "success"):
+                detail = self._weread_error_text(raw) or f"错误码 {data.get(code_key)}"
+                lower = detail.lower()
+                if any(token in lower for token in ("unauthorized", "invalid key", "api key", "token", "鉴权", "未登录", "失效")):
+                    raise HttpError(401, "weread_auth_failed", "微信读书 API Key 无效或已过期")
+                raise HttpError(502, "weread_error", f"微信读书接口失败：{detail[:160]}")
+        if data.get("error"):
+            raise HttpError(502, "weread_error", f"微信读书接口失败：{self._weread_error_text(raw)[:160]}")
+        return data
+
+    @staticmethod
+    def _weread_error_text(raw: str) -> str:
+        try:
+            data = json.loads(raw) if raw else {}
+        except ValueError:
+            return ""
+        if not isinstance(data, dict):
+            return ""
+        err = data.get("errMsg") or data.get("errmsg") or data.get("message")
+        if not err and isinstance(data.get("error"), dict):
+            err = data["error"].get("message")
+        if not err and isinstance(data.get("error"), str):
+            err = data["error"]
+        return clean_text(err or "", 160)
 
     def test_weread(self, actor: str) -> dict[str, Any]:
-        if not (self.secrets_dir / "weread_key").exists():
+        key = self._weread_key()
+        if not key:
             raise HttpError(400, "weread_not_configured", "尚未提交 WeRead Key")
-        if not self.demo_mode:
-            raise HttpError(501, "adapter_unavailable", "当前构建尚未集成真实 WeRead 适配器；Key 已保存，待适配器启用")
-        self._upsert_source_status("weread", "ok", "demo connection test")
+        if self.demo_mode:
+            self._upsert_source_status("weread", "ok", "demo connection test")
+            self.audit(actor, "sources.weread.test", "ok")
+            return {"ok": True, "status": "ok", "adapter": "demo", "message": "demo 连接测试通过（未访问微信读书官方接口）"}
+        try:
+            user = self._weread_call(key, "/user")
+            stats = self._weread_call(key, "/readdata/detail", {"mode": "weekly", "baseTime": 0})
+        except HttpError as exc:
+            if exc.code == "weread_auth_failed":
+                self._weread_auth_failed = True
+                self._upsert_source_status("weread", "stale", exc.message)
+            else:
+                self._upsert_source_status("weread", "partial", exc.message[:180])
+            self.audit(actor, "sources.weread.test", "error:" + str(exc.code))
+            raise
+        name = clean_text(user.get("name") or "", 40) or "微信读书用户"
+        week_seconds = stats.get("totalReadTime")
+        if not isinstance(week_seconds, (int, float)) or isinstance(week_seconds, bool) or week_seconds < 0:
+            week_seconds = 0
+        week_minutes = int(round(float(week_seconds) / 60))
+        read_days = stats.get("readDays")
+        if not isinstance(read_days, (int, float)) or isinstance(read_days, bool) or read_days < 0:
+            read_days = 0
+        checked = now_iso()
+        meta = self._weread_meta()
+        meta.update({"name": name, "last_checked_at": checked})
+        self._write_weread_meta(meta)
+        self._weread_auth_failed = False
+        detail = f"已连接 {name} · 本周阅读 {fmt_minutes(week_minutes)}"
+        self._upsert_source_status("weread", "ok", detail)
         self.audit(actor, "sources.weread.test", "ok")
-        return {"ok": True, "status": "ok", "adapter": "demo", "message": "demo 连接测试通过（未访问微信读书官方接口）"}
+        return {
+            "ok": True,
+            "status": "ok",
+            "adapter": "weread",
+            "message": detail,
+            "nickname": name,
+            "week_read_minutes": week_minutes,
+            "week_read_days": int(round(float(read_days))),
+        }
+
+    @staticmethod
+    def _weread_bucket_day(raw_key: Any) -> str:
+        text = str(raw_key or "").strip()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}.*", text):
+            return text[:10]
+        try:
+            stamp = float(text)
+            if stamp > 1e12:
+                stamp /= 1000.0
+            return datetime.fromtimestamp(stamp, tz=local_tz()).date().isoformat()
+        except Exception:
+            return ""
+
+    def _weread_daily_seconds(self, data: dict[str, Any], out: dict[str, float]) -> None:
+        buckets = data.get("readTimes")
+        if not isinstance(buckets, dict) or not buckets:
+            buckets = data.get("dailyReadTimes")
+        if not isinstance(buckets, dict):
+            return
+        for raw_key, raw_value in buckets.items():
+            if isinstance(raw_value, bool):
+                continue
+            try:
+                seconds = float(raw_value)
+            except (TypeError, ValueError):
+                continue
+            if seconds <= 0:
+                continue
+            day = self._weread_bucket_day(raw_key)
+            if day:
+                out[day] = max(out.get(day, 0.0), seconds)
+
+    def weread_sync(self, actor: str, days: int = 7) -> dict[str, Any]:
+        with self._weread_lock:
+            return self._weread_sync_locked(actor, days)
+
+    def _weread_sync_locked(self, actor: str, days: int = 7) -> dict[str, Any]:
+        """按自然周调用 /readdata/detail，取近 N 天逐日阅读时长写入 reading 事件并重建时间轴。"""
+        try:
+            days = max(1, min(30, int(days)))
+        except (TypeError, ValueError):
+            days = 7
+        key = self._weread_key()
+        if not key:
+            raise HttpError(400, "weread_not_configured", "请先填写并保存微信读书 API Key")
+        today = datetime.now(local_tz()).date()
+        start = today - timedelta(days=days - 1)
+        if self.demo_mode:
+            detail = f"demo 模式未访问微信读书接口（{days} 天）"
+            self._upsert_source_status("weread", "ok", detail)
+            return {
+                "ok": True, "days": days, "events": 0, "accepted": 0, "days_read": 0,
+                "total_minutes": 0, "message": detail, "adapter": "demo",
+                "range": {"start": start.isoformat(), "end": today.isoformat()},
+            }
+        daily: dict[str, float] = {}
+        week = start - timedelta(days=start.weekday())
+        try:
+            while week <= today:
+                base_dt = datetime(week.year, week.month, week.day, 12, 0, tzinfo=local_tz())
+                data = self._weread_call(key, "/readdata/detail", {"mode": "weekly", "baseTime": int(base_dt.timestamp())})
+                self._weread_daily_seconds(data, daily)
+                week = week + timedelta(days=7)
+        except HttpError as exc:
+            if exc.code == "weread_auth_failed":
+                self._weread_auth_failed = True
+                self._upsert_source_status("weread", "stale", exc.message)
+            else:
+                self._upsert_source_status("weread", "partial", exc.message[:180])
+            self.audit(actor, "sources.weread.sync", "error:" + str(exc.code))
+            raise
+        now = datetime.now(local_tz())
+        events: list[dict[str, Any]] = []
+        event_ids: list[str] = []
+        total_minutes = 0
+        days_read = 0
+        for offset in range(days):
+            day = (start + timedelta(days=offset)).isoformat()
+            event_id = f"weread-reading-{day}"
+            event_ids.append(event_id)
+            seconds = daily.get(day, 0.0)
+            minutes = int(round(seconds / 60.0))
+            if minutes <= 0:
+                continue
+            days_read += 1
+            total_minutes += minutes
+            day_obj = date_cls.fromisoformat(day)
+            noon = datetime(day_obj.year, day_obj.month, day_obj.day, 12, 0, tzinfo=local_tz())
+            ts_dt = noon if noon <= now + timedelta(minutes=5) else now
+            day_end = datetime(day_obj.year, day_obj.month, day_obj.day, tzinfo=local_tz()) + timedelta(days=1)
+            end_dt = min(ts_dt + timedelta(minutes=minutes), day_end)
+            events.append({
+                "event_id": event_id,
+                "type": "reading",
+                "ts": ts_dt.isoformat(timespec="seconds"),
+                "end_ts": end_dt.isoformat(timespec="seconds"),
+                "source": "weread",
+                "payload": {
+                    "minutes_read": minutes,
+                    "title": "微信读书",
+                    "source": "weread",
+                    "time_granularity": "day",
+                },
+            })
+        removed = 0
+        with self._connect() as conn:
+            for event_id in event_ids:
+                cur = conn.execute("DELETE FROM events WHERE event_id=? AND source='weread'", (event_id,))
+                removed += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+        accepted = 0
+        if events:
+            result = self.ingest_batch({"role": "admin", "device_id": "hub-weread", "source": "weread"}, {"events": events})
+            accepted = int(result.get("accepted") or 0)
+        for event in events:
+            day = str(event["ts"])[:10]
+            try:
+                self.rebuild_day(day)
+            except Exception as exc:  # pragma: no cover - best effort
+                self.audit("weread", "aggregate.error", f"{day}:{exc}")
+        for event_id in event_ids:
+            day = event_id[-10:]
+            if removed and not any(str(e["event_id"]) == event_id for e in events):
+                try:
+                    self.rebuild_day(day)
+                except Exception:
+                    pass
+        detail = (
+            f"近 {days} 天：阅读 {days_read} 天 · 共 {fmt_minutes(total_minutes)}"
+            if days_read > 0 else f"近 {days} 天暂无阅读记录"
+        )
+        self._upsert_source_status("weread", "ok" if days_read > 0 else "partial", detail)
+        meta = self._weread_meta()
+        meta.update({"last_sync_at": now_iso(), "last_days": days, "last_days_read": days_read, "last_total_minutes": total_minutes})
+        self._write_weread_meta(meta)
+        self._weread_auth_failed = False
+        self._weread_last_attempt = time.monotonic()
+        self.audit(actor, "sources.weread.sync", detail)
+        return {
+            "ok": True,
+            "adapter": "weread",
+            "days": days,
+            "events": len(events),
+            "accepted": accepted,
+            "days_read": days_read,
+            "total_minutes": total_minutes,
+            "range": {"start": start.isoformat(), "end": today.isoformat()},
+            "message": detail,
+        }
 
     # ---------------- reminders / plan / brief ----------------
     def put_reminders(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -3100,6 +3406,9 @@ class PfcHub:
             with self._mifit_lock:
                 self._mifit_auth_failed = False
                 self._mifit_last_attempt = 0.0
+        with self._weread_lock:
+            self._weread_auth_failed = False
+            self._weread_last_attempt = 0.0
         self.audit(actor, "admin.reset", json.dumps({"scope": scope, "removed": counts}, ensure_ascii=False))
         return {"ok": True, "scope": scope, "removed": counts, "reset_at": now}
 
@@ -4139,6 +4448,30 @@ class PfcHub:
             except Exception as exc:  # pragma: no cover
                 self.audit("scheduler", "retention.error", str(exc)[:200])
         self._maybe_mifit_sync()
+        self._maybe_weread_sync()
+
+    def _maybe_weread_sync(self) -> None:
+        """配置 Key 后每 60 分钟同步近 7 天微信读书阅读时长；失败只更新数据源状态。"""
+        if self.demo_mode or not self._weread_key():
+            return
+        if self._weread_auth_failed:
+            return
+        now = time.monotonic()
+        if now - self._weread_last_attempt < WEREAD_AUTO_SYNC_SECONDS:
+            return
+        if not self._weread_lock.acquire(blocking=False):
+            return
+        try:
+            self._weread_last_attempt = now
+            self.weread_sync("scheduler", 7)
+        except HttpError as exc:
+            if exc.code == "weread_auth_failed":
+                self._weread_auth_failed = True
+            self.audit("scheduler", "weread.error", str(exc.message or exc.code)[:200])
+        except Exception as exc:
+            self.audit("scheduler", "weread.error", str(exc)[:200])
+        finally:
+            self._weread_lock.release()
 
     def _maybe_mifit_sync(self) -> None:
         """每 15 分钟同步一次小米健康（与时间轴刷新同节拍）；失效后等重新扫码。"""
@@ -4516,6 +4849,12 @@ class HubHandler(BaseHTTPRequestHandler):
                 auth = self._auth(write=True)
                 actor = str(auth.get("device_id") or auth.get("actor") or "")
                 return self._json(200, self.hub.test_weread(actor))
+            if path == "/api/v1/sources/weread/sync":
+                auth = self._auth(write=True)
+                actor = str(auth.get("device_id") or auth.get("actor") or "")
+                self.hub.check_rate("weread-sync:" + actor, 20)
+                days = body.get("days")
+                return self._json(200, self.hub.weread_sync(actor, int(days) if isinstance(days, int) else 7))
             raise HttpError(404, "not_found", "路径不存在")
         except HttpError as exc:
             self._error(exc)

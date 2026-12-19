@@ -2,6 +2,7 @@ import type { PfcSettings, AiReasoningEffort } from './settings';
 import type { AiModelTestResult } from './ai';
 import type { ImportTaskDraft } from './data-import';
 import type { HubConnectionInfo, PairCodeResult } from './hub-onboarding';
+import type { WereadSyncResult, WereadTestResult } from './data-source';
 
 /**
  * 设置页宿主接口（V010-06）：设置页 UI 只通过此接口读写设置/打开/重载文件，
@@ -40,4 +41,8 @@ export interface PfcSettingsHost {
   listAiModels?(): Promise<string[]>;
   /** 设置页「发送 hi 测试」：用指定模型与推理强度发送 hi，返回简短回复。 */
   testAiModel?(options: { model: string; reasoningEffort: AiReasoningEffort }): Promise<AiModelTestResult>;
+  /** 保存微信读书 API Key（非空时先提交到 Hub）并测试连接；Key 只进不出、不落 Vault。 */
+  wereadSaveAndTest?(apiKey: string): Promise<WereadTestResult>;
+  /** 立即同步近 N 天微信读书阅读记录到行程时间轴。 */
+  wereadSync?(days?: number): Promise<WereadSyncResult>;
 }

@@ -98,6 +98,8 @@ export class PfcSettingTab extends PluginSettingTab {
   private hubTest: { ok: boolean; text: string } | null = null;
   private hubPairCode: PairCodeResult | null = null;
   private hubPairError: string | null = null;
+  private wereadBusy: 'test' | 'sync' | null = null;
+  private wereadResult: { ok: boolean; text: string } | null = null;
   private aiModels: string[] = [];
   private aiModelsBusy = false;
   private aiModelsNotice: string | null = null;
@@ -303,6 +305,51 @@ export class PfcSettingTab extends PluginSettingTab {
     hubFeedback.setAttribute('data-role', 'hub-feedback');
     hubSection.appendChild(hubFeedback);
     cards.appendChild(hubSection);
+
+    // ---- 微信读书（可选，由 Hub 服务器保存 Key 并定时拉取） ----
+    const wereadSection = this.createSection(doc, {
+      id: 'weread',
+      title: '微信读书（可选）',
+      icon: 'book-open',
+      description: '通过微信读书官方 Agent Gateway 拉取近 7 天每日阅读时长，写入行程时间轴的「阅读」事件；Hub 配置 Key 后每 60 分钟自动同步一次。API Key 只保存在 Hub 服务器且只进不出，不写入本机 Vault。',
+    });
+    const wereadRow = make(doc, 'div', 'pfc-setting-row pfc-setting-row--actions');
+    const wereadInfo = make(doc, 'div', 'pfc-setting-row__info');
+    wereadInfo.appendChild(make(doc, 'div', 'pfc-setting-label', '微信读书 API Key'));
+    wereadInfo.appendChild(
+      make(
+        doc,
+        'div',
+        'pfc-setting-desc',
+        '在微信读书 Skills 页面（weread.qq.com/r/weread-skills）获取以 wrk- 开头的 API Key。填写后点「保存并测试」；已保存过可留空直接测试或同步。',
+      ),
+    );
+    const wereadControl = make(doc, 'div', 'pfc-setting-control pfc-weread-control');
+    const wereadKeyInput = make(doc, 'input', 'pfc-setting-input pfc-weread-key');
+    wereadKeyInput.type = 'password';
+    wereadKeyInput.setAttribute('data-role', 'weread-api-key');
+    wereadKeyInput.setAttribute('aria-label', '微信读书 API Key');
+    wereadKeyInput.setAttribute('placeholder', 'wrk-…（只提交到 Hub）');
+    wereadKeyInput.setAttribute('autocomplete', 'off');
+    wereadKeyInput.setAttribute('spellcheck', 'false');
+    wereadControl.appendChild(wereadKeyInput);
+    const wereadActions = make(doc, 'div', 'pfc-settings__button-row pfc-weread-actions');
+    const wereadTestBtn = make(doc, 'button', 'pfc-btn pfc-btn--accent', '保存并测试');
+    wereadTestBtn.type = 'button';
+    wereadTestBtn.setAttribute('data-action', 'weread-save-test');
+    const wereadSyncBtn = make(doc, 'button', 'pfc-btn', '立即同步');
+    wereadSyncBtn.type = 'button';
+    wereadSyncBtn.setAttribute('data-action', 'weread-sync');
+    wereadActions.appendChild(wereadTestBtn);
+    wereadActions.appendChild(wereadSyncBtn);
+    wereadControl.appendChild(wereadActions);
+    wereadRow.appendChild(wereadInfo);
+    wereadRow.appendChild(wereadControl);
+    wereadSection.appendChild(wereadRow);
+    const wereadFeedback = make(doc, 'div', 'pfc-hub-feedback-wrap');
+    wereadFeedback.setAttribute('data-role', 'weread-feedback');
+    wereadSection.appendChild(wereadFeedback);
+    cards.appendChild(wereadSection);
 
     // ---- 按需 AI（可选，默认关闭） ----
     const aiSection = this.createSection(doc, {
@@ -870,7 +917,7 @@ export class PfcSettingTab extends PluginSettingTab {
 
   private applySettingsLayout(cards: HTMLElement, nav: HTMLElement, doc: Doc): void {
     const tabMap: Record<string, 'general' | 'tasks' | 'time' | 'data'> = {
-      file: 'general', behavior: 'general', hub: 'data',
+      file: 'general', behavior: 'general', hub: 'data', weread: 'data',
       plan: 'tasks', shortSyntax: 'tasks',
       day: 'time', focus: 'time', reminder: 'time',
       data: 'data',
@@ -1486,6 +1533,14 @@ export class PfcSettingTab extends PluginSettingTab {
       await this.handleHubTest();
       return;
     }
+    if (action === 'weread-save-test') {
+      await this.handleWereadSaveAndTest();
+      return;
+    }
+    if (action === 'weread-sync') {
+      await this.handleWereadSync();
+      return;
+    }
     if (action === 'hub-create-pair-code') {
       await this.handleHubCreatePairCode();
       return;
@@ -1739,6 +1794,76 @@ export class PfcSettingTab extends PluginSettingTab {
         ),
       );
       box.appendChild(card);
+    }
+  }
+
+  private async handleWereadSaveAndTest(): Promise<void> {
+    if (this.wereadBusy) return;
+    this.wereadBusy = 'test';
+    this.wereadResult = null;
+    this.updateWereadFeedback();
+    try {
+      await this.syncHubInputs();
+      const input = this.containerEl.querySelector<HTMLInputElement>('[data-role="weread-api-key"]');
+      const key = String(input?.value ?? '').trim();
+      if (key && (key.length < 8 || /\s/.test(key))) throw new Error('微信读书 API Key 格式不合法（至少 8 位且不含空白）');
+      if (!this.host.wereadSaveAndTest) throw new Error('当前环境不支持测试微信读书连接');
+      const res = await this.host.wereadSaveAndTest(key);
+      if (key && input) input.value = '';
+      this.wereadResult = { ok: true, text: res.message || '微信读书连接成功' };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.wereadResult = { ok: false, text: `微信读书连接失败：${message}` };
+    } finally {
+      this.wereadBusy = null;
+      this.updateWereadFeedback();
+    }
+  }
+
+  private async handleWereadSync(): Promise<void> {
+    if (this.wereadBusy) return;
+    this.wereadBusy = 'sync';
+    this.wereadResult = null;
+    this.updateWereadFeedback();
+    try {
+      await this.syncHubInputs();
+      if (!this.host.wereadSync) throw new Error('当前环境不支持同步微信读书');
+      const res = await this.host.wereadSync(7);
+      this.wereadResult = { ok: true, text: `已同步微信读书：${res.message || `近 ${res.days} 天阅读 ${res.days_read} 天`}` };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.wereadResult = { ok: false, text: `微信读书同步失败：${message}` };
+    } finally {
+      this.wereadBusy = null;
+      this.updateWereadFeedback();
+    }
+  }
+
+  /** 局部刷新微信读书按钮与结果，不重绘整个设置页（避免丢失 Key 输入与滚动位置）。 */
+  private updateWereadFeedback(): void {
+    const box = this.containerEl.querySelector('[data-role="weread-feedback"]') as HTMLElement | null;
+    const testBtn = this.containerEl.querySelector<HTMLButtonElement>('[data-action="weread-save-test"]');
+    const syncBtn = this.containerEl.querySelector<HTMLButtonElement>('[data-action="weread-sync"]');
+    if (testBtn) {
+      testBtn.disabled = this.wereadBusy !== null;
+      testBtn.textContent = this.wereadBusy === 'test' ? '连接中…' : '保存并测试';
+    }
+    if (syncBtn) {
+      syncBtn.disabled = this.wereadBusy !== null;
+      syncBtn.textContent = this.wereadBusy === 'sync' ? '同步中…' : '立即同步';
+    }
+    if (!box) return;
+    const doc = box.ownerDocument ?? document;
+    box.replaceChildren();
+    if (this.wereadBusy === 'test') {
+      box.appendChild(make(doc, 'div', 'pfc-hub-feedback', '正在保存并测试微信读书连接…'));
+    } else if (this.wereadBusy === 'sync') {
+      box.appendChild(make(doc, 'div', 'pfc-hub-feedback', '正在同步近 7 天微信读书阅读记录…'));
+    } else if (this.wereadResult) {
+      const res = make(doc, 'div', `pfc-hub-feedback ${this.wereadResult.ok ? 'is-ok' : 'is-error'}`, this.wereadResult.text);
+      res.setAttribute('data-role', 'weread-result');
+      res.setAttribute('role', 'status');
+      box.appendChild(res);
     }
   }
 
