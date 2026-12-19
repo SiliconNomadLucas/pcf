@@ -842,9 +842,12 @@ test('时间轴「外部 Agent 接入」：生成专用令牌、复制定时任�
     const notice = details.querySelector('[data-role="tl-agent-token-notice"]');
     assert.match(notice.textContent, /只显示这一次/);
     const promptBox = details.querySelector('[data-role="tl-agent-prompt"]');
-    assert.ok(promptBox, '显示可复制的定时任务指令文本框');
+    assert.ok(promptBox, '显示可复制的个人 Agent 指令文本框');
     assert.match(promptBox.value, /http:\/\/hub\.test\/api\/v1\/agent\/guide\?format=markdown/);
     assert.match(promptBox.value, /pfc_dev_e2e_fake_token/);
+    assert.match(promptBox.value, /日常对话模式（默认）/);
+    assert.match(promptBox.value, /提醒我/);
+    assert.match(promptBox.value, /已放入 PFC 待确认建议/);
     assert.match(promptBox.value, /day_budget\.remaining_minutes/);
     assert.match(promptBox.value, /最多提交 5 条/);
     assert.match(promptBox.value, /不要调用 decision 接口/);
@@ -866,7 +869,7 @@ test('时间轴「外部 Agent 接入」：生成专用令牌、复制定时任�
     await flush(10);
     assert.equal(copied, promptBox.value, '复制按钮写入完整指令');
     details = root.querySelector('[data-role="tl-agent-external"]');
-    assert.match(root.querySelector('.pfc-tl-ai-notice').textContent, /已复制定时任务指令/);
+    assert.match(root.querySelector('.pfc-tl-ai-notice').textContent, /已复制个人 Agent 指令/);
 
     const saved = JSON.stringify(await env.plugin.loadData());
     assert.doesNotMatch(saved, /pfc_dev_e2e_fake_token/, '专用令牌不持久化到插件设置');

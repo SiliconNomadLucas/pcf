@@ -68,7 +68,7 @@ AGENT_AUTO_PLAN_KIND = "auto_day_plan"
 AGENT_DEFAULT_TASK_MINUTES = 30
 AGENT_DAY_CAPACITY_DEFAULT_MINUTES = 480
 AGENT_DAY_CAPACITY_ENV = "PFC_DAY_CAPACITY_MINUTES"
-AGENT_GUIDE_VERSION = "2026-12-19.1"
+AGENT_GUIDE_VERSION = "2026-12-19.2"
 AGENT_CLIENT_MAX = 20
 AGENT_FORBIDDEN_RAW = ("\"lat\"", "\"lon\"", "\"transcript\"", "\"coordinates\"", "\"body\"", "\"audio\"")
 PROFILE_MAX_DOCS = 10
@@ -1824,6 +1824,15 @@ class PfcHub:
             "提交提案：POST /api/v1/agent/proposals，单次最多 5 条；kind 只能为 reschedule / prioritize / create_task / advice；evidence 必须来自上下文事实（如 task:<id>、day_budget:remaining_minutes、profile:<section>、timeline:...）。",
             "回读确认并汇报：GET /api/v1/agent/proposals?status=pending 核对已提交结果，向用户用中文简报「已提交 N 条待确认提案」，提醒用户打开 Obsidian 行程时间轴「Agent 建议」逐条确认。",
         ]
+        conversation_workflow = [
+            "识别意图：日常对话里只要出现「记一下 / 提醒我 / 安排 / 改期 / 推迟 / 先做 / 优先级 / 今天还有什么」等与计划相关的表达，就主动读取上下文帮用户管理 PFC；纯闲聊或没有行动意图时不要硬造任务。",
+            "先读指南与上下文：GET /api/v1/agent/guide?format=markdown，再 GET /api/v1/agent/context?date=YYYY-MM-DD（未特别说明按北京时间今天）。",
+            "提取要素并匹配已有任务：标题、日期 YYYY-MM-DD、时刻 HH:MM、估时（分钟）、项目/标签、优先级；相对日期按北京时间换算；能从 plan_context.tasks 找到对应任务时优先改期或调优先级，不要重复新建；关键信息不足时只追问一个最关键的问题。",
+            "遵循预算与去重：新排进今天的任务估时合计不得超过 day_budget.remaining_minutes；参考 profile_context 与 feedback；不重复 pending_proposals 中已有提案；单次对话最多提交 5 条。",
+            "只读询问（如「今天还有什么」「还剩多少时间」）：读取上下文后用中文概括今日任务、时间预算与重点即可，不提交提案。",
+            "提交提案：POST /api/v1/agent/proposals，kind 只能为 reschedule / prioritize / create_task / advice；evidence 使用 task:<id>、day_budget:remaining_minutes 等上下文事实。",
+            "回读并回复：GET /api/v1/agent/proposals?status=pending 确认后，用中文说明「已放入 PFC 待确认建议：…」，提醒用户到 Obsidian 行程时间轴「Agent 建议」确认；确认前不要声称已写入或已完成。完成/删除/改标题请让用户在 Obsidian 中直接操作。",
+        ]
         proposal_fields = {
             "allowed_top_level": ["kind", "task_id", "title", "rationale", "evidence", "patch", "expires_at"],
             "kind_rules": {
@@ -1860,7 +1869,7 @@ class PfcHub:
             "",
             "## 你是谁、能做什么",
             "",
-            "你可以由豆包工作、WorkBuddy 或其他支持 HTTP 与定时任务的 Agent 调用。你的职责是读取用户授权提供的 PFC 上下文，在今日时间预算内提交日程与待办**提案**；你不能替用户做最终决定，也不能直接修改 Vault。",
+            "你可以由豆包工作、WorkBuddy 或其他支持 HTTP 与定时任务的 Agent 调用。你的职责是读取用户授权提供的 PFC 上下文，在日常对话中主动帮用户管理任务与日程，并在今日时间预算内提交**待确认提案**；你不能替用户做最终决定，也不能直接修改 Vault。",
             "",
             "## 认证",
             "",
@@ -1879,6 +1888,19 @@ class PfcHub:
                 extra += f"（body: `{json.dumps(ep['body'], ensure_ascii=False)}`）"
             md.append(f"- `{ep['method']} {ep['path']}`{extra}：{ep['purpose']}。")
         md += [
+            "",
+            "## 个人对话模式（主动管理 PFC）",
+            "",
+            "当用户在日常聊天中提到要记任务、提醒、安排时间、改期、推迟、调整优先级、问今天安排等，按下面流程主动管理 PFC，不要等用户说出接口名：",
+            "",
+        ]
+        for idx, step in enumerate(conversation_workflow, 1):
+            md.append(f"{idx}. {step}")
+        md += [
+            "",
+            "对话示例：用户说「明天下午三点提醒我交周报，大概 40 分钟」→ 读取上下文后提交 `create_task` 提案：`patch.title=交周报`、`patch.scheduled=明天日期`、`patch.scheduledTime=15:00`、`patch.timeEstimate=40`，回复「已放入 PFC 待确认建议：明天 15:00 交周报（约 40 分钟），到 Obsidian 时间轴『Agent 建议』确认后生效。」",
+            "",
+            "如果用户说某任务「做完了」「删掉」或要改标题：外部 Agent 没有直接完成/删除权限，请告诉用户在 Obsidian 中操作，不要伪造已完成。",
             "",
             "## 每次定时任务的标准流程",
             "",
@@ -1910,6 +1932,21 @@ class PfcHub:
         md += [
             f"- 频率与上限：{safety['rate_limit']}",
             "- 鉴权错误：401 表示令牌无效或已撤销，请让用户回插件重新生成；403 `agent_scope_limited` 表示试图访问专用令牌范围之外的接口。",
+            "",
+            "## 可复制的个人对话指令模板",
+            "",
+            "导入 Skill 后，也可以把下面这段作为个人 Agent 的长期指令（替换占位符）：",
+            "",
+            "```text",
+            "你是我授权的 PFC 个人 Agent，负责在日常对话和每日计划中帮我管理任务、日程与待办建议。",
+            "1. 每次先读接入规范：GET <PFC_HUB_URL>/api/v1/agent/guide?format=markdown（请求头 Authorization: Bearer <专用_AGENT_令牌>）。",
+            "2. 当我在对话里提到「记一下 / 提醒我 / 安排 / 改期 / 推迟 / 先做 / 今天还有什么」等计划相关内容时，主动读取 GET <PFC_HUB_URL>/api/v1/agent/context?date=YYYY-MM-DD（北京时间今天），不要等我报接口名。",
+            "3. 从对话提取任务标题、日期、时刻、估时、项目、优先级；相对日期按北京时间换算；先匹配 plan_context.tasks，能改期或调优先级就不要重复新建；关键信息不足只问一个最关键的问题。",
+            "4. 新排进今天的任务估时合计不超过 day_budget.remaining_minutes；参考 profile_context、feedback；不要重复 pending_proposals 中已有提案；单次对话最多提交 5 条。",
+            "5. 需要改动时用 POST <PFC_HUB_URL>/api/v1/agent/proposals 提交待确认提案（kind 仅限 reschedule / prioritize / create_task / advice），只读询问则直接概括今日安排与剩余预算。",
+            "6. 提交后回读 pending 列表并告诉我「已放入 PFC 待确认建议：…」，提醒我到 Obsidian 时间轴「Agent 建议」确认；确认前不要声称已写入，也不要伪造完成/删除。",
+            "7. 只提交提案，不调用 decision，不修改 plan-context / profile-context，不读取原始事件接口，不直接改 Vault，不输出或记录令牌；接口失败或上下文缺失时直接说明原因，不编造任务和日期。",
+            "```",
             "",
             "## 可复制的定时任务指令模板",
             "",
@@ -1943,8 +1980,10 @@ class PfcHub:
             "name": "PFC 外部 Agent 接入指南",
             "version": version,
             "api_version": API_VERSION,
-            "audience": ["豆包工作", "WorkBuddy", "其他支持 HTTP 与定时任务的 Agent"],
-            "summary": "外部 Agent 读取 PFC 上下文并在时间预算内提交待办提案；所有写入由用户在 Obsidian 确认。",
+            "audience": ["豆包工作", "WorkBuddy", "个人 Agent", "其他支持 HTTP 与定时任务的 Agent"],
+            "modes": ["conversation", "scheduled"],
+            "summary": "个人 Agent 可在日常对话中主动管理 PFC 待办与日程，也可定时生成计划；所有改动以提案形式送交用户在 Obsidian 确认。",
+            "conversation_workflow": conversation_workflow,
             "auth": {
                 "header": "Authorization: Bearer <专用 Agent 令牌>",
                 "token_prefix": "pfc_dev_",
@@ -1955,7 +1994,8 @@ class PfcHub:
             "workflow": workflow,
             "proposal_fields": proposal_fields,
             "safety": safety,
-            "schedule_prompt_template": "\n".join(md[md.index("```text") + 1:md.index("```", md.index("```text") + 1)]),
+            "schedule_prompt_template": "\n".join(md[md.index("```text", md.index("## 可复制的定时任务指令模板")) + 1:md.index("```", md.index("```text", md.index("## 可复制的定时任务指令模板"))) ]),
+            "conversation_prompt_template": "\n".join(md[md.index("```text") + 1:md.index("```", md.index("```text") + 1)]),
             "markdown": "\n".join(md) + "\n",
         }
 

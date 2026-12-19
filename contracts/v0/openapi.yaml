@@ -468,7 +468,7 @@ paths:
           required: false
           schema: { type: string, enum: [json, markdown, md, text], default: json }
       responses:
-        '200': { description: 'JSON：{name,version,api_version,audience,summary,auth,endpoints,workflow,proposal_fields,safety,schedule_prompt_template,markdown}；format=markdown 时返回 text/markdown 纯文本' }
+        '200': { description: 'JSON：{name,version,api_version,audience,modes,summary,auth,endpoints,workflow,conversation_workflow,proposal_fields,safety,schedule_prompt_template,conversation_prompt_template,markdown}；format=markdown 时返回 text/markdown 纯文本' }
         '401': { description: unauthorized }
   /api/v1/agent/clients:
     get:

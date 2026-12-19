@@ -119,6 +119,11 @@ test('外部 Agent 核心：定时任务指令包含接入信息、预算/画像
   assert.match(prompt, /不要调用 decision 接口/);
   assert.match(prompt, /不要修改 plan-context \/ profile-context/);
   assert.match(prompt, /直接改 Vault/);
+  assert.match(prompt, /个人 Agent/);
+  assert.match(prompt, /日常对话模式/);
+  assert.match(prompt, /提醒我/);
+  assert.match(prompt, /已放入 PFC 待确认建议/);
+  assert.match(prompt, /完成\/删除\/改标题/);
   assert.match(prompt, /不要编造任务和日期/);
 
   const placeholders = ext.buildExternalAgentPrompt({ hubUrl: '  ', token: '  ' });

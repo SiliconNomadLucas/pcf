@@ -21403,7 +21403,7 @@ async function createExternalAgentClient(base, token, name, fetchFn) {
   return {
     client,
     token: issued,
-    notice: asString2(src.notice, 300) || "\u4E13\u7528 Agent \u4EE4\u724C\u53EA\u663E\u793A\u8FD9\u4E00\u6B21\uFF0C\u8BF7\u7ACB\u5373\u590D\u5236\u5B9A\u65F6\u4EFB\u52A1\u6307\u4EE4\u3002"
+    notice: asString2(src.notice, 300) || "\u4E13\u7528 Agent \u4EE4\u724C\u53EA\u663E\u793A\u8FD9\u4E00\u6B21\uFF0C\u8BF7\u7ACB\u5373\u590D\u5236\u4E2A\u4EBA Agent \u6307\u4EE4\u3002"
   };
 }
 async function revokeExternalAgentClient(base, token, clientId, fetchFn) {
@@ -21430,7 +21430,7 @@ function buildExternalAgentPrompt(options) {
   const agentName = ((_a = options.agentName) == null ? void 0 : _a.trim().slice(0, 60)) || "\u5916\u90E8 Agent";
   const schedule = ((_b = options.scheduleLabel) == null ? void 0 : _b.trim().slice(0, 80)) || "\u6BCF\u5929 06:30\uFF08\u5317\u4EAC\u65F6\u95F4\uFF0C\u53EF\u6309\u4F60\u7684\u5B9A\u65F6\u4EFB\u52A1\u8C03\u6574\uFF09";
   return [
-    `\u4F60\u662F\u6211\u6388\u6743\u7684 PFC \u5916\u90E8\u89C4\u5212 Agent\uFF08\u540D\u79F0\uFF1A${agentName}\uFF09\u3002\u8BF7\u5728\u6BCF\u6B21\u5B9A\u65F6\u4EFB\u52A1\u4E2D\u8BFB\u53D6\u6211\u7684 PFC \u4E0A\u4E0B\u6587\uFF0C\u4E3A\u6211\u751F\u6210\u65E5\u7A0B\u4E0E\u5F85\u529E\u63D0\u6848\u3002\u4F60\u53EA\u80FD\u63D0\u4EA4\u5F85\u786E\u8BA4\u63D0\u6848\uFF0C\u6240\u6709\u5199\u5165\u7531\u6211\u5728 Obsidian \u4E2D\u786E\u8BA4\u3002`,
+    `\u4F60\u662F\u6211\u6388\u6743\u7684 PFC \u4E2A\u4EBA Agent\uFF08\u540D\u79F0\uFF1A${agentName}\uFF09\uFF0C\u8D1F\u8D23\u5728\u65E5\u5E38\u5BF9\u8BDD\u548C\u5B9A\u65F6\u4EFB\u52A1\u4E2D\u5E2E\u6211\u7BA1\u7406 PFC \u7684\u4EFB\u52A1\u3001\u65E5\u7A0B\u4E0E\u5F85\u529E\u5EFA\u8BAE\u3002\u4F60\u53EA\u80FD\u63D0\u4EA4\u5F85\u786E\u8BA4\u63D0\u6848\uFF0C\u6240\u6709\u5199\u5165\u7531\u6211\u5728 Obsidian \u4E2D\u786E\u8BA4\u3002`,
     "",
     "\u3010\u63A5\u5165\u4FE1\u606F\u3011",
     `- PFC Hub\uFF1A${hub}`,
@@ -21439,7 +21439,13 @@ function buildExternalAgentPrompt(options) {
     `- \u63A5\u5165\u6307\u5357\uFF1AGET ${hub}/api/v1/agent/guide?format=markdown`,
     `- \u5EFA\u8BAE\u5B9A\u65F6\uFF1A${schedule}`,
     "",
-    "\u3010\u6BCF\u6B21\u6267\u884C\u6B65\u9AA4\u3011",
+    "\u3010\u65E5\u5E38\u5BF9\u8BDD\u6A21\u5F0F\uFF08\u9ED8\u8BA4\uFF09\u3011",
+    "1. \u5F53\u6211\u5728\u5BF9\u8BDD\u91CC\u63D0\u5230\u300C\u8BB0\u4E00\u4E0B / \u63D0\u9192\u6211 / \u5B89\u6392 / \u6539\u671F / \u63A8\u8FDF / \u5148\u505A / \u4F18\u5148\u7EA7 / \u4ECA\u5929\u8FD8\u6709\u4EC0\u4E48\u300D\u7B49\u8BA1\u5212\u76F8\u5173\u5185\u5BB9\u65F6\uFF0C\u4E3B\u52A8\u8BFB\u53D6\u63A5\u5165\u6307\u5357\u548C\u4ECA\u65E5\u4E0A\u4E0B\u6587\uFF08GET " + hub + "/api/v1/agent/context?date=YYYY-MM-DD\uFF0C\u65E5\u671F\u6309\u5317\u4EAC\u65F6\u95F4\u4ECA\u5929\uFF09\uFF0C\u4E0D\u8981\u7B49\u6211\u62A5\u63A5\u53E3\u540D\uFF1B\u7EAF\u95F2\u804A\u4E0D\u8981\u786C\u9020\u4EFB\u52A1\u3002",
+    "2. \u4ECE\u5BF9\u8BDD\u63D0\u53D6\u6807\u9898\u3001\u65E5\u671F\u3001\u65F6\u523B\u3001\u4F30\u65F6\uFF08\u5206\u949F\uFF09\u3001\u9879\u76EE\u4E0E\u4F18\u5148\u7EA7\uFF1B\u76F8\u5BF9\u65E5\u671F\u6309\u5317\u4EAC\u65F6\u95F4\u6362\u7B97\u4E3A YYYY-MM-DD\u3001\u65F6\u523B HH:MM\uFF1B\u5173\u952E\u4FE1\u606F\u4E0D\u8DB3\u65F6\u53EA\u95EE\u4E00\u4E2A\u6700\u5173\u952E\u7684\u95EE\u9898\uFF0C\u4E0D\u8981\u51ED\u7A7A\u7F16\u9020\u3002",
+    "3. \u5148\u5339\u914D plan_context.tasks\uFF1A\u80FD\u5BF9\u5DF2\u6709\u4EFB\u52A1\u6539\u671F\u6216\u8C03\u4F18\u5148\u7EA7\u5C31\u4E0D\u8981\u91CD\u590D\u65B0\u5EFA\uFF1B\u4E0D\u91CD\u590D pending_proposals \u4E2D\u5DF2\u6709\u63D0\u6848\uFF1B\u53EA\u8BFB\u8BE2\u95EE\uFF08\u5982\u4ECA\u5929\u8FD8\u6709\u4EC0\u4E48\u3001\u8FD8\u5269\u591A\u5C11\u65F6\u95F4\uFF09\u76F4\u63A5\u6982\u62EC\u4ECA\u65E5\u4EFB\u52A1\u4E0E\u5269\u4F59\u9884\u7B97\uFF0C\u4E0D\u63D0\u4EA4\u63D0\u6848\u3002",
+    "4. \u9700\u8981\u6539\u52A8\u65F6\u63D0\u4EA4\u63D0\u6848\uFF08POST " + hub + "/api/v1/agent/proposals\uFF0C\u5355\u6B21\u6700\u591A\u63D0\u4EA4 5 \u6761\uFF09\uFF1A\u8BF4\u660E\u300C\u5DF2\u653E\u5165 PFC \u5F85\u786E\u8BA4\u5EFA\u8BAE\uFF1A\u2026\u300D\uFF0C\u63D0\u9192\u6211\u5230 Obsidian \u884C\u7A0B\u65F6\u95F4\u8F74\u300CAgent \u5EFA\u8BAE\u300D\u786E\u8BA4\uFF1B\u786E\u8BA4\u524D\u4E0D\u8981\u58F0\u79F0\u5DF2\u5199\u5165\u3002\u6211\u8981\u6C42\u5B8C\u6210/\u5220\u9664/\u6539\u6807\u9898\u65F6\uFF0C\u8BF7\u8BA9\u6211\u5728 Obsidian \u4E2D\u64CD\u4F5C\uFF0C\u4E0D\u8981\u4F2A\u9020\u5B8C\u6210\u3002",
+    "",
+    "\u3010\u5B9A\u65F6\u4EFB\u52A1\u6A21\u5F0F\u3011",
     `1. \u5148\u9605\u8BFB\u63A5\u5165\u89C4\u8303\uFF1AGET ${hub}/api/v1/agent/guide?format=markdown\uFF08\u5E26\u4E0A\u8FF0\u8BA4\u8BC1\u5934\uFF09\uFF0C\u5B57\u6BB5\u4E0E\u8FB9\u754C\u4EE5\u6700\u65B0\u6307\u5357\u4E3A\u51C6\u3002`,
     `2. \u8BFB\u53D6\u4ECA\u65E5\u4E0A\u4E0B\u6587\uFF1AGET ${hub}/api/v1/agent/context?date=YYYY-MM-DD\uFF08\u65E5\u671F\u7528\u4ECA\u5929\uFF0C\u5317\u4EAC\u65F6\u95F4\uFF09\u3002`,
     "3. \u5728 day_budget.remaining_minutes \u5185\u5B89\u6392\uFF1A\u65B0\u5B89\u6392\u4EFB\u52A1\u4F30\u65F6\u5408\u8BA1\u4E0D\u5F97\u8D85\u8FC7\u5269\u4F59\u5206\u949F\u6570\uFF1B\u653E\u4E0D\u4E0B\u7684\u5927\u4EFB\u52A1\u4E0D\u8981\u6392\u8FDB\u4ECA\u5929\uFF0C\u6539\u4E3A\u5EFA\u8BAE\u987A\u5EF6\u6216\u7ED9\u51FA advice\uFF1B\u4F18\u5148\u9AD8\u4F18\u5148\u7EA7\u3001\u903E\u671F\u4E14\u4F30\u65F6\u653E\u5F97\u4E0B\u7684\u4EFB\u52A1\uFF1B\u53C2\u8003 profile_context \u7684\u5F53\u524D\u91CD\u70B9\u4E0E\u504F\u597D\u3001feedback \u7684\u6B63\u8D1F\u53CD\u9988\uFF1B\u4E0D\u8981\u91CD\u590D pending_proposals \u4E2D\u5DF2\u6709\u63D0\u6848\u3002",
@@ -23545,7 +23551,7 @@ var PfcTimelinePanel = class {
         externalDraftName: "",
         externalClients: merged,
         error: "",
-        notice: `\u5DF2\u4E3A\u300C${created.client.name}\u300D\u751F\u6210\u4E13\u7528 Agent \u4EE4\u724C\uFF0C\u8BF7\u590D\u5236\u4E0B\u65B9\u5B9A\u65F6\u4EFB\u52A1\u6307\u4EE4\uFF08\u4EE4\u724C\u53EA\u663E\u793A\u8FD9\u4E00\u6B21\uFF09`
+        notice: `\u5DF2\u4E3A\u300C${created.client.name}\u300D\u751F\u6210\u4E13\u7528 Agent \u4EE4\u724C\uFF0C\u8BF7\u590D\u5236\u4E0B\u65B9\u4E2A\u4EBA Agent \u6307\u4EE4\uFF08\u4EE4\u724C\u53EA\u663E\u793A\u8FD9\u4E00\u6B21\uFF09`
       };
       this.renderAgentPanel();
     } catch (err) {
@@ -23582,7 +23588,7 @@ var PfcTimelinePanel = class {
       }
     }
     if (this.state.disposed) return;
-    this.state.agent = copied ? { ...this.state.agent, notice: "\u5DF2\u590D\u5236\u5B9A\u65F6\u4EFB\u52A1\u6307\u4EE4\uFF08\u542B\u4E13\u7528\u4EE4\u724C\uFF0C\u8BF7\u52FF\u53D1\u5230\u516C\u5F00\u7FA4\u804A\uFF09", error: "" } : { ...this.state.agent, error: "\u590D\u5236\u5931\u8D25\uFF1A\u8BF7\u624B\u52A8\u9009\u4E2D\u547D\u4EE4\u6587\u672C\u6846\u5185\u5BB9\u590D\u5236\u3002", notice: "" };
+    this.state.agent = copied ? { ...this.state.agent, notice: "\u5DF2\u590D\u5236\u4E2A\u4EBA Agent \u6307\u4EE4\uFF08\u542B\u4E13\u7528\u4EE4\u724C\uFF0C\u8BF7\u52FF\u53D1\u5230\u516C\u5F00\u7FA4\u804A\uFF09", error: "" } : { ...this.state.agent, error: "\u590D\u5236\u5931\u8D25\uFF1A\u8BF7\u624B\u52A8\u9009\u4E2D\u547D\u4EE4\u6587\u672C\u6846\u5185\u5BB9\u590D\u5236\u3002", notice: "" };
     this.renderAgentPanel();
   }
   async revokeExternalAgent(clientId) {
@@ -23636,7 +23642,7 @@ var PfcTimelinePanel = class {
     }));
     details.appendChild(createEl(doc, "div", {
       cls: "pfc-tl-muted pfc-tl-agent-external-hint",
-      text: "\u7B7E\u53D1\u4EE4\u724C\u540E\uFF0C\u8C46\u5305\u5DE5\u4F5C / WorkBuddy \u53EF\u5B9A\u65F6\u8BFB\u53D6\u4E0A\u4E0B\u6587\u5E76\u63D0\u4EA4\u5F85\u529E\u63D0\u6848\u3002"
+      text: "\u7B7E\u53D1\u4EE4\u724C\u540E\uFF0C\u8C46\u5305\u5DE5\u4F5C / WorkBuddy \u7B49\u4E2A\u4EBA Agent \u53EF\u5728\u5BF9\u8BDD\u4E2D\u4E3B\u52A8\u7BA1\u7406\u5F85\u529E\uFF0C\u4E5F\u53EF\u5B9A\u65F6\u8BFB\u53D6\u4E0A\u4E0B\u6587\u5E76\u63D0\u4EA4\u63D0\u6848\u3002"
     }));
     const createRow = createEl(doc, "div", { cls: "pfc-tl-agent-external-row" });
     const nameInput = createEl(doc, "input", {
@@ -23662,7 +23668,7 @@ var PfcTimelinePanel = class {
       const notice = createEl(doc, "div", {
         cls: "pfc-tl-ai-notice",
         attrs: { "data-role": "tl-agent-token-notice" },
-        text: agent.externalNotice || "\u4E13\u7528 Agent \u4EE4\u724C\u53EA\u663E\u793A\u8FD9\u4E00\u6B21\uFF0C\u8BF7\u7ACB\u5373\u590D\u5236\u5B9A\u65F6\u4EFB\u52A1\u6307\u4EE4\uFF1B\u5237\u65B0\u9762\u677F\u540E\u4E0D\u4F1A\u56DE\u663E\u3002"
+        text: agent.externalNotice || "\u4E13\u7528 Agent \u4EE4\u724C\u53EA\u663E\u793A\u8FD9\u4E00\u6B21\uFF0C\u8BF7\u7ACB\u5373\u590D\u5236\u4E2A\u4EBA Agent \u6307\u4EE4\uFF1B\u5237\u65B0\u9762\u677F\u540E\u4E0D\u4F1A\u56DE\u663E\u3002"
       });
       details.appendChild(notice);
       const prompt = buildExternalAgentPrompt({
@@ -23676,7 +23682,7 @@ var PfcTimelinePanel = class {
           readonly: "readonly",
           rows: "10",
           "data-role": "tl-agent-prompt",
-          "aria-label": "\u5916\u90E8 Agent \u5B9A\u65F6\u4EFB\u52A1\u6307\u4EE4"
+          "aria-label": "\u4E2A\u4EBA Agent \u63A5\u5165\u6307\u4EE4"
         }
       });
       promptBox.value = prompt;
@@ -23691,7 +23697,7 @@ var PfcTimelinePanel = class {
       copyRow.appendChild(copyBtn);
       copyRow.appendChild(createEl(doc, "span", {
         cls: "pfc-tl-muted pfc-tl-agent-external-hint",
-        text: "\u7C98\u8D34\u5230\u5B9A\u65F6\u4EFB\u52A1\u63D0\u793A\u8BCD\uFF08\u5EFA\u8BAE\u6BCF\u5929 06:30\uFF09\u3002"
+        text: "\u7C98\u8D34\u5230\u4E2A\u4EBA Agent \u7684 Skill / \u957F\u671F\u6307\u4EE4\u6216\u5B9A\u65F6\u4EFB\u52A1\u63D0\u793A\u8BCD\uFF08\u5EFA\u8BAE\u6BCF\u5929 06:30\uFF09\u3002"
       }));
       details.appendChild(copyRow);
     }
@@ -24198,8 +24204,23 @@ var PfcTimelinePanel = class {
         return { label: "\u6D3B\u52A8", detail, minutes };
     }
   }
+  friendlyApp(raw) {
+    const name = String(raw || "").trim();
+    const key = name.toLowerCase();
+    const noise = /* @__PURE__ */ new Set(["explorer", "shellhost", "startmenuexperiencehost", "searchhost", "taskbar", "applicationframehost", "textinputhost", "widgets", "lockapp", "progman", "clash verge", "pfc desktop", "systemsettings", "taskmgr"]);
+    if (!name || noise.has(key)) return "";
+    const names = { doubao: "\u8C46\u5305", obsidian: "Obsidian", baidunetdisk: "\u767E\u5EA6\u7F51\u76D8", baidunetdiskunite: "\u767E\u5EA6\u7F51\u76D8", weixin: "\u5FAE\u4FE1", wechat: "\u5FAE\u4FE1", msedge: "Edge", chrome: "Chrome", firefox: "Firefox", code: "VS Code" };
+    return names[key] || name.slice(0, 20);
+  }
+  summaryActivityOf(item) {
+    const act = this.activityOf(item);
+    if (item.kind === "browser_highlight") return { label: "\u7535\u8111\u4F7F\u7528", detail: "\u6D4F\u89C8\u7F51\u9875", minutes: act.minutes };
+    if (item.kind === "window_focus") return { label: act.label, detail: this.friendlyApp(act.detail), minutes: act.minutes };
+    if (["voice", "task", "calendar"].includes(item.kind)) return { ...act, detail: String(item.summary || act.detail || "").trim() };
+    return act;
+  }
   buildLocalDigest(tl) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _A, _B, _C, _D, _E, _F;
     const s = (_a = tl.summary) != null ? _a : {};
     const ordered = [...(_b = tl.items) != null ? _b : []].sort((a, b) => String(a.start || "").localeCompare(String(b.start || "")));
     const sleepItem = ordered.find((it) => it.kind === "sleep");
@@ -24238,55 +24259,107 @@ var PfcTimelinePanel = class {
       ["\u665A\u4E0A", 18, 24]
     ];
     const blocks = [];
+    const activities = [];
     for (const [period, startH, endH] of windows) {
       const bucket = nonSleep.filter((it) => {
+        if (it.kind === "notification") return false;
         const d = new Date(it.start || "");
         const hour = Number.isNaN(d.getTime()) ? Number(String(it.start || "").slice(11, 13)) : d.getHours();
         return hour >= startH && hour < endH;
       });
       if (bucket.length === 0) continue;
       const totals = /* @__PURE__ */ new Map();
+      const counts = /* @__PURE__ */ new Map();
       const details = /* @__PURE__ */ new Map();
       for (const it of bucket) {
-        const act = this.activityOf(it);
+        const act = this.summaryActivityOf(it);
         totals.set(act.label, ((_i = totals.get(act.label)) != null ? _i : 0) + act.minutes);
+        counts.set(act.label, ((_j = counts.get(act.label)) != null ? _j : 0) + 1);
         if (act.detail) {
-          const inner = (_j = details.get(act.label)) != null ? _j : /* @__PURE__ */ new Map();
-          inner.set(act.detail, ((_k = inner.get(act.detail)) != null ? _k : 0) + Math.max(act.minutes, 1));
+          const inner = (_k = details.get(act.label)) != null ? _k : /* @__PURE__ */ new Map();
+          inner.set(act.detail, ((_l = inner.get(act.detail)) != null ? _l : 0) + Math.max(act.minutes, 1));
           details.set(act.label, inner);
         }
       }
-      const topLabel = (_m = (_l = [...totals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]) == null ? void 0 : _l[0]) != null ? _m : "\u6D3B\u52A8";
-      const topMinutes = (_n = totals.get(topLabel)) != null ? _n : 0;
-      const topText = topMinutes > 0 && topLabel !== "\u5904\u7406\u5F85\u529E" && topLabel !== "\u5F55\u97F3\u8BB0\u5F55" ? `${topLabel.startsWith("\u5728") ? "\u4E3B\u8981" : "\u4E3B\u8981\u5728"}${topLabel}${topLabel === "\u7535\u8111\u4F7F\u7528" || topLabel === "\u624B\u673A\u4F7F\u7528" ? ` ${fmtDur2(topMinutes)}` : ""}` : `\u4EE5${topLabel}\u4E3A\u4E3B\uFF08${bucket.length} \u6761\uFF09`;
+      const topLabel = (_n = (_m = [...totals.entries()].sort((a, b) => {
+        var _a2, _b2;
+        return b[1] - a[1] || ((_a2 = counts.get(b[0])) != null ? _a2 : 0) - ((_b2 = counts.get(a[0])) != null ? _b2 : 0) || a[0].localeCompare(b[0]);
+      })[0]) == null ? void 0 : _m[0]) != null ? _n : "\u6D3B\u52A8";
+      const topMinutes = (_o = totals.get(topLabel)) != null ? _o : 0;
+      const detailRank = [...((_p = details.get(topLabel)) != null ? _p : /* @__PURE__ */ new Map()).entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      const detailNames = detailRank.map(([name]) => name).filter(Boolean).slice(0, 4);
+      const extras = [];
+      for (const [label, mins] of [...totals.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+        if (label === topLabel) continue;
+        if (label.endsWith("\u505C\u7559") && mins < 10) continue;
+        if (label === "\u5916\u51FA/\u901A\u52E4" && mins < 5) continue;
+        if (["\u5904\u7406\u5F85\u529E", "\u5F55\u97F3\u8BB0\u5F55", "\u6D88\u606F\u901A\u77E5", "\u65E5\u7A0B", "AI \u5BF9\u8BDD"].includes(label)) {
+          const firstDetail = [...((_q = details.get(label)) != null ? _q : /* @__PURE__ */ new Map()).keys()][0];
+          extras.push(label === "\u5F55\u97F3\u8BB0\u5F55" && firstDetail ? `\u5F55\u97F3\u8BB0\u5F55\uFF1A${firstDetail}` : `${label} ${(_r = counts.get(label)) != null ? _r : 1} \u6761`);
+        } else {
+          extras.push(mins > 0 ? `${label} ${fmtDur2(mins)}` : `${label} ${(_s = counts.get(label)) != null ? _s : 1} \u6761`);
+        }
+        if (extras.length >= 2) break;
+      }
+      let core;
+      let activitySummary;
+      if (topLabel === "\u7535\u8111\u4F7F\u7528" || topLabel === "\u624B\u673A\u4F7F\u7528") {
+        core = detailNames.length ? `${topLabel}\uFF08${detailNames.join("\u3001")}\uFF09` : topLabel;
+        activitySummary = detailNames.join("\u3001") || fmtDur2(topMinutes);
+      } else if (topLabel.endsWith("\u505C\u7559")) {
+        core = topLabel;
+        activitySummary = topMinutes > 0 ? `\u505C\u7559 ${fmtDur2(topMinutes)}` : topLabel;
+      } else {
+        core = detailNames.length ? `${topLabel}\uFF08${detailNames.slice(0, 2).join("\u3001")}\uFF09` : topLabel;
+        activitySummary = detailNames.slice(0, 2).join("\u3001") || `${(_t = counts.get(topLabel)) != null ? _t : 1} \u6761`;
+      }
+      if (extras.length) activitySummary += ` \xB7 ${extras.join("\uFF0C")}`;
+      const topText = core + (extras.length ? `\uFF1B\u53E6\u6709 ${extras.join("\u3001")}` : "");
       const startDates = bucket.map((it) => Date.parse(it.start || "")).filter(Number.isFinite);
       const endDates = bucket.map((it) => Date.parse(it.end || it.start || "")).filter(Number.isFinite);
       const range = startDates.length && endDates.length ? `${hhmm2(new Date(Math.min(...startDates)).toISOString())}\u2013${hhmm2(new Date(Math.max(...endDates)).toISOString())}` : "";
       blocks.push({ period, range, label: topLabel, text: topText });
+      if (startDates.length && endDates.length) {
+        const kindMap = { \u7535\u8111\u4F7F\u7528: "window_focus", \u624B\u673A\u4F7F\u7528: "window_focus", \u5916\u51FA\u901A\u52E4: "trip", \u9605\u8BFB: "reading", \u8FD0\u52A8: "workout", \u5F55\u97F3\u8BB0\u5F55: "voice", \u5904\u7406\u5F85\u529E: "task", \u65E5\u7A0B: "calendar", AI\u5BF9\u8BDD: "ai_doc" };
+        activities.push({
+          kind: (_u = kindMap[topLabel]) != null ? _u : topLabel.endsWith("\u505C\u7559") ? "stay" : "summary",
+          title: topLabel,
+          summary: activitySummary,
+          start: new Date(Math.min(...startDates)).toISOString(),
+          end: new Date(Math.max(...endDates)).toISOString()
+        });
+      }
     }
+    if (sleepItem) {
+      const sleepParts = [fmtDur2((_v = s.sleep_minutes) != null ? _v : 0)];
+      if (hhmm2(sleepItem.end || "") !== "--:--") sleepParts.push(`${hhmm2(sleepItem.end || "")} \u8D77\u5E8A`);
+      if (s.steps) sleepParts.push(`\u6B65\u6570 ${Math.round(s.steps)}`);
+      activities.push({ kind: "sleep", title: "\u7761\u7720", summary: sleepParts.join(" \xB7 "), start: sleepItem.start, end: sleepItem.end });
+    }
+    activities.sort((a, b) => String(a.start || "").localeCompare(String(b.start || "")));
     const inferences = [];
-    const pcMin = (_o = s.pc_minutes) != null ? _o : 0;
-    const phoneMin = (_p = s.phone_minutes) != null ? _p : 0;
+    const pcMin = (_w = s.pc_minutes) != null ? _w : 0;
+    const phoneMin = (_x = s.phone_minutes) != null ? _x : 0;
     if (pcMin >= 30 || phoneMin >= 30) {
       if (pcMin >= phoneMin) inferences.push(`\u7535\u8111\u4F7F\u7528 ${fmtDur2(pcMin)}\uFF0C\u63A8\u65AD\u4EE5\u684C\u9762\u5DE5\u4F5C/\u5B66\u4E60\u4E3A\u4E3B\u3002`);
       else inferences.push(`\u624B\u673A\u4F7F\u7528 ${fmtDur2(phoneMin)}\uFF0C\u63A8\u65AD\u4EE5\u79FB\u52A8\u7AEF\u6C9F\u901A\u6216\u788E\u7247\u6D4F\u89C8\u4E3A\u4E3B\u3002`);
     }
-    const places = (_q = s.places_visited) != null ? _q : [];
-    if (places.length >= 2 || ((_r = s.trip_minutes) != null ? _r : 0) >= 20) {
-      const modes = ((_s = s.trip_modes) != null ? _s : []).length ? `\uFF08${((_t = s.trip_modes) != null ? _t : []).join("\u3001")}\uFF09` : "";
-      inferences.push(`${s.first_place || "\u8D77\u70B9"} \u2192 ${s.last_place || "\u7EC8\u70B9"}\uFF0C\u51FA\u884C ${fmtDur2((_u = s.trip_minutes) != null ? _u : 0)}${modes}\uFF0C\u63A8\u65AD\u5F53\u5929\u6709\u901A\u52E4\u6216\u5916\u51FA\u5B89\u6392\u3002`);
-    } else if (places.length === 1 && ((_v = s.stay_minutes) != null ? _v : 0) >= 120) {
+    const places = (_y = s.places_visited) != null ? _y : [];
+    if (places.length >= 2 || ((_z = s.trip_minutes) != null ? _z : 0) >= 20) {
+      const modes = ((_A = s.trip_modes) != null ? _A : []).length ? `\uFF08${((_B = s.trip_modes) != null ? _B : []).join("\u3001")}\uFF09` : "";
+      inferences.push(`${s.first_place || "\u8D77\u70B9"} \u2192 ${s.last_place || "\u7EC8\u70B9"}\uFF0C\u51FA\u884C ${fmtDur2((_C = s.trip_minutes) != null ? _C : 0)}${modes}\uFF0C\u63A8\u65AD\u5F53\u5929\u6709\u901A\u52E4\u6216\u5916\u51FA\u5B89\u6392\u3002`);
+    } else if (places.length === 1 && ((_D = s.stay_minutes) != null ? _D : 0) >= 120) {
       inferences.push(`\u4E3B\u8981\u505C\u7559\u5728 ${places[0]}\uFF0C\u63A8\u65AD\u4EE5\u56FA\u5B9A\u573A\u6240\u6D3B\u52A8\u4E3A\u4E3B\u3002`);
     }
     if (s.tasks_total !== null && s.tasks_total !== void 0 && s.tasks_total > 0) {
-      inferences.push(`\u5F85\u529E\u5B8C\u6210 ${(_w = s.tasks_done) != null ? _w : 0}/${s.tasks_total}\uFF0C\u63A8\u65AD\u5F53\u5929\u6709\u8BA1\u5212\u6267\u884C\u8BB0\u5F55\u3002`);
+      inferences.push(`\u5F85\u529E\u5B8C\u6210 ${(_E = s.tasks_done) != null ? _E : 0}/${s.tasks_total}\uFF0C\u63A8\u65AD\u5F53\u5929\u6709\u8BA1\u5212\u6267\u884C\u8BB0\u5F55\u3002`);
     }
     if (inferences.length === 0) inferences.push("\u5F53\u5929\u8BB0\u5F55\u8F83\u5C11\uFF0C\u6682\u4E0D\u8DB3\u4EE5\u5224\u65AD\u7A33\u5B9A\u884C\u4E3A\u6A21\u5F0F\u3002");
     const context = [];
     if (s.first_place || s.last_place) {
       context.push(`\u6D3B\u52A8\u8303\u56F4\uFF1A${s.first_place || "\u672A\u77E5"} \u2192 ${s.last_place || "\u672A\u77E5"}${places.length ? `\uFF08${places.length} \u4E2A\u5730\u70B9\uFF09` : ""}`);
     }
-    const sources = (_x = s.sources) != null ? _x : {};
+    const sources = (_F = s.sources) != null ? _F : {};
     const missing = [
       sources.health === "ok" ? "" : "\u5065\u5EB7",
       sources.location === "ok" ? "" : "\u4F4D\u7F6E",
@@ -24294,11 +24367,23 @@ var PfcTimelinePanel = class {
     ].filter(Boolean);
     if (missing.length && Object.keys(sources).length) context.push(`\u7F3A\u5C11${missing.join("\u3001")}\u6570\u636E\uFF0C\u5224\u65AD\u4EC5\u57FA\u4E8E\u5DF2\u6709\u8BB0\u5F55\u3002`);
     const headline = typeof s.headline === "string" && s.headline.trim() ? s.headline.trim() : states.length ? states.map((x) => `${x.label}${x.value}`).join("\uFF0C") + "\u3002" : "";
+    const briefParts = [];
+    if (sleepItem) {
+      briefParts.push(`${hhmm2(sleepItem.end || "")} \u8D77\u5E8A`, `${hhmm2(sleepItem.start || "")} \u5165\u7761`);
+    }
+    if (s.sleep_minutes) briefParts.push(`\u7761\u7720 ${fmtDur2(s.sleep_minutes)}`);
+    if (s.steps) briefParts.push(`\u6B65\u6570 ${Math.round(s.steps)}`);
+    const firstSentence = briefParts.length ? `${briefParts.join("\uFF0C")}\u3002` : "";
+    const secondParts = blocks.filter((b) => b.label !== "\u5904\u7406\u5F85\u529E" && b.label !== "\u5F55\u97F3\u8BB0\u5F55").map((b) => b.label.endsWith("\u505C\u7559") ? `${b.period}${b.label}` : `${b.period}\u4EE5${b.label}\u4E3A\u4E3B`);
+    const secondSentence = secondParts.length ? `${secondParts.join("\uFF0C")}\u3002` : "";
+    const brief = (firstSentence + secondSentence).trim() || headline;
     return {
-      version: 1,
+      version: 2,
       headline,
+      brief,
       states,
       blocks,
+      activities,
       inferences,
       context,
       patterns: ["\u6682\u65E0\u957F\u671F\u89C4\u5F8B\u6570\u636E\u3002"]
@@ -24311,11 +24396,14 @@ var PfcTimelinePanel = class {
       const strList = (value) => Array.isArray(value) ? value.filter((x) => typeof x === "string" && x.trim() !== "") : [];
       const states = Array.isArray(raw.states) ? raw.states.filter((x) => Boolean(x && typeof x.label === "string" && typeof x.value === "string")) : [];
       const blocks = Array.isArray(raw.blocks) ? raw.blocks.filter((x) => Boolean(x && typeof x.period === "string" && typeof x.text === "string")) : [];
+      const activities = Array.isArray(raw.activities) ? raw.activities.filter((x) => Boolean(x && typeof x.title === "string" && x.title.trim())) : [];
       return {
-        version: (_b = raw.version) != null ? _b : 1,
+        version: (_b = raw.version) != null ? _b : 2,
         headline: typeof raw.headline === "string" ? raw.headline : "",
+        brief: typeof raw.brief === "string" ? raw.brief : "",
         states,
         blocks,
+        activities,
         inferences: strList(raw.inferences),
         context: strList(raw.context),
         patterns: strList(raw.patterns)
@@ -24749,9 +24837,9 @@ var PfcTimelinePanel = class {
     box.classList.remove("is-skeleton");
     if (!tl) return;
     const digest = this.resolveDigest(tl);
-    const headline = (digest.headline || ((_a = tl.summary) == null ? void 0 : _a.headline) || "").trim();
-    if (!headline) return;
-    box.appendChild(createEl(doc, "p", { cls: "pfc-tl-brief__text", text: headline }));
+    const brief = (digest.brief || digest.headline || ((_a = tl.summary) == null ? void 0 : _a.headline) || "").trim();
+    if (!brief) return;
+    box.appendChild(createEl(doc, "p", { cls: "pfc-tl-brief__text", text: brief }));
   }
   renderSummary(tl) {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k;
@@ -24894,9 +24982,33 @@ var PfcTimelinePanel = class {
     }
   }
   renderDigestView(tl, doc, list) {
-    var _a, _b;
+    var _a, _b, _c;
     const wrap = createEl(doc, "section", { cls: "pfc-tl-digest", attrs: { "data-role": "tl-digest" } });
-    const items = [...(_a = tl.items) != null ? _a : []].filter((it) => it.kind !== "notification").sort((a, b) => String(a.start || "").localeCompare(String(b.start || "")));
+    const activities = (_a = this.resolveDigest(tl).activities) != null ? _a : [];
+    if (activities.length > 0) {
+      for (const act of activities) {
+        const kind = act.kind || "summary";
+        const row = createEl(doc, "div", { cls: "pfc-tl-row", attrs: { "data-kind": kind, "data-ref": "digest-summary" } });
+        row.title = act.summary || act.title;
+        const time = createEl(doc, "div", { cls: "pfc-tl-row__time" });
+        const startText = hhmm2(act.start || "");
+        const endText = hhmm2(act.end || "");
+        time.appendChild(createEl(doc, "strong", { text: startText === "--:--" ? "" : startText }));
+        if (startText !== "--:--" && endText !== "--:--" && endText !== startText) time.appendChild(createEl(doc, "span", { text: endText }));
+        row.appendChild(time);
+        const rail = createEl(doc, "div", { cls: "pfc-tl-row__rail" });
+        rail.appendChild(createEl(doc, "i", { cls: `pfc-tl-dot pfc-tl-dot--${kind}` }));
+        row.appendChild(rail);
+        const body = createEl(doc, "div", { cls: "pfc-tl-row__body" });
+        body.appendChild(createEl(doc, "div", { cls: "pfc-tl-row__title", text: act.title }));
+        if (act.summary) body.appendChild(createEl(doc, "div", { cls: "pfc-tl-row__summary", text: act.summary }));
+        row.appendChild(body);
+        wrap.appendChild(row);
+      }
+      list.appendChild(wrap);
+      return;
+    }
+    const items = [...(_b = tl.items) != null ? _b : []].filter((it) => it.kind !== "notification").sort((a, b) => String(a.start || "").localeCompare(String(b.start || "")));
     if (items.length === 0) {
       wrap.appendChild(createEl(doc, "div", { cls: "pfc-tl-empty", text: "\u5F53\u5929\u6682\u65E0\u4E8B\u4EF6" }));
       list.appendChild(wrap);
@@ -24907,7 +25019,7 @@ var PfcTimelinePanel = class {
         cls: "pfc-tl-row",
         attrs: { "data-kind": raw.kind, "data-ref": raw.ref || "" }
       });
-      if ((_b = raw.details) == null ? void 0 : _b.length) row.title = raw.details.join(" \xB7 ");
+      if ((_c = raw.details) == null ? void 0 : _c.length) row.title = raw.details.join(" \xB7 ");
       const time = createEl(doc, "div", { cls: "pfc-tl-row__time" });
       time.appendChild(createEl(doc, "strong", { text: hhmm2(raw.start) }));
       if (raw.end && raw.end !== raw.start) time.appendChild(createEl(doc, "span", { text: hhmm2(raw.end) }));

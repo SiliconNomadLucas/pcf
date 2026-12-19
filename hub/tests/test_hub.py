@@ -1673,6 +1673,14 @@ class HubApiTests(unittest.TestCase):
         self.assertIn("day_budget", workflow_text)
         self.assertIn("最多 5 条", workflow_text)
         self.assertIn("pending", workflow_text)
+        conversation_text = "\n".join(guide["conversation_workflow"])
+        self.assertIn("提醒我", conversation_text)
+        self.assertIn("待确认建议", conversation_text)
+        self.assertIn("不要重复新建", conversation_text)
+        self.assertIn("只读询问", conversation_text)
+        self.assertIn("个人对话模式", guide["markdown"])
+        self.assertIn("<PFC_HUB_URL>", guide["conversation_prompt_template"])
+        self.assertIn("提醒我", guide["conversation_prompt_template"])
         self.assertIn("decision", "\n".join(guide["safety"]["forbidden_actions"]))
         self.assertIn("Vault", guide["safety"]["boundary"])
         self.assertIn("<PFC_HUB_URL>", guide["schedule_prompt_template"])
@@ -1695,6 +1703,8 @@ class HubApiTests(unittest.TestCase):
             md = resp.read().decode("utf-8")
         self.assertTrue(md.startswith("# PFC 外部 Agent 接入指南"))
         self.assertIn("## 每次定时任务的标准流程", md)
+        self.assertIn("## 个人对话模式（主动管理 PFC）", md)
+        self.assertIn("<PFC_HUB_URL>", guide["schedule_prompt_template"])
 
         # 专用 Agent 令牌：guide/context/proposals/status 的正常路径可用，原始数据仍 403
         st, ctx = self.req("GET", f"/api/v1/agent/context?date={day}", token=agent_token)

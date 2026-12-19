@@ -1607,7 +1607,7 @@ export class PfcTimelinePanel {
         externalDraftName: '',
         externalClients: merged,
         error: '',
-        notice: `已为「${created.client.name}」生成专用 Agent 令牌，请复制下方定时任务指令（令牌只显示这一次）`,
+        notice: `已为「${created.client.name}」生成专用 Agent 令牌，请复制下方个人 Agent 指令（令牌只显示这一次）`,
       };
       this.renderAgentPanel();
     } catch (err) {
@@ -1646,7 +1646,7 @@ export class PfcTimelinePanel {
     }
     if (this.state.disposed) return;
     this.state.agent = copied
-      ? { ...this.state.agent, notice: '已复制定时任务指令（含专用令牌，请勿发到公开群聊）', error: '' }
+      ? { ...this.state.agent, notice: '已复制个人 Agent 指令（含专用令牌，请勿发到公开群聊）', error: '' }
       : { ...this.state.agent, error: '复制失败：请手动选中命令文本框内容复制。', notice: '' };
     this.renderAgentPanel();
   }
@@ -1703,7 +1703,7 @@ export class PfcTimelinePanel {
     }));
     details.appendChild(createEl(doc, 'div', {
       cls: 'pfc-tl-muted pfc-tl-agent-external-hint',
-      text: '签发令牌后，豆包工作 / WorkBuddy 可定时读取上下文并提交待办提案。',
+      text: '签发令牌后，豆包工作 / WorkBuddy 等个人 Agent 可在对话中主动管理待办，也可定时读取上下文并提交提案。',
     }));
     const createRow = createEl(doc, 'div', { cls: 'pfc-tl-agent-external-row' });
     const nameInput = createEl(doc, 'input', {
@@ -1730,7 +1730,7 @@ export class PfcTimelinePanel {
       const notice = createEl(doc, 'div', {
         cls: 'pfc-tl-ai-notice',
         attrs: { 'data-role': 'tl-agent-token-notice' },
-        text: agent.externalNotice || '专用 Agent 令牌只显示这一次，请立即复制定时任务指令；刷新面板后不会回显。',
+        text: agent.externalNotice || '专用 Agent 令牌只显示这一次，请立即复制个人 Agent 指令；刷新面板后不会回显。',
       });
       details.appendChild(notice);
       const prompt = buildExternalAgentPrompt({
@@ -1744,7 +1744,7 @@ export class PfcTimelinePanel {
           readonly: 'readonly',
           rows: '10',
           'data-role': 'tl-agent-prompt',
-          'aria-label': '外部 Agent 定时任务指令',
+          'aria-label': '个人 Agent 接入指令',
         },
       }) as HTMLTextAreaElement;
       promptBox.value = prompt;
@@ -1759,7 +1759,7 @@ export class PfcTimelinePanel {
       copyRow.appendChild(copyBtn);
       copyRow.appendChild(createEl(doc, 'span', {
         cls: 'pfc-tl-muted pfc-tl-agent-external-hint',
-        text: '粘贴到定时任务提示词（建议每天 06:30）。',
+        text: '粘贴到个人 Agent 的 Skill / 长期指令或定时任务提示词（建议每天 06:30）。',
       }));
       details.appendChild(copyRow);
     }

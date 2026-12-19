@@ -3,7 +3,7 @@ import type { FetchLike } from './agent-inbox';
 /**
  * 外部 Agent 接入包（豆包工作 / WorkBuddy 等）：
  * - 仅用 Obsidian 插件令牌（admin 或 source=obsidian）调用管理接口，为外部 Agent 签发专用 source=agent 令牌；
- * - 生成可直接粘贴到外部 Agent 定时任务里的中文指令；
+ * - 生成可直接粘贴到外部 Agent（日常对话或定时任务）里的中文指令；
  * - 专用令牌只存在于当前面板内存，不写入设置、Vault 或日志。
  */
 
@@ -133,7 +133,7 @@ export async function createExternalAgentClient(
   return {
     client,
     token: issued,
-    notice: asString(src.notice, 300) || '专用 Agent 令牌只显示这一次，请立即复制定时任务指令。',
+    notice: asString(src.notice, 300) || '专用 Agent 令牌只显示这一次，请立即复制个人 Agent 指令。',
   };
 }
 
@@ -162,7 +162,7 @@ export async function revokeExternalAgentClient(
 }
 
 /**
- * 生成可粘贴到豆包工作 / WorkBuddy 等定时任务里的中文指令。
+ * 生成可粘贴到豆包工作 / WorkBuddy 等个人 Agent（日常对话、Skill、定时任务通用）里的中文指令。
  * 含专用令牌，只允许展示在一次性指令文本框并复制给用户本人。
  */
 export function buildExternalAgentPrompt(options: ExternalAgentPromptOptions): string {
@@ -171,7 +171,7 @@ export function buildExternalAgentPrompt(options: ExternalAgentPromptOptions): s
   const agentName = options.agentName?.trim().slice(0, 60) || '外部 Agent';
   const schedule = options.scheduleLabel?.trim().slice(0, 80) || '每天 06:30（北京时间，可按你的定时任务调整）';
   return [
-    `你是我授权的 PFC 外部规划 Agent（名称：${agentName}）。请在每次定时任务中读取我的 PFC 上下文，为我生成日程与待办提案。你只能提交待确认提案，所有写入由我在 Obsidian 中确认。`,
+    `你是我授权的 PFC 个人 Agent（名称：${agentName}），负责在日常对话和定时任务中帮我管理 PFC 的任务、日程与待办建议。你只能提交待确认提案，所有写入由我在 Obsidian 中确认。`,
     '',
     '【接入信息】',
     `- PFC Hub：${hub}`,
@@ -180,7 +180,13 @@ export function buildExternalAgentPrompt(options: ExternalAgentPromptOptions): s
     `- 接入指南：GET ${hub}/api/v1/agent/guide?format=markdown`,
     `- 建议定时：${schedule}`,
     '',
-    '【每次执行步骤】',
+    '【日常对话模式（默认）】',
+    '1. 当我在对话里提到「记一下 / 提醒我 / 安排 / 改期 / 推迟 / 先做 / 优先级 / 今天还有什么」等计划相关内容时，主动读取接入指南和今日上下文（GET ' + hub + '/api/v1/agent/context?date=YYYY-MM-DD，日期按北京时间今天），不要等我报接口名；纯闲聊不要硬造任务。',
+    '2. 从对话提取标题、日期、时刻、估时（分钟）、项目与优先级；相对日期按北京时间换算为 YYYY-MM-DD、时刻 HH:MM；关键信息不足时只问一个最关键的问题，不要凭空编造。',
+    '3. 先匹配 plan_context.tasks：能对已有任务改期或调优先级就不要重复新建；不重复 pending_proposals 中已有提案；只读询问（如今天还有什么、还剩多少时间）直接概括今日任务与剩余预算，不提交提案。',
+    '4. 需要改动时提交提案（POST ' + hub + '/api/v1/agent/proposals，单次最多提交 5 条）：说明「已放入 PFC 待确认建议：…」，提醒我到 Obsidian 行程时间轴「Agent 建议」确认；确认前不要声称已写入。我要求完成/删除/改标题时，请让我在 Obsidian 中操作，不要伪造完成。',
+    '',
+    '【定时任务模式】',
     `1. 先阅读接入规范：GET ${hub}/api/v1/agent/guide?format=markdown（带上述认证头），字段与边界以最新指南为准。`,
     `2. 读取今日上下文：GET ${hub}/api/v1/agent/context?date=YYYY-MM-DD（日期用今天，北京时间）。`,
     '3. 在 day_budget.remaining_minutes 内安排：新安排任务估时合计不得超过剩余分钟数；放不下的大任务不要排进今天，改为建议顺延或给出 advice；优先高优先级、逾期且估时放得下的任务；参考 profile_context 的当前重点与偏好、feedback 的正负反馈；不要重复 pending_proposals 中已有提案。',
