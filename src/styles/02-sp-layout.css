@@ -558,6 +558,15 @@
     min-width: 0;
     height: 40px;
   }
+
+  .pfc-ai-model-fetch {
+    align-items: flex-start;
+    max-width: none;
+  }
+
+  .pfc-ai-models-status {
+    text-align: left;
+  }
 }
 
 /* ==========================================================================

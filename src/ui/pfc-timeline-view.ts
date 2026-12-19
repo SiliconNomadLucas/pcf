@@ -1063,7 +1063,8 @@ export class PfcTimelinePanel {
     const model = fastKind
       ? (settings.aiModelFast || settings.aiModelSmart || 'gpt-4o-mini')
       : (settings.aiModelSmart || settings.aiModelFast || 'gpt-4o');
-    const cacheKey = `${hash}:${model}:${kind}`;
+    const reasoningEffort = settings.aiReasoningEffort ?? 'default';
+    const cacheKey = `${hash}:${model}:${reasoningEffort}:${kind}`;
     const contextText = kind === 'quick_capture'
       ? `仅发送：输入的一句话（≤500 字）+ ${context.tasks.length} 个任务白名单字段（不含录音/备注/附件）`
       : kind === 'weekly_review'
@@ -1116,6 +1117,7 @@ export class PfcTimelinePanel {
         ...(kind === 'quick_capture' ? { userInput } : {}),
         extraDays,
         now,
+        reasoningEffort,
       });
       if (this.state.disposed) return;
       this.aiCache.set(cacheKey, { proposals: res.proposals, generatedAt: now.getTime() });

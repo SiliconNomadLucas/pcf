@@ -5,6 +5,7 @@ import { buildPlanContextPayload, buildRemindersPayload, pushHubPlanSync } from 
 import { buildProfileContextPayload, type HubProfileContextPayload } from './core/profile-context';
 import { loadUserProfileDocuments } from './core/user-profile';
 import { resetCloudData as resetHubCloudData } from './core/data-source';
+import { fetchAiModels as fetchAiModelsCore } from './core/ai';
 import {
   createPairingCode as createHubPairingCode,
   testHubConnection as testHubConnectionCore,
@@ -657,6 +658,12 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
   async createPairingCode(): Promise<PairCodeResult> {
     const settings = this.services.preferences.getSettings();
     return createHubPairingCode(settings.hubUrl, settings.hubToken);
+  }
+
+  /** 设置页「获取模型列表」：按当前保存的 AI 接口地址与 Key 调用 GET /models，不记录 Key。 */
+  async listAiModels(): Promise<string[]> {
+    const settings = this.services.preferences.getSettings();
+    return fetchAiModelsCore({ baseUrl: settings.aiBaseUrl, apiKey: settings.aiApiKey });
   }
 
   /** 设置页「重置云端数据」：调用 Hub /api/v1/admin/reset（不可撤销），成功后刷新打开的时间轴模块。 */

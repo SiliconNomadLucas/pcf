@@ -8,7 +8,8 @@
  * - 限制文件数量、单文件与总字符预算，避免把整个 Vault 无界发送给模型。
  */
 
-import { resolveChatEndpoint } from './ai';
+import { aiReasoningPayload, resolveChatEndpoint } from './ai';
+import type { AiReasoningEffort } from './settings';
 import type { VaultFilePort, KnowledgeNoteRef } from './ports';
 import {
   USER_PROFILE_DEFS,
@@ -450,6 +451,7 @@ export async function requestProfileAiUpdates(options: {
   docs: readonly UserProfileDocument[];
   today: string;
   timeoutMs?: number;
+  reasoningEffort?: AiReasoningEffort;
 }): Promise<{ updates: ProfileAiUpdate[]; messages: ProfileAiMessage[] }> {
   const endpoint = resolveChatEndpoint(options.baseUrl);
   const fetchFn = (globalThis as unknown as { fetch?: typeof fetch }).fetch;
@@ -464,7 +466,13 @@ export async function requestProfileAiUpdates(options: {
     const resp = await fetchFn(endpoint, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ model: options.model, messages, temperature: 0.2, stream: false }),
+      body: JSON.stringify({
+        model: options.model,
+        messages,
+        temperature: 0.2,
+        stream: false,
+        ...aiReasoningPayload(options.reasoningEffort),
+      }),
       signal: controller?.signal,
     });
     const data = (await resp.json().catch(() => ({}))) as {

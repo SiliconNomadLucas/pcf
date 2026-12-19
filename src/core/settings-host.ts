@@ -35,4 +35,6 @@ export interface PfcSettingsHost {
   testHubConnection?(): Promise<HubConnectionInfo>;
   /** 生成 6 位一次性配对码，供 Windows 桌面端 / Android 配对（仅 admin 或 Obsidian 主人设备）。 */
   createPairingCode?(): Promise<PairCodeResult>;
+  /** 读取当前 AI 接口（按已保存的接口地址与 Key）的可用模型列表（GET /models）。 */
+  listAiModels?(): Promise<string[]>;
 }

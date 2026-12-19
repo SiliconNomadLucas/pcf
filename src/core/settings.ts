@@ -50,6 +50,10 @@ export function normalizeDailyEvaluation(raw: unknown): Record<string, DailyEval
 
 /** v0.1.0 设置模型与默认值（V010-04 提供默认值；设置页 UI 在 V010-06 实现；v0.2 扩展视图偏好/实体/分组）。 */
 
+/** 按需 AI 推理强度：default=不发送 reasoning_effort，由服务商决定；其余值原样发送。 */
+export type AiReasoningEffort = 'default' | 'none' | 'low' | 'high' | 'max';
+export const AI_REASONING_EFFORT_VALUES: readonly AiReasoningEffort[] = ['default', 'none', 'low', 'high', 'max'];
+
 export interface PfcSettings {
   /** 数据模型版本：0/1 = 旧版 data.json 存项目/标签 + Todo notes 双写；2 = Markdown 权威模型。 */
   dataSchemaVersion: number;
@@ -154,6 +158,8 @@ export interface PfcSettings {
   aiApiKey: string;
   aiModelFast: string;
   aiModelSmart: string;
+  /** 推理强度（reasoning_effort）；默认不发送，兼容不支持该参数的 OpenAI 兼容服务。 */
+  aiReasoningEffort: AiReasoningEffort;
   aiDailyBudget: number;
   /** AI 预算计数（按本地日期重置；仅计真实网络调用，缓存命中不计）。 */
   aiUsageDate: string;
@@ -429,6 +435,7 @@ export const DEFAULT_SETTINGS: PfcSettings = {
   aiApiKey: '',
   aiModelFast: 'gpt-4o-mini',
   aiModelSmart: 'gpt-4o',
+  aiReasoningEffort: 'default',
   aiDailyBudget: 20,
   aiUsageDate: '',
   aiUsageCount: 0,
@@ -602,6 +609,10 @@ export function normalizeSettings(raw: unknown): PfcSettings {
     aiApiKey: typeof src.aiApiKey === 'string' ? src.aiApiKey.trim() : DEFAULT_SETTINGS.aiApiKey,
     aiModelFast: typeof src.aiModelFast === 'string' && src.aiModelFast.trim() ? src.aiModelFast.trim() : DEFAULT_SETTINGS.aiModelFast,
     aiModelSmart: typeof src.aiModelSmart === 'string' && src.aiModelSmart.trim() ? src.aiModelSmart.trim() : DEFAULT_SETTINGS.aiModelSmart,
+    aiReasoningEffort:
+      typeof src.aiReasoningEffort === 'string' && (AI_REASONING_EFFORT_VALUES as readonly string[]).includes(src.aiReasoningEffort)
+        ? (src.aiReasoningEffort as AiReasoningEffort)
+        : DEFAULT_SETTINGS.aiReasoningEffort,
     aiDailyBudget: (() => {
       const n = typeof src.aiDailyBudget === 'number' && Number.isFinite(src.aiDailyBudget) ? Math.round(src.aiDailyBudget) : DEFAULT_SETTINGS.aiDailyBudget;
       return Math.min(200, Math.max(1, n));

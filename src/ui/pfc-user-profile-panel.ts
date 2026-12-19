@@ -406,6 +406,7 @@ export class PfcUserProfilePanel {
         docs,
         today,
         timeoutMs: 60000,
+        reasoningEffort: s.aiReasoningEffort ?? 'default',
       });
       const baseRawById: Record<string, string> = {};
       for (const doc of docs) baseRawById[doc.def.id] = doc.raw;

@@ -1,5 +1,6 @@
 import { App, PluginSettingTab, setIcon, type Plugin } from 'obsidian';
 import {
+  AI_REASONING_EFFORT_VALUES,
   clampDailyCapacity,
   clampSidebarWidth,
   DAILY_CAPACITY_MAX,
@@ -9,6 +10,7 @@ import {
   SIDEBAR_WIDTH_MAX,
   SIDEBAR_WIDTH_MIN,
   isValidDayBoundary,
+  type AiReasoningEffort,
   type PfcSettings,
 } from '../core/settings';
 import { RECENTLY_DELETED_RETENTION_DAYS } from '../core/trash';
@@ -31,6 +33,15 @@ import {
  */
 
 type Doc = Document;
+
+const AI_REASONING_EFFORT_LABELS: Record<AiReasoningEffort, string> = {
+  default: '默认（不传参数）',
+  none: '关闭思考（none）',
+  low: '低（low）',
+  high: '高（high）',
+  max: '最高（max）',
+};
+const AI_MODEL_CUSTOM_VALUE = '__custom__';
 
 function make<K extends keyof HTMLElementTagNameMap>(
   doc: Doc,
@@ -87,6 +98,10 @@ export class PfcSettingTab extends PluginSettingTab {
   private hubTest: { ok: boolean; text: string } | null = null;
   private hubPairCode: PairCodeResult | null = null;
   private hubPairError: string | null = null;
+  private aiModels: string[] = [];
+  private aiModelsBusy = false;
+  private aiModelsNotice: string | null = null;
+  private aiModelsError: string | null = null;
 
   constructor(
     app: App,
@@ -321,22 +336,51 @@ export class PfcSettingTab extends PluginSettingTab {
         inputType: 'password',
       }),
     );
+    const modelFetchWrap = make(doc, 'div', 'pfc-ai-model-fetch');
+    const modelFetchBtn = make(doc, 'button', 'pfc-btn', '获取模型列表');
+    modelFetchBtn.setAttribute('type', 'button');
+    modelFetchBtn.setAttribute('data-action', 'ai-fetch-models');
+    const modelFetchStatus = make(doc, 'div', 'pfc-ai-models-status', '');
+    modelFetchStatus.setAttribute('data-role', 'ai-models-status');
+    modelFetchStatus.setAttribute('role', 'status');
+    modelFetchWrap.appendChild(modelFetchBtn);
+    modelFetchWrap.appendChild(modelFetchStatus);
     aiSection.appendChild(
-      this.createTextField(doc, {
+      this.createRow(
+        doc,
+        '可用模型',
+        '填好接口地址与 API Key 后点击获取（请求 GET /models），再在下方选择快速/智能模型；获取失败可选「自定义模型…」手动输入。',
+        modelFetchWrap,
+      ),
+    );
+    aiSection.appendChild(
+      this.createModelSelectField(doc, {
         key: 'aiModelFast',
         label: '快速模型',
-        description: '用于日简报与轻量提案。',
+        description: '用于日简报与轻量提案；可从获取的模型列表选择，也可选「自定义模型…」手动填写。',
         value: settings.aiModelFast,
         placeholder: 'gpt-4o-mini',
       }),
     );
     aiSection.appendChild(
-      this.createTextField(doc, {
+      this.createModelSelectField(doc, {
         key: 'aiModelSmart',
         label: '智能模型',
-        description: '用于调整提案与复杂回顾。',
+        description: '用于调整提案、复杂回顾与画像草案；可从获取的模型列表选择，也可选「自定义模型…」手动填写。',
         value: settings.aiModelSmart,
         placeholder: 'gpt-4o',
+      }),
+    );
+    aiSection.appendChild(
+      this.createSelectField(doc, {
+        key: 'aiReasoningEffort',
+        label: '推理强度',
+        description: '随请求发送 reasoning_effort；「默认」不发送，由服务商决定。DeepSeek：关闭思考=none，低/高/最高对应 low/high/max；其他 OpenAI 兼容模型若支持也可选择，不支持时请保持默认。',
+        value: settings.aiReasoningEffort,
+        options: AI_REASONING_EFFORT_VALUES.map((value) => ({
+          value,
+          label: AI_REASONING_EFFORT_LABELS[value],
+        })),
       }),
     );
     aiSection.appendChild(
@@ -702,6 +746,7 @@ export class PfcSettingTab extends PluginSettingTab {
     });
     container.appendChild(root);
     this.updateHubFeedback();
+    this.updateAiModelsFeedback();
   }
 
   override hide(): void {
@@ -897,6 +942,48 @@ export class PfcSettingTab extends PluginSettingTab {
     input.setAttribute('aria-label', options.label);
     wrap.appendChild(input);
     return this.createRow(doc, options.label, options.description, wrap);
+  }
+
+  /** 模型字段：默认是下拉选择（含已获取列表与当前值），选「自定义模型…」时显示文本输入。 */
+  private createModelSelectField(doc: Doc, options: TextFieldOptions): HTMLElement {
+    const wrap = make(doc, 'div', 'pfc-setting-control pfc-ai-model-control');
+    const select = make(doc, 'select', 'pfc-setting-select pfc-ai-model-select');
+    select.setAttribute('data-model-select', String(options.key));
+    select.setAttribute('aria-label', options.label);
+    const custom = make(doc, 'input', 'pfc-setting-input pfc-ai-model-custom');
+    custom.type = 'text';
+    custom.value = options.value;
+    if (options.placeholder) custom.placeholder = options.placeholder;
+    custom.setAttribute('data-setting', String(options.key));
+    custom.setAttribute('data-role', 'ai-model-custom');
+    custom.setAttribute('aria-label', `${options.label}（自定义）`);
+    custom.setAttribute('autocomplete', 'off');
+    custom.setAttribute('spellcheck', 'false');
+    wrap.appendChild(select);
+    wrap.appendChild(custom);
+    this.fillModelSelect(select, custom, options.value, false);
+    return this.createRow(doc, options.label, options.description, wrap);
+  }
+
+  private fillModelSelect(select: HTMLSelectElement, custom: HTMLInputElement, current: string, showCustom: boolean): void {
+    const doc = select.ownerDocument ?? document;
+    select.replaceChildren();
+    const ids: string[] = [];
+    for (const id of this.aiModels) {
+      if (id && !ids.includes(id)) ids.push(id);
+    }
+    const currentValue = current.trim();
+    if (currentValue && !ids.includes(currentValue)) ids.push(currentValue);
+    for (const id of ids) {
+      const option = make(doc, 'option', undefined, id === currentValue && !this.aiModels.includes(id) ? `${id}（当前）` : id);
+      option.value = id;
+      select.appendChild(option);
+    }
+    const customOption = make(doc, 'option', undefined, '自定义模型…');
+    customOption.value = AI_MODEL_CUSTOM_VALUE;
+    select.appendChild(customOption);
+    select.value = showCustom ? AI_MODEL_CUSTOM_VALUE : currentValue;
+    custom.hidden = !showCustom;
   }
 
   private createSelectField(doc: Doc, options: SelectFieldOptions): HTMLElement {
@@ -1270,6 +1357,10 @@ export class PfcSettingTab extends PluginSettingTab {
       await this.handleImportFile(target as HTMLInputElement);
       return;
     }
+    if (target && typeof target.matches === 'function' && target.matches('[data-model-select]')) {
+      await this.handleAiModelSelectChange(target as HTMLSelectElement);
+      return;
+    }
     if (target?.dataset?.nested) {
       try {
         const nested = this.readNestedControl(target);
@@ -1301,6 +1392,12 @@ export class PfcSettingTab extends PluginSettingTab {
         this.hubPairCode = null;
         this.hubPairError = null;
         this.updateHubFeedback();
+      }
+      if (key === 'aiBaseUrl' || key === 'aiApiKey') {
+        this.aiModels = [];
+        this.aiModelsNotice = null;
+        this.aiModelsError = null;
+        this.updateAiModelsFeedback();
       }
       this.setStatus('已保存并生效');
     } catch (err) {
@@ -1356,6 +1453,10 @@ export class PfcSettingTab extends PluginSettingTab {
     }
     if (action === 'hub-create-pair-code') {
       await this.handleHubCreatePairCode();
+      return;
+    }
+    if (action === 'ai-fetch-models') {
+      await this.handleAiFetchModels();
       return;
     }
     if (action === 'toggle-settings-section') {
@@ -1602,6 +1703,112 @@ export class PfcSettingTab extends PluginSettingTab {
     }
   }
 
+  /** 模型下拉变更：选具体模型即保存；选「自定义模型…」则显示文本输入等待手填。 */
+  private async handleAiModelSelectChange(select: HTMLSelectElement): Promise<void> {
+    const key = select.dataset.modelSelect;
+    if (key !== 'aiModelFast' && key !== 'aiModelSmart') return;
+    const wrap = select.closest('.pfc-ai-model-control');
+    const custom = wrap?.querySelector<HTMLInputElement>('[data-role="ai-model-custom"]') ?? null;
+    if (select.value === AI_MODEL_CUSTOM_VALUE) {
+      if (custom) {
+        custom.hidden = false;
+        if (!custom.value.trim()) custom.value = key === 'aiModelFast' ? 'gpt-4o-mini' : 'gpt-4o';
+        custom.focus();
+      }
+      return;
+    }
+    const value = select.value.trim();
+    if (!value) return;
+    if (custom) {
+      custom.value = value;
+      custom.hidden = true;
+    }
+    try {
+      await this.host.updateSettings({ [key]: value } as Partial<PfcSettings>);
+      this.setStatus('已保存并生效');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.setStatus(`保存失败：${message}`, true);
+    }
+  }
+
+  /** 把 AI 输入框里尚未失焦保存的地址/Key 同步到设置，确保点「获取模型列表」时用的是当前输入。 */
+  private async syncAiInputs(): Promise<void> {
+    const urlInput = this.containerEl.querySelector('[data-setting="aiBaseUrl"]') as HTMLInputElement | null;
+    const keyInput = this.containerEl.querySelector('[data-setting="aiApiKey"]') as HTMLInputElement | null;
+    const current = this.host.getSettings();
+    const patch: Partial<PfcSettings> = {};
+    if (urlInput) {
+      const value = urlInput.value.trim().replace(/\/+$/, '');
+      if (!value) throw new Error('请先填写 AI 接口地址');
+      if (!/^https?:\/\//i.test(value)) throw new Error('AI 接口地址需以 http:// 或 https:// 开头');
+      if (value !== current.aiBaseUrl) patch.aiBaseUrl = value;
+    }
+    if (keyInput) {
+      const value = keyInput.value.trim();
+      if (value !== current.aiApiKey) patch.aiApiKey = value;
+    }
+    if (Object.keys(patch).length > 0) await this.host.updateSettings(patch);
+  }
+
+  private async handleAiFetchModels(): Promise<void> {
+    if (this.aiModelsBusy) return;
+    this.aiModelsBusy = true;
+    this.aiModels = [];
+    this.aiModelsNotice = null;
+    this.aiModelsError = null;
+    this.updateAiModelsFeedback();
+    try {
+      await this.syncAiInputs();
+      if (!this.host.listAiModels) throw new Error('当前环境不支持获取模型列表');
+      const models = (await this.host.listAiModels())
+        .map((id) => String(id ?? '').trim())
+        .filter((id) => id !== '');
+      this.aiModels = Array.from(new Set(models));
+      if (this.aiModels.length === 0) throw new Error('接口未返回可用模型，可手动输入模型名');
+      this.aiModelsNotice = `已获取 ${this.aiModels.length} 个模型，可在下方选择`;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.aiModelsError = /^获取模型列表/.test(message) ? message : `获取模型列表失败：${message}`;
+    } finally {
+      this.aiModelsBusy = false;
+      this.updateAiModelsFeedback();
+    }
+  }
+
+  /** 局部刷新模型获取按钮、状态与两个模型下拉选项，避免整页重绘丢失滚动位置。 */
+  private updateAiModelsFeedback(): void {
+    const status = this.containerEl.querySelector('[data-role="ai-models-status"]') as HTMLElement | null;
+    const btn = this.containerEl.querySelector<HTMLButtonElement>('[data-action="ai-fetch-models"]');
+    if (btn) {
+      btn.disabled = this.aiModelsBusy;
+      btn.textContent = this.aiModelsBusy ? '获取中…' : '获取模型列表';
+    }
+    if (status) {
+      status.classList.remove('is-ok', 'is-error');
+      if (this.aiModelsBusy) {
+        status.textContent = '正在获取模型列表…';
+      } else if (this.aiModelsError) {
+        status.textContent = this.aiModelsError;
+        status.classList.add('is-error');
+      } else if (this.aiModelsNotice) {
+        status.textContent = this.aiModelsNotice;
+        status.classList.add('is-ok');
+      } else {
+        status.textContent = '';
+      }
+    }
+    const selects = Array.from(this.containerEl.querySelectorAll<HTMLSelectElement>('[data-model-select]'));
+    for (const select of selects) {
+      const wrap = select.closest('.pfc-ai-model-control');
+      const custom = wrap?.querySelector<HTMLInputElement>('[data-role="ai-model-custom"]') ?? null;
+      if (!custom) continue;
+      const showCustom = select.value === AI_MODEL_CUSTOM_VALUE || !custom.hidden;
+      const current = custom.value.trim() || (select.value !== AI_MODEL_CUSTOM_VALUE ? select.value.trim() : '');
+      this.fillModelSelect(select, custom, current, showCustom);
+    }
+  }
+
   private readPatchFromControl(key: string, target: HTMLInputElement | HTMLSelectElement): Partial<PfcSettings> | null {
     if (key === 'taskFilePath') {
       const value = target.value.trim();
@@ -1723,6 +1930,10 @@ export class PfcSettingTab extends PluginSettingTab {
       }
       return { aiModelSmart: value };
     }
+    if (key === 'aiReasoningEffort') {
+      if (!(AI_REASONING_EFFORT_VALUES as readonly string[]).includes(target.value)) return null;
+      return { aiReasoningEffort: target.value as AiReasoningEffort };
+    }
     if (key === 'aiDailyBudget') {
       const n = Number(target.value);
       if (!Number.isFinite(n) || n < 1 || n > 200) {
@@ -1763,6 +1974,7 @@ export class PfcSettingTab extends PluginSettingTab {
     const aiApiKey = q<HTMLInputElement>('aiApiKey');
     const aiModelFast = q<HTMLInputElement>('aiModelFast');
     const aiModelSmart = q<HTMLInputElement>('aiModelSmart');
+    const aiReasoningEffort = q<HTMLSelectElement>('aiReasoningEffort');
     const aiDailyBudget = q<HTMLInputElement>('aiDailyBudget');
     const profileKnowledgeFolders = q<HTMLInputElement>('profileKnowledgeFolders');
     const patch: Partial<PfcSettings> = {};
@@ -1830,6 +2042,9 @@ export class PfcSettingTab extends PluginSettingTab {
     if (aiModelSmart) {
       if (!aiModelSmart.value.trim()) throw new Error('智能模型不能为空');
       patch.aiModelSmart = aiModelSmart.value.trim();
+    }
+    if (aiReasoningEffort && (AI_REASONING_EFFORT_VALUES as readonly string[]).includes(aiReasoningEffort.value)) {
+      patch.aiReasoningEffort = aiReasoningEffort.value as AiReasoningEffort;
     }
     if (aiDailyBudget) {
       const n = Number(aiDailyBudget.value);

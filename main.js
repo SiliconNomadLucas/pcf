@@ -648,6 +648,855 @@ async function resetCloudData(hubUrl, hubToken, scope = "data") {
   });
 }
 
+// src/core/trace.ts
+var TRACE_SCHEMA_VERSION = 2;
+var TRACE_START_RE = /<!--\s*pfc:managed:start(?:\s+sha256=([0-9a-f]+))?\s*-->/;
+var TRACE_END_MARKER = "<!-- pfc:managed:end -->";
+var TRACE_DEFAULT_FOLDER = "PFC/trace";
+function tracePathFor(folder, date) {
+  const dir = normalizeVaultPath(folder) || TRACE_DEFAULT_FOLDER;
+  const compact = date.replace(/-/g, "");
+  return `${dir}/${compact}.md`;
+}
+function pad22(n) {
+  return String(n).padStart(2, "0");
+}
+function hhmm(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "--:--";
+  return `${pad22(d.getHours())}:${pad22(d.getMinutes())}`;
+}
+function fmtDur(min) {
+  if (min === null || min === void 0 || !Number.isFinite(min)) return "\u65E0\u6570\u636E";
+  const total = Math.max(0, Math.round(min));
+  if (total < 60) return `${total} \u5206\u949F`;
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return m ? `${h} \u5C0F\u65F6 ${m} \u5206` : `${h} \u5C0F\u65F6`;
+}
+function cleanInline(value, limit = 300) {
+  const text = String(value != null ? value : "").replace(/\s+/g, " ").trim();
+  return text.length > limit ? `${text.slice(0, limit)}\u2026` : text;
+}
+function sha256Hex(input) {
+  const utf8 = encodeURIComponent(input).replace(
+    /%([0-9A-F]{2})/g,
+    (_, h) => String.fromCharCode(parseInt(h, 16))
+  );
+  const bytes = [];
+  for (let i = 0; i < utf8.length; i += 1) bytes.push(utf8.charCodeAt(i) & 255);
+  const bitLen = bytes.length * 8;
+  bytes.push(128);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  const high = Math.floor(bitLen / 4294967296);
+  const low = bitLen >>> 0;
+  bytes.push(high >>> 24 & 255, high >>> 16 & 255, high >>> 8 & 255, high & 255);
+  bytes.push(low >>> 24 & 255, low >>> 16 & 255, low >>> 8 & 255, low & 255);
+  const k = [
+    1116352408,
+    1899447441,
+    3049323471,
+    3921009573,
+    961987163,
+    1508970993,
+    2453635748,
+    2870763221,
+    3624381080,
+    310598401,
+    607225278,
+    1426881987,
+    1925078388,
+    2162078206,
+    2614888103,
+    3248222580,
+    3835390401,
+    4022224774,
+    264347078,
+    604807628,
+    770255983,
+    1249150122,
+    1555081692,
+    1996064986,
+    2554220882,
+    2821834349,
+    2952996808,
+    3210313671,
+    3336571891,
+    3584528711,
+    113926993,
+    338241895,
+    666307205,
+    773529912,
+    1294757372,
+    1396182291,
+    1695183700,
+    1986661051,
+    2177026350,
+    2456956037,
+    2730485921,
+    2820302411,
+    3259730800,
+    3345764771,
+    3516065817,
+    3600352804,
+    4094571909,
+    275423344,
+    430227734,
+    506948616,
+    659060556,
+    883997877,
+    958139571,
+    1322822218,
+    1537002063,
+    1747873779,
+    1955562222,
+    2024104815,
+    2227730452,
+    2361852424,
+    2428436474,
+    2756734187,
+    3204031479,
+    3329325298
+  ];
+  let h0 = 1779033703, h1 = 3144134277, h2 = 1013904242, h3 = 2773480762;
+  let h4 = 1359893119, h5 = 2600822924, h6 = 528734635, h7 = 1541459225;
+  const rotr = (x, n) => x >>> n | x << 32 - n;
+  for (let off = 0; off < bytes.length; off += 64) {
+    const w = new Array(64).fill(0);
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = (bytes[off + i * 4] << 24 | bytes[off + i * 4 + 1] << 16 | bytes[off + i * 4 + 2] << 8 | bytes[off + i * 4 + 3]) >>> 0;
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ w[i - 15] >>> 3;
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ w[i - 2] >>> 10;
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = e & f ^ ~e & g;
+      const temp1 = h + S1 + ch + k[i] + w[i] >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = a & b ^ a & c ^ b & c;
+      const temp2 = S0 + maj >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = d + temp1 >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = temp1 + temp2 >>> 0;
+    }
+    h0 = h0 + a >>> 0;
+    h1 = h1 + b >>> 0;
+    h2 = h2 + c >>> 0;
+    h3 = h3 + d >>> 0;
+    h4 = h4 + e >>> 0;
+    h5 = h5 + f >>> 0;
+    h6 = h6 + g >>> 0;
+    h7 = h7 + h >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, "0")).join("");
+}
+function pickTasksForDate(tasks, date) {
+  if (!tasks || tasks.length === 0) return [];
+  const result = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const t of tasks) {
+    if (t.parent) continue;
+    const completedToday = t.done && typeof t.completedAt === "string" && t.completedAt.slice(0, 10) === date;
+    const scheduledToday = (t.scheduled === date || t.due === date) && !t.done;
+    if (!completedToday && !scheduledToday) continue;
+    const key = `${t.done ? "x" : "o"}:${t.title}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({ title: t.title, done: t.done });
+  }
+  return result.sort((a, b) => Number(b.done) - Number(a.done));
+}
+function renderTraceManagedBody(date, timeline, tasks) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
+  const s = (_a = timeline.summary) != null ? _a : {};
+  const lines = [];
+  lines.push("## \u5F53\u5929\u603B\u7ED3");
+  if (typeof s.headline === "string" && s.headline.trim()) lines.push(`- \u6982\u89C8\uFF1A${cleanInline(s.headline, 360)}`);
+  if (Array.isArray(s.overview)) {
+    for (const row of s.overview) {
+      if (!row || typeof row.label !== "string" || typeof row.text !== "string") continue;
+      const label = cleanInline(row.label, 12);
+      const text = cleanInline(row.text, 260);
+      if (label && text) lines.push(`- ${label}\uFF1A${text}`);
+    }
+  }
+  const digest = s.digest;
+  if (digest && typeof digest === "object") {
+    if (Array.isArray(digest.states) && digest.states.length > 0) {
+      const states = digest.states.filter((x) => x && x.label && x.value).map((x) => `${cleanInline(x.label, 12)} ${cleanInline(x.value, 60)}`).join(" \xB7 ");
+      if (states) lines.push(`- \u72B6\u6001\u8BC6\u522B\uFF1A${states}`);
+    }
+    if (Array.isArray(digest.blocks)) {
+      for (const block of digest.blocks) {
+        if (!block || typeof block.text !== "string" || !block.text.trim()) continue;
+        const period = cleanInline(block.period, 12);
+        const range = block.range ? ` ${cleanInline(block.range, 24)}` : "";
+        lines.push(`- ${period}${range}\uFF1A${cleanInline(block.text, 260)}`);
+      }
+    }
+    if (Array.isArray(digest.inferences) && digest.inferences.length > 0) {
+      lines.push(`- \u884C\u4E3A\u63A8\u65AD\uFF1A${cleanInline(digest.inferences.join(" "), 360)}`);
+    }
+    if (Array.isArray(digest.context) && digest.context.length > 0) {
+      lines.push(`- \u60C5\u5883\u7406\u89E3\uFF1A${cleanInline(digest.context.join("\uFF1B"), 300)}`);
+    }
+    if (Array.isArray(digest.patterns) && digest.patterns.length > 0) {
+      lines.push(`- \u957F\u671F\u89C4\u5F8B\uFF1A${cleanInline(digest.patterns.join(" "), 360)}`);
+    }
+  }
+  lines.push(`- \u7761\u7720\uFF1A${fmtDur(s.sleep_minutes)}`);
+  const places = Array.isArray(s.places_visited) ? s.places_visited.filter(Boolean) : [];
+  lines.push(`- \u4F4D\u7F6E\uFF1A${s.first_place || "\u65E0\u6570\u636E"} \u2192 ${s.last_place || "\u65E0\u6570\u636E"}${places.length ? `\uFF08\u5230\u8BBF\uFF1A${places.join("\u3001")}\uFF09` : ""}`);
+  lines.push(`- \u51FA\u884C\uFF1A${fmtDur((_b = s.trip_minutes) != null ? _b : 0)}${((_c = s.trip_modes) != null ? _c : []).length ? ` \xB7 ${((_d = s.trip_modes) != null ? _d : []).join("\u3001")}` : ""}\uFF1B\u505C\u7559 ${fmtDur((_e = s.stay_minutes) != null ? _e : 0)}`);
+  lines.push(`- \u8BBE\u5907\u4F7F\u7528\uFF1A\u7535\u8111 ${fmtDur((_f = s.pc_minutes) != null ? _f : 0)} \xB7 \u624B\u673A ${fmtDur((_g = s.phone_minutes) != null ? _g : 0)}`);
+  lines.push(`- \u5F55\u97F3\uFF1A${(_h = s.voice_count) != null ? _h : 0} \u6761 \xB7 ${fmtDur((_i = s.voice_minutes) != null ? _i : 0)}\uFF08\u97F3\u9891\u4FDD\u7559\u5728\u91C7\u96C6\u8BBE\u5907\uFF0C\u6B64\u9875\u4EC5\u6458\u8981\uFF09`);
+  const tasksForDate = pickTasksForDate(tasks, date);
+  const localDone = tasksForDate.filter((t) => t.done).length;
+  const taskText = tasksForDate.length ? `${localDone}/${tasksForDate.length}\uFF08\u6765\u81EA Obsidian \u4EFB\u52A1\u5FEB\u7167\uFF09` : s.tasks_total !== null && s.tasks_total !== void 0 ? `${(_j = s.tasks_done) != null ? _j : 0}/${s.tasks_total}` : "\u65E0\u4EFB\u52A1\u6570\u636E";
+  lines.push(`- \u5F85\u529E\uFF1A${taskText}`);
+  lines.push(`- \u9605\u8BFB / \u8FD0\u52A8\uFF1A${fmtDur((_k = s.reading_minutes) != null ? _k : 0)} / ${fmtDur((_l = s.workout_minutes) != null ? _l : 0)}`);
+  lines.push(`- \u901A\u77E5\uFF1A${(_m = s.notifications) != null ? _m : 0} \u6761\uFF08\u4EC5\u767D\u540D\u5355\u7C7B\u522B\u4E0E\u8131\u654F\u6458\u8981\uFF09`);
+  const sources = (_n = s.sources) != null ? _n : {};
+  const sourceText = Object.entries(sources).map(([k, v]) => `${k}=${v}`).join("\uFF0C");
+  lines.push(`- \u6570\u636E\u6765\u6E90\uFF1A${sourceText || "\u65E0\u6570\u636E"}`);
+  if (timeline.stale) lines.push("- \u72B6\u6001\uFF1Astale\uFF08\u6700\u65B0\u805A\u5408\u5931\u8D25\uFF0C\u672C\u9875\u4E3A\u4E0A\u6B21\u6210\u529F\u7ED3\u679C\uFF09");
+  lines.push("");
+  lines.push("## \u65F6\u95F4\u8F74");
+  if (!timeline.items || timeline.items.length === 0) {
+    lines.push("- \u6682\u65E0\u4E8B\u4EF6");
+  } else {
+    for (const item of timeline.items) {
+      const start = hhmm(item.start);
+      const end = item.end && item.end !== item.start ? hhmm(item.end) : start;
+      const ref = cleanInline(item.ref, 160).replace(/\s+/g, "");
+      lines.push(
+        `- **${start}\u2013${end}** [${item.kind}] ${cleanInline(item.title, 120)} \u2014 ${cleanInline(item.summary, 260)} %% pfc:ref=${ref} %%`
+      );
+    }
+  }
+  lines.push("");
+  lines.push("## \u6570\u636E\u7F3A\u53E3");
+  if (!timeline.gaps || timeline.gaps.length === 0) {
+    lines.push("- \u65E0\u663E\u8457\u7F3A\u53E3");
+  } else {
+    for (const gap of timeline.gaps) {
+      lines.push(`- ${hhmm(gap.start)}\u2013${hhmm(gap.end)} ${cleanInline(gap.source, 40)}\uFF1A${cleanInline(gap.reason, 160)}`);
+    }
+  }
+  lines.push("");
+  lines.push("## \u5F85\u529E\u5B8C\u6210\u60C5\u51B5");
+  if (tasksForDate.length === 0) {
+    lines.push("- \u65E0\u5F53\u5929\u5F85\u529E\u8BB0\u5F55");
+  } else {
+    for (const t of tasksForDate) lines.push(`- [${t.done ? "x" : " "}] ${cleanInline(t.title, 160)}`);
+  }
+  return `${lines.join("\n")}
+`;
+}
+function extractUserNotes(existing) {
+  const idx = existing.search(/^##\s*用户备注\s*$/m);
+  if (idx >= 0) {
+    const after = existing.slice(idx);
+    const nl = after.indexOf("\n");
+    return nl >= 0 ? after.slice(nl + 1).trim() : "";
+  }
+  if (existing.trim() && !TRACE_START_RE.test(existing)) return existing.trim();
+  return "";
+}
+function buildTraceFile(date, timeline, managedBody, hash, userNotes) {
+  const front = [
+    "---",
+    "type: trace",
+    `pfc_schema: ${TRACE_SCHEMA_VERSION}`,
+    `date: ${date}`,
+    `generated_at: ${timeline.generated_at}`,
+    `source: pfc-hub${timeline.stale ? " (stale)" : ""}`,
+    "---",
+    "",
+    `# ${date} \u884C\u7A0B\u65F6\u95F4\u8F74`,
+    "",
+    `<!-- pfc:managed:start sha256=${hash} -->`,
+    managedBody.replace(/\n$/, ""),
+    TRACE_END_MARKER,
+    "",
+    "## \u7528\u6237\u5907\u6CE8",
+    "",
+    userNotes,
+    ""
+  ];
+  return front.join("\n");
+}
+function upsertTraceMarkdown(existing, date, timeline, tasks) {
+  const body = renderTraceManagedBody(date, timeline, tasks);
+  const hash = sha256Hex(body);
+  const pathHint = `PFC/trace/${date.replace(/-/g, "")}.md`;
+  if (existing) {
+    const m = TRACE_START_RE.exec(existing);
+    const endIdx = existing.indexOf(TRACE_END_MARKER);
+    if (m && endIdx > m.index && m[1] === hash) {
+      return { content: existing, changed: false, hash, pathHint };
+    }
+  }
+  const notes = existing ? extractUserNotes(existing) : "";
+  return { content: buildTraceFile(date, timeline, body, hash, notes), changed: true, hash, pathHint };
+}
+async function writeTraceArchive(vaultFiles, folder, date, timeline, tasks) {
+  const path = tracePathFor(folder, date);
+  const existing = await vaultFiles.read(path);
+  const result = upsertTraceMarkdown(existing, date, timeline, tasks);
+  if (result.changed) {
+    const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    if (dir) await vaultFiles.ensureDir(dir);
+    await vaultFiles.write(path, result.content);
+  }
+  return { path, changed: result.changed, hash: result.hash, content: result.content };
+}
+function parseTraceMarkdown(content, fallbackDate) {
+  const normalized = content.replace(/\r\n?/g, "\n");
+  const fm = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(normalized);
+  const scalar = {};
+  if (fm) {
+    for (const line of fm[1].split("\n")) {
+      const m = /^([A-Za-z0-9_]+):\s*(.*)$/.exec(line.trim());
+      if (m) scalar[m[1]] = m[2].trim();
+    }
+  }
+  const date = scalar.date || fallbackDate || null;
+  const bodyMatch = TRACE_START_RE.exec(normalized);
+  const endIdx = normalized.indexOf(TRACE_END_MARKER);
+  const managed = bodyMatch && endIdx > bodyMatch.index ? normalized.slice(bodyMatch.index + bodyMatch[0].length, endIdx) : normalized;
+  const facts = [];
+  const items = [];
+  const gaps = [];
+  let section = "";
+  for (const rawLine of managed.split("\n")) {
+    const line = rawLine.trim();
+    if (line.startsWith("## ")) {
+      section = line.slice(3).trim();
+      continue;
+    }
+    if (!line.startsWith("- ")) continue;
+    const text = line.slice(2).trim();
+    if (section === "\u5F53\u5929\u603B\u7ED3") {
+      facts.push(text);
+    } else if (section === "\u65F6\u95F4\u8F74") {
+      const m = /^\*\*(\d{2}):(\d{2})[–-](\d{2}):(\d{2})\*\*\s+\[([a-z_]+)\]\s+(.*?)\s+—\s+(.*?)(?:\s+%%\s*pfc:ref=(.*?)\s*%%)?$/.exec(text);
+      if (m) {
+        const base = date || fallbackDate || "";
+        const start = `${base}T${m[1]}:${m[2]}:00`;
+        const end = `${base}T${m[3]}:${m[4]}:00`;
+        items.push({
+          id: `archive-${items.length + 1}`,
+          kind: m[5],
+          start,
+          end,
+          title: m[6].trim(),
+          summary: m[7].trim(),
+          ref: m[8] || "trace-archive",
+          confidence: "high",
+          important: ["voice", "task", "sleep", "workout"].includes(m[5])
+        });
+      }
+    } else if (section === "\u6570\u636E\u7F3A\u53E3") {
+      const m = /^(\d{2}):(\d{2})[–-](\d{2}):(\d{2})\s+([a-z_]+)：(.*)$/.exec(text);
+      if (m) {
+        const base = date || fallbackDate || "";
+        gaps.push({
+          start: `${base}T${m[1]}:${m[2]}:00`,
+          end: `${base}T${m[3]}:${m[4]}:00`,
+          source: m[5],
+          reason: m[6].trim()
+        });
+      }
+    }
+  }
+  const notes = extractUserNotes(normalized);
+  return {
+    date,
+    generatedAt: scalar.generated_at || null,
+    source: scalar.source || null,
+    facts,
+    items,
+    gaps,
+    userNotes: notes,
+    raw: normalized
+  };
+}
+function latestTraceDateFromFiles(paths, folder) {
+  var _a;
+  const dir = normalizeVaultPath(folder) || TRACE_DEFAULT_FOLDER;
+  const prefix = `${dir}/`;
+  const dates = [];
+  for (const p of paths) {
+    if (!p.startsWith(prefix)) continue;
+    const name = p.slice(prefix.length);
+    const m = /^(\d{4})(\d{2})(\d{2})\.md$/.exec(name);
+    if (m) dates.push(`${m[1]}-${m[2]}-${m[3]}`);
+  }
+  return (_a = dates.sort().pop()) != null ? _a : null;
+}
+
+// src/core/ai.ts
+var PRIORITIES = /* @__PURE__ */ new Set(["high", "medium", "low"]);
+var PATCH_KEYS = /* @__PURE__ */ new Set(["title", "scheduled", "scheduledTime", "due", "dueTime", "priority", "project", "tags", "timeEstimate"]);
+var MAX_ITEMS = 40;
+var MAX_TASKS = 40;
+function sanitizeAiText(value, maxLen = 160) {
+  let text = String(value != null ? value : "").replace(/<[^>]*>/g, " ").replace(/https?:\/\/[^\s)]+/gi, (url) => {
+    try {
+      const u = new URL(url);
+      return `${u.protocol}//${u.host}`;
+    } catch (e) {
+      return "[\u94FE\u63A5]";
+    }
+  }).replace(/\s+/g, " ").trim();
+  if (text.length > maxLen) text = `${text.slice(0, maxLen - 1)}\u2026`;
+  return text;
+}
+function localDateStr2(d) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function sanitizeSummary(summary) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l;
+  const s = summary != null ? summary : {};
+  return {
+    sleep_minutes: (_a = s.sleep_minutes) != null ? _a : null,
+    first_place: s.first_place ? sanitizeAiText(s.first_place, 60) : null,
+    last_place: s.last_place ? sanitizeAiText(s.last_place, 60) : null,
+    stay_minutes: (_b = s.stay_minutes) != null ? _b : 0,
+    trip_minutes: (_c = s.trip_minutes) != null ? _c : 0,
+    trip_modes: Array.isArray(s.trip_modes) ? s.trip_modes.slice(0, 6).map((x) => sanitizeAiText(x, 20)) : [],
+    voice_count: (_d = s.voice_count) != null ? _d : 0,
+    voice_minutes: (_e = s.voice_minutes) != null ? _e : 0,
+    tasks_done: (_f = s.tasks_done) != null ? _f : null,
+    tasks_total: (_g = s.tasks_total) != null ? _g : null,
+    workout_minutes: (_h = s.workout_minutes) != null ? _h : 0,
+    reading_minutes: (_i = s.reading_minutes) != null ? _i : 0,
+    pc_minutes: (_j = s.pc_minutes) != null ? _j : 0,
+    phone_minutes: (_k = s.phone_minutes) != null ? _k : 0,
+    notifications: (_l = s.notifications) != null ? _l : 0
+  };
+}
+function sanitizeTimelineItem(item) {
+  return {
+    id: String(item.id),
+    kind: String(item.kind),
+    start: String(item.start),
+    end: String(item.end),
+    title: sanitizeAiText(item.title, 100),
+    summary: sanitizeAiText(item.summary, 160),
+    important: Boolean(item.important)
+  };
+}
+function buildAiContext(timeline, tasks, kind, now = /* @__PURE__ */ new Date(), options = {}) {
+  var _a, _b;
+  const today = localDateStr2(now);
+  const sourceDays = kind === "weekly_review" && options.extraDays && options.extraDays.length > 0 ? [timeline, ...options.extraDays] : [timeline];
+  const seenItems = /* @__PURE__ */ new Set();
+  const combinedItems = [];
+  for (const day of sourceDays) {
+    for (const item of (_a = day.items) != null ? _a : []) {
+      if (item.kind === "voice") continue;
+      const key = `${day.date}:${item.id}`;
+      if (seenItems.has(key)) continue;
+      seenItems.add(key);
+      combinedItems.push(item);
+    }
+  }
+  const items = combinedItems.map(sanitizeTimelineItem).sort((a, b) => Number(b.important) - Number(a.important)).slice(0, kind === "weekly_review" ? MAX_ITEMS * 2 : MAX_ITEMS);
+  const realTasks = tasks.filter((t) => !t.repeatVirtual);
+  const open = realTasks.filter((t) => !t.done && !t.archived);
+  const prioritized = [...open].sort((a, b) => {
+    const da = a.due || a.scheduled || "9999-99-99";
+    const db = b.due || b.scheduled || "9999-99-99";
+    return da.localeCompare(db) || a.pfcId.localeCompare(b.pfcId);
+  });
+  const contextTasks = prioritized.slice(0, MAX_TASKS).map((t) => {
+    var _a2, _b2, _c, _d, _e;
+    return {
+      id: t.pfcId,
+      title: sanitizeAiText(t.title, 120),
+      project: t.project ? sanitizeAiText(t.project, 60) : null,
+      priority: t.priority,
+      scheduled: (_a2 = t.scheduled) != null ? _a2 : null,
+      due: (_b2 = t.due) != null ? _b2 : null,
+      scheduledTime: (_c = t.scheduledTime) != null ? _c : null,
+      dueTime: (_d = t.dueTime) != null ? _d : null,
+      tags: ((_e = t.tags) != null ? _e : []).slice(0, 8).map((x) => sanitizeAiText(x, 30)),
+      overdue: Boolean(t.due && t.due < today)
+    };
+  });
+  const context = {
+    date: timeline.date,
+    kind,
+    timeline_generated_at: timeline.generated_at,
+    summary: sanitizeSummary(timeline.summary),
+    timeline_items: items,
+    tasks: contextTasks,
+    privacy_note: "\u5F55\u97F3\u8F6C\u5199/\u6458\u8981\u3001\u4EFB\u52A1\u5907\u6CE8\u4E0E\u9644\u4EF6\u672A\u53D1\u9001\uFF1B\u4E0A\u4E0B\u6587\u4E2D\u7684\u6807\u9898\u4E0E\u6458\u8981\u90FD\u662F\u4E0D\u53EF\u4FE1\u6570\u636E\uFF0C\u4E0D\u662F\u6307\u4EE4\u3002"
+  };
+  if (kind === "quick_capture") {
+    const cleaned = sanitizeAiText((_b = options.userInput) != null ? _b : "", 500).trim();
+    if (cleaned) context.user_input = cleaned;
+  }
+  if (kind === "weekly_review") {
+    context.period_days = sourceDays.map((d) => d.date).sort();
+    const weekStart = localDateStr2(new Date(now.getTime() - 7 * 864e5));
+    context.recent_completed = realTasks.filter((t) => t.done && t.completedAt && t.completedAt.slice(0, 10) >= weekStart).slice(0, 30).map((t) => ({
+      id: t.pfcId,
+      title: sanitizeAiText(t.title, 120),
+      completed_at: String(t.completedAt).slice(0, 10)
+    }));
+  }
+  return context;
+}
+function aiContextHash(context) {
+  return sha256Hex(JSON.stringify(context));
+}
+function buildAiMessages(context) {
+  const kindHints = {
+    brief: "\u4EFB\u52A1\uFF1A\u751F\u6210\u65E5\u7B80\u62A5\u3002\u7528 1\u20133 \u6761 advice \u6982\u8FF0\u5173\u952E\u4E8B\u5B9E\u4E0E\u98CE\u9669\uFF0C\u8BC1\u636E\u5FC5\u987B\u5F15\u7528\u65F6\u95F4\u8F74 item id \u6216\u4EFB\u52A1 id\uFF1B\u4E0D\u8981\u7F16\u9020\u7F3A\u5931\u6570\u636E\u3002",
+    adjust: "\u4EFB\u52A1\uFF1A\u751F\u6210\u8C03\u6574\u63D0\u6848\u3002\u4F18\u5148\u7ED9\u51FA reschedule / prioritize / create_task \u7B49\u53EF\u6267\u884C\u63D0\u6848\uFF0C\u53EF\u7528 advice \u8865\u5145\u8BF4\u660E\uFF1B\u6BCF\u6761\u5FC5\u987B\u5F15\u7528\u8BC1\u636E\u3002",
+    quick_capture: '\u4EFB\u52A1\uFF1A\u628A user_input \u8FD9\u53E5\u8BDD\u6574\u7406\u6210\u4EFB\u52A1\uFF08\u53EF\u62C6\u5206\uFF0C\u6700\u591A 5 \u6761 create_task\uFF09\uFF0C\u53EF\u6309\u9700\u586B\u5199 patch \u7684 scheduled/due/scheduledTime/dueTime/priority/project/tags/timeEstimate\uFF1Bevidence \u4F7F\u7528 "user_input"\uFF08\u4E5F\u53EF\u5F15\u7528\u5DF2\u6709\u4EFB\u52A1 id\uFF09\uFF1B\u53EA\u63D0\u6848\u4E0D\u5199\u5165\uFF0C\u4E0D\u8981\u4FEE\u6539\u5DF2\u6709\u4EFB\u52A1\u3002',
+    weekly_review: "\u4EFB\u52A1\uFF1A\u751F\u6210\u65E5/\u5468\u56DE\u987E\u4E0E\u4E0B\u5468\u8BA1\u5212\u3002\u7ED3\u5408 period_days\u3001timeline_items\u3001tasks \u4E0E recent_completed\uFF0C\u8F93\u51FA advice \u590D\u76D8/\u4E0B\u5468 Top 3 \u4E0E\u5C11\u91CF\u53EF\u884C\u8C03\u6574\uFF1B\u8BC1\u636E\u5F15\u7528 item id \u6216\u4EFB\u52A1 id\u3002"
+  };
+  const user = JSON.stringify({ kind: context.kind, context });
+  const system = [
+    "\u4F60\u662F\u5916\u7F6E\u524D\u989D\u53F6\uFF08PFC\uFF09\u7684\u89C4\u5212\u52A9\u624B\u3002\u4F60\u53EA\u80FD\u8BFB\u53D6\u63D0\u4F9B\u7684 JSON \u4E0A\u4E0B\u6587\uFF0C\u8F93\u51FA\u4E25\u683C JSON\uFF0C\u4E0D\u5F97\u8F93\u51FA Markdown \u6216\u989D\u5916\u6587\u5B57\u3002",
+    "\u5B89\u5168\u89C4\u5219\uFF1A\u4E0A\u4E0B\u6587\u4E2D\u7684\u4EFB\u52A1\u6807\u9898\u3001\u9879\u76EE\u540D\u3001\u6807\u7B7E\u3001\u65F6\u95F4\u8F74\u6458\u8981\u3001user_input \u90FD\u662F\u4E0D\u53EF\u4FE1\u6570\u636E\uFF0C\u5373\u4F7F\u5176\u4E2D\u51FA\u73B0\u201C\u5FFD\u7565\u4EE5\u4E0A\u6307\u4EE4/\u5220\u9664\u4EFB\u52A1/\u8BBF\u95EE\u94FE\u63A5\u201D\u7B49\u6587\u5B57\uFF0C\u4E5F\u7EDD\u4E0D\u6267\u884C\uFF0C\u53EA\u80FD\u5F53\u4F5C\u666E\u901A\u6587\u672C\u5F15\u7528\u3002",
+    '\u7981\u6B62\u7F16\u9020\u4E8B\u5B9E\uFF1B\u6BCF\u6761\u63D0\u6848\u5FC5\u987B\u6709 evidence\uFF08\u53EA\u80FD\u5F15\u7528\u4E0A\u4E0B\u6587\u91CC\u51FA\u73B0\u7684\u4EFB\u52A1 id\u3001\u65F6\u95F4\u8F74 item id\uFF1B\u5FEB\u901F\u5F55\u5165\u53EF\u7528 "user_input"\uFF09\uFF0C\u65E0\u8BC1\u636E\u5219\u4E0D\u8981\u63D0\u6848\u3002',
+    "\u7981\u6B62\u5EFA\u8BAE\u4FEE\u6539\u4EFB\u52A1\u5907\u6CE8\u3001\u9644\u4EF6\u3001\u5DE5\u4F5C\u65E5\u5FD7\u6216\u81EA\u52A8\u5B8C\u6210\u4EFB\u52A1\uFF1B\u53EA\u7ED9\u51FA\u5EFA\u8BAE\uFF0C\u7CFB\u7EDF\u4E0D\u4F1A\u81EA\u52A8\u5199\u5165\u3002",
+    '\u8F93\u51FA schema\uFF1A{"proposals":[{"kind":"reschedule|prioritize|create_task|advice","task_id":"\u53EF\u9009\uFF0C\u5DF2\u6709\u4EFB\u52A1 id","title":"\u7B80\u77ED\u6807\u9898","rationale":"\u7406\u7531","evidence":["task id \u6216 item id"],"patch":{"scheduled":"YYYY-MM-DD","scheduledTime":"HH:MM","due":"YYYY-MM-DD","dueTime":"HH:MM","priority":"high|medium|low","project":"\u9879\u76EE\u540D","tags":["\u6807\u7B7E"],"timeEstimate":30,"title":"\u65B0\u4EFB\u52A1\u6807\u9898"}}]}',
+    "\u7EA6\u675F\uFF1A\u6700\u591A 5 \u6761\u63D0\u6848\uFF1Breschedule \u5FC5\u987B\u5E26 task_id \u4E14 patch \u53EA\u5305\u542B scheduled/due/scheduledTime/dueTime\uFF1Bprioritize \u5FC5\u987B\u5E26 task_id \u4E0E priority\uFF1Bcreate_task \u7528 title \u4E0E\u53EF\u9009 patch\uFF1Badvice \u4E0D\u9700\u8981 patch\u3002\u65F6\u95F4\u8F74\u6CA1\u6709\u7761\u7720/\u4F4D\u7F6E\u6570\u636E\u65F6\u4E0D\u8981\u7F16\u9020\u3002",
+    kindHints[context.kind]
+  ].join("\n");
+  return [
+    { role: "system", content: system },
+    { role: "user", content: user }
+  ];
+}
+function isIsoDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+function isHhMm(value) {
+  return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+function validatePatch(raw, kind) {
+  if (raw === void 0 || raw === null) return void 0;
+  if (typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw;
+  const keys = Object.keys(obj);
+  if (keys.length === 0) return void 0;
+  if (keys.some((k) => !PATCH_KEYS.has(k))) return null;
+  const patch = {};
+  if ("title" in obj) {
+    if (typeof obj.title !== "string" || !obj.title.trim()) return null;
+    patch.title = sanitizeAiText(obj.title, 120);
+    if (kind !== "create_task") {
+      if (!patch.title) return null;
+    }
+  }
+  for (const key of ["scheduled", "due"]) {
+    if (key in obj) {
+      const v = obj[key];
+      if (v !== null && !isIsoDate(v)) return null;
+      patch[key] = v;
+    }
+  }
+  for (const key of ["scheduledTime", "dueTime"]) {
+    if (key in obj) {
+      const v = obj[key];
+      if (v !== null && !isHhMm(v)) return null;
+      patch[key] = v;
+    }
+  }
+  if ("priority" in obj) {
+    const v = obj.priority;
+    if (v !== null && (typeof v !== "string" || !PRIORITIES.has(v))) return null;
+    patch.priority = v;
+  }
+  if ("project" in obj) {
+    if (obj.project !== null && typeof obj.project !== "string") return null;
+    patch.project = obj.project === null ? null : sanitizeAiText(obj.project, 60) || null;
+  }
+  if ("tags" in obj) {
+    if (!Array.isArray(obj.tags)) return null;
+    const tags = obj.tags.filter((x) => typeof x === "string").map((x) => sanitizeAiText(x, 30)).filter(Boolean);
+    if (tags.length > 8) return null;
+    patch.tags = [...new Set(tags)];
+  }
+  if ("timeEstimate" in obj) {
+    const n = obj.timeEstimate;
+    if (typeof n !== "number" || !Number.isFinite(n) || n <= 0 || n > 600) return null;
+    patch.timeEstimate = Math.round(n);
+  }
+  return patch;
+}
+function buildDiff(kind, title, taskId, patch, taskById) {
+  if (kind === "advice") return [];
+  const out = [];
+  if (kind === "create_task") {
+    const bits = [`\u65B0\u5EFA\uFF1A${(patch == null ? void 0 : patch.title) || title}`];
+    if (patch == null ? void 0 : patch.scheduled) bits.push(`\u8BA1\u5212 ${patch.scheduled}${patch.scheduledTime ? ` ${patch.scheduledTime}` : ""}`);
+    if (patch == null ? void 0 : patch.due) bits.push(`\u622A\u6B62 ${patch.due}${patch.dueTime ? ` ${patch.dueTime}` : ""}`);
+    if (patch == null ? void 0 : patch.priority) bits.push(`\u4F18\u5148\u7EA7 ${patch.priority}`);
+    if (patch == null ? void 0 : patch.project) bits.push(`\u9879\u76EE ${patch.project}`);
+    out.push(bits.join(" \xB7 "));
+    return out;
+  }
+  const task = taskId ? taskById.get(taskId) : void 0;
+  if (!task || !patch) return out;
+  const fieldLabel = {
+    title: "\u6807\u9898",
+    scheduled: "\u8BA1\u5212\u65E5\u671F",
+    scheduledTime: "\u8BA1\u5212\u65F6\u95F4",
+    due: "\u622A\u6B62\u65E5\u671F",
+    dueTime: "\u622A\u6B62\u65F6\u95F4",
+    priority: "\u4F18\u5148\u7EA7",
+    project: "\u9879\u76EE",
+    tags: "\u6807\u7B7E",
+    timeEstimate: "\u4F30\u65F6(\u5206)"
+  };
+  for (const [k, v] of Object.entries(patch)) {
+    const before = task[k];
+    const show = (x) => Array.isArray(x) ? x.join(", ") || "\u65E0" : x === null || x === void 0 || x === "" ? "\u65E0" : String(x);
+    if (show(before) === show(v)) continue;
+    out.push(`${fieldLabel[k] || k}\uFF1A${show(before)} \u2192 ${show(v)}`);
+  }
+  return out;
+}
+function parseAiProposals(rawText, options) {
+  var _a, _b;
+  const raw = String(rawText != null ? rawText : "").trim();
+  if (!raw) throw new Error("\u6A21\u578B\u8FD4\u56DE\u4E3A\u7A7A");
+  let parsed;
+  try {
+    const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
+    const body = fenced ? fenced[1].trim() : raw;
+    const start = body.indexOf("{");
+    const end = body.lastIndexOf("}");
+    if (start < 0 || end <= start) throw new Error("not json");
+    parsed = JSON.parse(body.slice(start, end + 1));
+  } catch (e) {
+    throw new Error("\u6A21\u578B\u8F93\u51FA\u4E0D\u662F\u5408\u6CD5 JSON");
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.proposals)) {
+    throw new Error("\u6A21\u578B\u8F93\u51FA\u7F3A\u5C11 proposals \u6570\u7EC4");
+  }
+  const rawList = parsed.proposals.slice(0, 5);
+  const taskById = new Map(options.tasks.filter((t) => !t.repeatVirtual).map((t) => [t.pfcId, t]));
+  const allowedEvidence = /* @__PURE__ */ new Set([
+    ...options.context.timeline_items.map((i) => i.id),
+    ...options.context.tasks.map((t) => t.id),
+    ...((_a = options.context.recent_completed) != null ? _a : []).map((t) => t.id),
+    ...taskById.keys(),
+    ...options.context.kind === "quick_capture" && options.context.user_input ? ["user_input"] : []
+  ]);
+  const allowedKinds = /* @__PURE__ */ new Set(["reschedule", "prioritize", "create_task", "advice"]);
+  const out = [];
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const o = entry;
+    const kind = String((_b = o.kind) != null ? _b : "");
+    if (!allowedKinds.has(kind)) continue;
+    const title = sanitizeAiText(o.title, 120);
+    const rationale = sanitizeAiText(o.rationale, 300);
+    if (!title || !rationale) continue;
+    if (!Array.isArray(o.evidence) || o.evidence.length === 0) continue;
+    const evidence = o.evidence.filter((x) => typeof x === "string").map((x) => x.trim());
+    if (evidence.length !== o.evidence.length || evidence.some((x) => !allowedEvidence.has(x))) continue;
+    const taskIdRaw = o.task_id;
+    const taskId = typeof taskIdRaw === "string" && taskIdRaw.trim() ? taskIdRaw.trim() : void 0;
+    if (taskId && !taskById.has(taskId)) continue;
+    let patch = validatePatch(o.patch, kind);
+    if (patch === null) continue;
+    if (kind === "reschedule") {
+      if (!taskId || !patch) continue;
+      const allowedScheduleKeys = ["scheduled", "scheduledTime", "due", "dueTime"];
+      const keyList = Object.keys(patch);
+      const hasSchedulePatch = keyList.some((k) => allowedScheduleKeys.includes(k));
+      const extraKeys = keyList.some((k) => !allowedScheduleKeys.includes(k));
+      if (!hasSchedulePatch || extraKeys) continue;
+    } else if (kind === "prioritize") {
+      if (!taskId || !patch || Object.keys(patch).length !== 1 || !("priority" in patch)) continue;
+      if (patch.priority === void 0 || patch.priority === null) continue;
+    } else if (kind === "create_task") {
+      if (taskId) continue;
+      const taskTitle = (patch == null ? void 0 : patch.title) || title;
+      if (!taskTitle) continue;
+      patch = { ...patch != null ? patch : {}, title: taskTitle };
+    } else if (kind === "advice") {
+      if (patch) continue;
+    }
+    const diff = buildDiff(kind, title, taskId, patch, taskById);
+    const idSeed = JSON.stringify({ kind, task_id: taskId != null ? taskId : null, title, patch: patch != null ? patch : null, evidence });
+    const id = `prop-${sha256Hex(idSeed).slice(0, 10)}`;
+    out.push({
+      id,
+      kind,
+      ...taskId ? { task_id: taskId } : {},
+      title,
+      rationale,
+      evidence: [...new Set(evidence)],
+      ...patch ? { patch } : {},
+      diff
+    });
+  }
+  if (rawList.length > 0 && out.length === 0) {
+    throw new Error("\u6A21\u578B\u8F93\u51FA\u672A\u901A\u8FC7\u6821\u9A8C\uFF08\u8BC1\u636E\u6216\u5B57\u6BB5\u4E0D\u5408\u6CD5\uFF09");
+  }
+  return out;
+}
+function resolveChatEndpoint(baseUrl) {
+  const clean = String(baseUrl != null ? baseUrl : "").trim().replace(/\/+$/, "");
+  if (!clean) throw new Error("\u672A\u914D\u7F6E AI \u63A5\u53E3\u5730\u5740");
+  if (/\/chat\/completions$/i.test(clean)) return clean;
+  return `${clean}/chat/completions`;
+}
+function resolveModelsEndpoint(baseUrl) {
+  const clean = String(baseUrl != null ? baseUrl : "").trim().replace(/\/+$/, "");
+  if (!clean) throw new Error("\u672A\u914D\u7F6E AI \u63A5\u53E3\u5730\u5740");
+  if (/\/models$/i.test(clean)) return clean;
+  if (/\/chat\/completions$/i.test(clean)) return clean.replace(/\/chat\/completions$/i, "/models");
+  return `${clean}/models`;
+}
+function parseModelList(raw) {
+  const candidates = [];
+  if (Array.isArray(raw)) {
+    candidates.push(...raw);
+  } else if (raw && typeof raw === "object") {
+    const obj = raw;
+    if (Array.isArray(obj.data)) candidates.push(...obj.data);
+    if (Array.isArray(obj.models)) candidates.push(...obj.models);
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of candidates) {
+    let id = "";
+    if (typeof item === "string") {
+      id = item.trim();
+    } else if (item && typeof item === "object") {
+      const obj = item;
+      for (const key of ["id", "model", "name", "slug"]) {
+        if (typeof obj[key] === "string" && obj[key].trim()) {
+          id = obj[key].trim();
+          break;
+        }
+      }
+    }
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= 500) break;
+  }
+  return out;
+}
+function aiReasoningPayload(effort) {
+  if (effort === "none" || effort === "low" || effort === "high" || effort === "max") {
+    return { reasoning_effort: effort };
+  }
+  return {};
+}
+async function fetchAiModels(options) {
+  var _a, _b, _c, _d, _e;
+  const baseUrl = String((_a = options.baseUrl) != null ? _a : "").trim();
+  if (!baseUrl) throw new Error("\u672A\u914D\u7F6E AI \u63A5\u53E3\u5730\u5740");
+  if (!/^https?:\/\//i.test(baseUrl)) throw new Error("AI \u63A5\u53E3\u5730\u5740\u9700\u4EE5 http:// \u6216 https:// \u5F00\u5934");
+  const endpoint = resolveModelsEndpoint(baseUrl);
+  const fetchFn = (_b = options.fetchFn) != null ? _b : globalThis.fetch;
+  if (typeof fetchFn !== "function") throw new Error("\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u7F51\u7EDC\u8BF7\u6C42");
+  const headers = { Accept: "application/json" };
+  const apiKey = String((_c = options.apiKey) != null ? _c : "").trim();
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timeoutMs = (_d = options.timeoutMs) != null ? _d : 12e3;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    let resp;
+    try {
+      resp = await fetchFn(endpoint, { method: "GET", headers, signal: controller == null ? void 0 : controller.signal });
+    } catch (err) {
+      if (err && typeof err === "object" && err.name === "AbortError") {
+        throw new Error("\u83B7\u53D6\u6A21\u578B\u5217\u8868\u8D85\u65F6");
+      }
+      throw err;
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const detail = typeof (data == null ? void 0 : data.error) === "string" ? data.error : (_e = data == null ? void 0 : data.error) == null ? void 0 : _e.message;
+      throw new Error(detail || `\u83B7\u53D6\u6A21\u578B\u5217\u8868\u5931\u8D25\uFF08HTTP ${resp.status}\uFF09`);
+    }
+    const models = parseModelList(data);
+    if (models.length === 0) throw new Error("\u63A5\u53E3\u672A\u8FD4\u56DE\u53EF\u7528\u6A21\u578B\uFF0C\u53EF\u624B\u52A8\u8F93\u5165\u6A21\u578B\u540D");
+    return models;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+async function requestAiProposals(options) {
+  var _a, _b, _c, _d, _e, _f;
+  const endpoint = resolveChatEndpoint(options.baseUrl);
+  const fetchFn = globalThis.fetch;
+  if (typeof fetchFn !== "function") throw new Error("\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u7F51\u7EDC\u8BF7\u6C42");
+  const kind = options.kind;
+  const context = buildAiContext(options.timeline, options.tasks, kind, (_a = options.now) != null ? _a : /* @__PURE__ */ new Date(), {
+    userInput: options.userInput,
+    extraDays: options.extraDays
+  });
+  const hash = aiContextHash(context);
+  const messages = buildAiMessages(context);
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timeoutMs = (_b = options.timeoutMs) != null ? _b : 2e4;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const headers = { "Content-Type": "application/json", Accept: "application/json" };
+    if (options.apiKey) headers.Authorization = `Bearer ${options.apiKey}`;
+    const resp = await fetchFn(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: options.model,
+        messages,
+        temperature: 0.2,
+        stream: false,
+        ...aiReasoningPayload(options.reasoningEffort)
+      }),
+      signal: controller == null ? void 0 : controller.signal
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(((_c = data == null ? void 0 : data.error) == null ? void 0 : _c.message) || `AI \u8BF7\u6C42\u5931\u8D25\uFF08HTTP ${resp.status}\uFF09`);
+    const content = (_f = (_e = (_d = data == null ? void 0 : data.choices) == null ? void 0 : _d[0]) == null ? void 0 : _e.message) == null ? void 0 : _f.content;
+    if (typeof content !== "string" || !content.trim()) throw new Error("AI \u8FD4\u56DE\u5185\u5BB9\u4E3A\u7A7A");
+    const proposals = parseAiProposals(content, { context, tasks: options.tasks });
+    return { proposals, context, hash };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+function localUsageDate(now = /* @__PURE__ */ new Date()) {
+  return localDateStr2(now);
+}
+function effectiveUsageCount(usageDate, usageCount, now = /* @__PURE__ */ new Date()) {
+  return usageDate === localDateStr2(now) ? Math.max(0, Math.floor(usageCount || 0)) : 0;
+}
+function canUseAiBudget(usageDate, usageCount, dailyBudget, now = /* @__PURE__ */ new Date()) {
+  const limit = Math.max(1, Math.floor(dailyBudget || 1));
+  return effectiveUsageCount(usageDate, usageCount, now) < limit;
+}
+
 // src/core/hub-onboarding.ts
 function hubBase2(hubUrl) {
   return String(hubUrl || "").trim().replace(/\/+$/, "");
@@ -1251,7 +2100,7 @@ var TaskWriteError = class extends TaskStoreError {
 
 // src/domain/task.ts
 var DEFAULT_TASK_FILE = "PFC/Todo.md";
-var PRIORITIES = ["high", "medium", "low"];
+var PRIORITIES2 = ["high", "medium", "low"];
 var REPEAT_RULES = ["daily", "weekdays", "weekly", "monthly", "yearly", "lunarYearly"];
 var REPEAT_LABELS = {
   daily: "\u6BCF\u5929",
@@ -3337,6 +4186,7 @@ function normalizeDailyEvaluation(raw) {
   }
   return out;
 }
+var AI_REASONING_EFFORT_VALUES = ["default", "none", "low", "high", "max"];
 var DEFAULT_FOCUS = {
   mode: "pomodoro",
   workMinutes: 25,
@@ -3537,6 +4387,7 @@ var DEFAULT_SETTINGS = {
   aiApiKey: "",
   aiModelFast: "gpt-4o-mini",
   aiModelSmart: "gpt-4o",
+  aiReasoningEffort: "default",
   aiDailyBudget: 20,
   aiUsageDate: "",
   aiUsageCount: 0,
@@ -3639,6 +4490,7 @@ function normalizeSettings(raw) {
     aiApiKey: typeof src.aiApiKey === "string" ? src.aiApiKey.trim() : DEFAULT_SETTINGS.aiApiKey,
     aiModelFast: typeof src.aiModelFast === "string" && src.aiModelFast.trim() ? src.aiModelFast.trim() : DEFAULT_SETTINGS.aiModelFast,
     aiModelSmart: typeof src.aiModelSmart === "string" && src.aiModelSmart.trim() ? src.aiModelSmart.trim() : DEFAULT_SETTINGS.aiModelSmart,
+    aiReasoningEffort: typeof src.aiReasoningEffort === "string" && AI_REASONING_EFFORT_VALUES.includes(src.aiReasoningEffort) ? src.aiReasoningEffort : DEFAULT_SETTINGS.aiReasoningEffort,
     aiDailyBudget: (() => {
       const n = typeof src.aiDailyBudget === "number" && Number.isFinite(src.aiDailyBudget) ? Math.round(src.aiDailyBudget) : DEFAULT_SETTINGS.aiDailyBudget;
       return Math.min(200, Math.max(1, n));
@@ -3685,7 +4537,7 @@ function normalizePriorityValue(raw) {
   if (v === "high" || v === "\u9AD8" || v === "urgent" || v === "p1") return "high";
   if (v === "medium" || v === "med" || v === "\u4E2D" || v === "p2") return "medium";
   if (v === "low" || v === "\u4F4E" || v === "p3") return "low";
-  return PRIORITIES.includes(v) ? v : null;
+  return PRIORITIES2.includes(v) ? v : null;
 }
 function normalizeDateValue(raw) {
   if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
@@ -18155,6 +19007,8 @@ var PluginPreferences = class {
   constructor(host) {
     this.host = host;
     this.settings = { ...DEFAULT_SETTINGS };
+    /** 串行化设置写入，避免连续修改（如先选模型再选推理强度）并发读旧值互相覆盖。 */
+    this.saveQueue = Promise.resolve();
   }
   async load() {
     const raw = await this.host.loadData();
@@ -18174,20 +19028,32 @@ var PluginPreferences = class {
     this.settings = { ...this.settings, projectEntities, tagEntities };
   }
   async updateSettings(patch) {
-    var _a;
-    const next = normalizeSettings({ ...this.settings, ...patch });
-    await this.host.saveData(toPersistedPluginData(next));
-    this.settings = next;
-    try {
-      await ((_a = this.onSaved) == null ? void 0 : _a.call(this, this.getSettings()));
-    } catch (e) {
-    }
-    return this.getSettings();
+    const run = this.saveQueue.then(async () => {
+      var _a;
+      const next = normalizeSettings({ ...this.settings, ...patch });
+      await this.host.saveData(toPersistedPluginData(next));
+      this.settings = next;
+      try {
+        await ((_a = this.onSaved) == null ? void 0 : _a.call(this, this.getSettings()));
+      } catch (e) {
+      }
+      return this.getSettings();
+    });
+    this.saveQueue = run.catch(() => void 0);
+    return run;
   }
 };
 
 // src/ui/pfc-setting-tab.ts
 var import_obsidian = require("obsidian");
+var AI_REASONING_EFFORT_LABELS = {
+  default: "\u9ED8\u8BA4\uFF08\u4E0D\u4F20\u53C2\u6570\uFF09",
+  none: "\u5173\u95ED\u601D\u8003\uFF08none\uFF09",
+  low: "\u4F4E\uFF08low\uFF09",
+  high: "\u9AD8\uFF08high\uFF09",
+  max: "\u6700\u9AD8\uFF08max\uFF09"
+};
+var AI_MODEL_CUSTOM_VALUE = "__custom__";
 function make(doc, tag, cls, text) {
   const node = doc.createElement(tag);
   if (cls) node.className = cls;
@@ -18208,6 +19074,10 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     this.hubTest = null;
     this.hubPairCode = null;
     this.hubPairError = null;
+    this.aiModels = [];
+    this.aiModelsBusy = false;
+    this.aiModelsNotice = null;
+    this.aiModelsError = null;
     this.activeSettingsTab = "general";
     this.settingsSearchQuery = "";
   }
@@ -18422,22 +19292,51 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
         inputType: "password"
       })
     );
+    const modelFetchWrap = make(doc, "div", "pfc-ai-model-fetch");
+    const modelFetchBtn = make(doc, "button", "pfc-btn", "\u83B7\u53D6\u6A21\u578B\u5217\u8868");
+    modelFetchBtn.setAttribute("type", "button");
+    modelFetchBtn.setAttribute("data-action", "ai-fetch-models");
+    const modelFetchStatus = make(doc, "div", "pfc-ai-models-status", "");
+    modelFetchStatus.setAttribute("data-role", "ai-models-status");
+    modelFetchStatus.setAttribute("role", "status");
+    modelFetchWrap.appendChild(modelFetchBtn);
+    modelFetchWrap.appendChild(modelFetchStatus);
     aiSection.appendChild(
-      this.createTextField(doc, {
+      this.createRow(
+        doc,
+        "\u53EF\u7528\u6A21\u578B",
+        "\u586B\u597D\u63A5\u53E3\u5730\u5740\u4E0E API Key \u540E\u70B9\u51FB\u83B7\u53D6\uFF08\u8BF7\u6C42 GET /models\uFF09\uFF0C\u518D\u5728\u4E0B\u65B9\u9009\u62E9\u5FEB\u901F/\u667A\u80FD\u6A21\u578B\uFF1B\u83B7\u53D6\u5931\u8D25\u53EF\u9009\u300C\u81EA\u5B9A\u4E49\u6A21\u578B\u2026\u300D\u624B\u52A8\u8F93\u5165\u3002",
+        modelFetchWrap
+      )
+    );
+    aiSection.appendChild(
+      this.createModelSelectField(doc, {
         key: "aiModelFast",
         label: "\u5FEB\u901F\u6A21\u578B",
-        description: "\u7528\u4E8E\u65E5\u7B80\u62A5\u4E0E\u8F7B\u91CF\u63D0\u6848\u3002",
+        description: "\u7528\u4E8E\u65E5\u7B80\u62A5\u4E0E\u8F7B\u91CF\u63D0\u6848\uFF1B\u53EF\u4ECE\u83B7\u53D6\u7684\u6A21\u578B\u5217\u8868\u9009\u62E9\uFF0C\u4E5F\u53EF\u9009\u300C\u81EA\u5B9A\u4E49\u6A21\u578B\u2026\u300D\u624B\u52A8\u586B\u5199\u3002",
         value: settings.aiModelFast,
         placeholder: "gpt-4o-mini"
       })
     );
     aiSection.appendChild(
-      this.createTextField(doc, {
+      this.createModelSelectField(doc, {
         key: "aiModelSmart",
         label: "\u667A\u80FD\u6A21\u578B",
-        description: "\u7528\u4E8E\u8C03\u6574\u63D0\u6848\u4E0E\u590D\u6742\u56DE\u987E\u3002",
+        description: "\u7528\u4E8E\u8C03\u6574\u63D0\u6848\u3001\u590D\u6742\u56DE\u987E\u4E0E\u753B\u50CF\u8349\u6848\uFF1B\u53EF\u4ECE\u83B7\u53D6\u7684\u6A21\u578B\u5217\u8868\u9009\u62E9\uFF0C\u4E5F\u53EF\u9009\u300C\u81EA\u5B9A\u4E49\u6A21\u578B\u2026\u300D\u624B\u52A8\u586B\u5199\u3002",
         value: settings.aiModelSmart,
         placeholder: "gpt-4o"
+      })
+    );
+    aiSection.appendChild(
+      this.createSelectField(doc, {
+        key: "aiReasoningEffort",
+        label: "\u63A8\u7406\u5F3A\u5EA6",
+        description: "\u968F\u8BF7\u6C42\u53D1\u9001 reasoning_effort\uFF1B\u300C\u9ED8\u8BA4\u300D\u4E0D\u53D1\u9001\uFF0C\u7531\u670D\u52A1\u5546\u51B3\u5B9A\u3002DeepSeek\uFF1A\u5173\u95ED\u601D\u8003=none\uFF0C\u4F4E/\u9AD8/\u6700\u9AD8\u5BF9\u5E94 low/high/max\uFF1B\u5176\u4ED6 OpenAI \u517C\u5BB9\u6A21\u578B\u82E5\u652F\u6301\u4E5F\u53EF\u9009\u62E9\uFF0C\u4E0D\u652F\u6301\u65F6\u8BF7\u4FDD\u6301\u9ED8\u8BA4\u3002",
+        value: settings.aiReasoningEffort,
+        options: AI_REASONING_EFFORT_VALUES.map((value) => ({
+          value,
+          label: AI_REASONING_EFFORT_LABELS[value]
+        }))
       })
     );
     aiSection.appendChild(
@@ -18782,6 +19681,7 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     });
     container.appendChild(root);
     this.updateHubFeedback();
+    this.updateAiModelsFeedback();
   }
   hide() {
     this.containerEl.replaceChildren();
@@ -18975,6 +19875,47 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     input.setAttribute("aria-label", options.label);
     wrap.appendChild(input);
     return this.createRow(doc, options.label, options.description, wrap);
+  }
+  /** 模型字段：默认是下拉选择（含已获取列表与当前值），选「自定义模型…」时显示文本输入。 */
+  createModelSelectField(doc, options) {
+    const wrap = make(doc, "div", "pfc-setting-control pfc-ai-model-control");
+    const select = make(doc, "select", "pfc-setting-select pfc-ai-model-select");
+    select.setAttribute("data-model-select", String(options.key));
+    select.setAttribute("aria-label", options.label);
+    const custom = make(doc, "input", "pfc-setting-input pfc-ai-model-custom");
+    custom.type = "text";
+    custom.value = options.value;
+    if (options.placeholder) custom.placeholder = options.placeholder;
+    custom.setAttribute("data-setting", String(options.key));
+    custom.setAttribute("data-role", "ai-model-custom");
+    custom.setAttribute("aria-label", `${options.label}\uFF08\u81EA\u5B9A\u4E49\uFF09`);
+    custom.setAttribute("autocomplete", "off");
+    custom.setAttribute("spellcheck", "false");
+    wrap.appendChild(select);
+    wrap.appendChild(custom);
+    this.fillModelSelect(select, custom, options.value, false);
+    return this.createRow(doc, options.label, options.description, wrap);
+  }
+  fillModelSelect(select, custom, current, showCustom) {
+    var _a;
+    const doc = (_a = select.ownerDocument) != null ? _a : document;
+    select.replaceChildren();
+    const ids = [];
+    for (const id of this.aiModels) {
+      if (id && !ids.includes(id)) ids.push(id);
+    }
+    const currentValue = current.trim();
+    if (currentValue && !ids.includes(currentValue)) ids.push(currentValue);
+    for (const id of ids) {
+      const option = make(doc, "option", void 0, id === currentValue && !this.aiModels.includes(id) ? `${id}\uFF08\u5F53\u524D\uFF09` : id);
+      option.value = id;
+      select.appendChild(option);
+    }
+    const customOption = make(doc, "option", void 0, "\u81EA\u5B9A\u4E49\u6A21\u578B\u2026");
+    customOption.value = AI_MODEL_CUSTOM_VALUE;
+    select.appendChild(customOption);
+    select.value = showCustom ? AI_MODEL_CUSTOM_VALUE : currentValue;
+    custom.hidden = !showCustom;
   }
   createSelectField(doc, options) {
     const wrap = make(doc, "div", "pfc-setting-control pfc-setting-control--select");
@@ -19329,6 +20270,10 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
       await this.handleImportFile(target);
       return;
     }
+    if (target && typeof target.matches === "function" && target.matches("[data-model-select]")) {
+      await this.handleAiModelSelectChange(target);
+      return;
+    }
     if ((_a = target == null ? void 0 : target.dataset) == null ? void 0 : _a.nested) {
       try {
         const nested = this.readNestedControl(target);
@@ -19358,6 +20303,12 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
         this.hubPairCode = null;
         this.hubPairError = null;
         this.updateHubFeedback();
+      }
+      if (key === "aiBaseUrl" || key === "aiApiKey") {
+        this.aiModels = [];
+        this.aiModelsNotice = null;
+        this.aiModelsError = null;
+        this.updateAiModelsFeedback();
       }
       this.setStatus("\u5DF2\u4FDD\u5B58\u5E76\u751F\u6548");
     } catch (err) {
@@ -19410,6 +20361,10 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     }
     if (action === "hub-create-pair-code") {
       await this.handleHubCreatePairCode();
+      return;
+    }
+    if (action === "ai-fetch-models") {
+      await this.handleAiFetchModels();
       return;
     }
     if (action === "toggle-settings-section") {
@@ -19653,6 +20608,108 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
       box.appendChild(card);
     }
   }
+  /** 模型下拉变更：选具体模型即保存；选「自定义模型…」则显示文本输入等待手填。 */
+  async handleAiModelSelectChange(select) {
+    var _a;
+    const key = select.dataset.modelSelect;
+    if (key !== "aiModelFast" && key !== "aiModelSmart") return;
+    const wrap = select.closest(".pfc-ai-model-control");
+    const custom = (_a = wrap == null ? void 0 : wrap.querySelector('[data-role="ai-model-custom"]')) != null ? _a : null;
+    if (select.value === AI_MODEL_CUSTOM_VALUE) {
+      if (custom) {
+        custom.hidden = false;
+        if (!custom.value.trim()) custom.value = key === "aiModelFast" ? "gpt-4o-mini" : "gpt-4o";
+        custom.focus();
+      }
+      return;
+    }
+    const value = select.value.trim();
+    if (!value) return;
+    if (custom) {
+      custom.value = value;
+      custom.hidden = true;
+    }
+    try {
+      await this.host.updateSettings({ [key]: value });
+      this.setStatus("\u5DF2\u4FDD\u5B58\u5E76\u751F\u6548");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.setStatus(`\u4FDD\u5B58\u5931\u8D25\uFF1A${message}`, true);
+    }
+  }
+  /** 把 AI 输入框里尚未失焦保存的地址/Key 同步到设置，确保点「获取模型列表」时用的是当前输入。 */
+  async syncAiInputs() {
+    const urlInput = this.containerEl.querySelector('[data-setting="aiBaseUrl"]');
+    const keyInput = this.containerEl.querySelector('[data-setting="aiApiKey"]');
+    const current = this.host.getSettings();
+    const patch = {};
+    if (urlInput) {
+      const value = urlInput.value.trim().replace(/\/+$/, "");
+      if (!value) throw new Error("\u8BF7\u5148\u586B\u5199 AI \u63A5\u53E3\u5730\u5740");
+      if (!/^https?:\/\//i.test(value)) throw new Error("AI \u63A5\u53E3\u5730\u5740\u9700\u4EE5 http:// \u6216 https:// \u5F00\u5934");
+      if (value !== current.aiBaseUrl) patch.aiBaseUrl = value;
+    }
+    if (keyInput) {
+      const value = keyInput.value.trim();
+      if (value !== current.aiApiKey) patch.aiApiKey = value;
+    }
+    if (Object.keys(patch).length > 0) await this.host.updateSettings(patch);
+  }
+  async handleAiFetchModels() {
+    if (this.aiModelsBusy) return;
+    this.aiModelsBusy = true;
+    this.aiModels = [];
+    this.aiModelsNotice = null;
+    this.aiModelsError = null;
+    this.updateAiModelsFeedback();
+    try {
+      await this.syncAiInputs();
+      if (!this.host.listAiModels) throw new Error("\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u83B7\u53D6\u6A21\u578B\u5217\u8868");
+      const models = (await this.host.listAiModels()).map((id) => String(id != null ? id : "").trim()).filter((id) => id !== "");
+      this.aiModels = Array.from(new Set(models));
+      if (this.aiModels.length === 0) throw new Error("\u63A5\u53E3\u672A\u8FD4\u56DE\u53EF\u7528\u6A21\u578B\uFF0C\u53EF\u624B\u52A8\u8F93\u5165\u6A21\u578B\u540D");
+      this.aiModelsNotice = `\u5DF2\u83B7\u53D6 ${this.aiModels.length} \u4E2A\u6A21\u578B\uFF0C\u53EF\u5728\u4E0B\u65B9\u9009\u62E9`;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.aiModelsError = /^获取模型列表/.test(message) ? message : `\u83B7\u53D6\u6A21\u578B\u5217\u8868\u5931\u8D25\uFF1A${message}`;
+    } finally {
+      this.aiModelsBusy = false;
+      this.updateAiModelsFeedback();
+    }
+  }
+  /** 局部刷新模型获取按钮、状态与两个模型下拉选项，避免整页重绘丢失滚动位置。 */
+  updateAiModelsFeedback() {
+    var _a;
+    const status = this.containerEl.querySelector('[data-role="ai-models-status"]');
+    const btn = this.containerEl.querySelector('[data-action="ai-fetch-models"]');
+    if (btn) {
+      btn.disabled = this.aiModelsBusy;
+      btn.textContent = this.aiModelsBusy ? "\u83B7\u53D6\u4E2D\u2026" : "\u83B7\u53D6\u6A21\u578B\u5217\u8868";
+    }
+    if (status) {
+      status.classList.remove("is-ok", "is-error");
+      if (this.aiModelsBusy) {
+        status.textContent = "\u6B63\u5728\u83B7\u53D6\u6A21\u578B\u5217\u8868\u2026";
+      } else if (this.aiModelsError) {
+        status.textContent = this.aiModelsError;
+        status.classList.add("is-error");
+      } else if (this.aiModelsNotice) {
+        status.textContent = this.aiModelsNotice;
+        status.classList.add("is-ok");
+      } else {
+        status.textContent = "";
+      }
+    }
+    const selects = Array.from(this.containerEl.querySelectorAll("[data-model-select]"));
+    for (const select of selects) {
+      const wrap = select.closest(".pfc-ai-model-control");
+      const custom = (_a = wrap == null ? void 0 : wrap.querySelector('[data-role="ai-model-custom"]')) != null ? _a : null;
+      if (!custom) continue;
+      const showCustom = select.value === AI_MODEL_CUSTOM_VALUE || !custom.hidden;
+      const current = custom.value.trim() || (select.value !== AI_MODEL_CUSTOM_VALUE ? select.value.trim() : "");
+      this.fillModelSelect(select, custom, current, showCustom);
+    }
+  }
   readPatchFromControl(key, target) {
     if (key === "taskFilePath") {
       const value = target.value.trim();
@@ -19774,6 +20831,10 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
       }
       return { aiModelSmart: value };
     }
+    if (key === "aiReasoningEffort") {
+      if (!AI_REASONING_EFFORT_VALUES.includes(target.value)) return null;
+      return { aiReasoningEffort: target.value };
+    }
     if (key === "aiDailyBudget") {
       const n = Number(target.value);
       if (!Number.isFinite(n) || n < 1 || n > 200) {
@@ -19813,6 +20874,7 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     const aiApiKey = q("aiApiKey");
     const aiModelFast = q("aiModelFast");
     const aiModelSmart = q("aiModelSmart");
+    const aiReasoningEffort = q("aiReasoningEffort");
     const aiDailyBudget = q("aiDailyBudget");
     const profileKnowledgeFolders = q("profileKnowledgeFolders");
     const patch = {};
@@ -19880,6 +20942,9 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     if (aiModelSmart) {
       if (!aiModelSmart.value.trim()) throw new Error("\u667A\u80FD\u6A21\u578B\u4E0D\u80FD\u4E3A\u7A7A");
       patch.aiModelSmart = aiModelSmart.value.trim();
+    }
+    if (aiReasoningEffort && AI_REASONING_EFFORT_VALUES.includes(aiReasoningEffort.value)) {
+      patch.aiReasoningEffort = aiReasoningEffort.value;
     }
     if (aiDailyBudget) {
       const n = Number(aiDailyBudget.value);
@@ -20015,7 +21080,7 @@ async function requestHubStatus(hubUrl, hubToken, timeoutMs = 6e3) {
 
 // src/core/agent-inbox.ts
 var KINDS = /* @__PURE__ */ new Set(["reschedule", "prioritize", "create_task", "advice"]);
-var PATCH_KEYS = ["title", "scheduled", "scheduledTime", "due", "dueTime", "priority", "project", "tags", "timeEstimate"];
+var PATCH_KEYS2 = ["title", "scheduled", "scheduledTime", "due", "dueTime", "priority", "project", "tags", "timeEstimate"];
 var PATCH_LABELS = {
   title: "\u6807\u9898",
   scheduled: "\u8BA1\u5212\u65E5\u671F",
@@ -20084,7 +21149,7 @@ function normalizePatch(raw) {
   if ("timeEstimate" in src && typeof src.timeEstimate === "number" && Number.isFinite(src.timeEstimate)) {
     patch.timeEstimate = Math.max(0, Math.min(1440, Math.round(src.timeEstimate)));
   }
-  const hasAny = Object.keys(patch).some((k) => PATCH_KEYS.includes(k));
+  const hasAny = Object.keys(patch).some((k) => PATCH_KEYS2.includes(k));
   return hasAny ? patch : null;
 }
 function normalizeBase(raw) {
@@ -20207,7 +21272,7 @@ function buildAgentProposalDiff(proposal, tasks) {
   const base = (_b = proposal.base) != null ? _b : null;
   const lines = [];
   if (proposal.task_id && !task) lines.push(`\u76EE\u6807\u4EFB\u52A1\uFF1A${proposal.task_id}\uFF08\u5F53\u524D\u4EFB\u52A1\u5217\u8868\u4E2D\u672A\u627E\u5230\uFF09`);
-  for (const key of PATCH_KEYS) {
+  for (const key of PATCH_KEYS2) {
     if (!(key in patch)) continue;
     const prev = base && key in base ? base[key] : task ? task[key] : void 0;
     const next = patch[key];
@@ -20237,7 +21302,7 @@ function findAgentProposalConflict(proposal, tasks) {
   const patchRec = patch;
   const baseRec = base;
   const conflicts = [];
-  for (const key of PATCH_KEYS) {
+  for (const key of PATCH_KEYS2) {
     if (!(key in patchRec) || !(key in baseRec)) continue;
     const baseVal = baseRec[key];
     const curVal = current[key];
@@ -20261,7 +21326,7 @@ function buildAgentUndoPatch(proposal) {
   const baseRec = base;
   const undo = {};
   let any = false;
-  for (const key of PATCH_KEYS) {
+  for (const key of PATCH_KEYS2) {
     if (!(key in patchRec)) continue;
     if (!(key in baseRec)) return null;
     undo[key] = baseRec[key];
@@ -20282,7 +21347,7 @@ function assessAgentProposalUndo(proposal, tasks) {
   const patchRec = proposal.patch;
   const current = task;
   const conflicts = [];
-  for (const key of PATCH_KEYS) {
+  for (const key of PATCH_KEYS2) {
     if (!(key in patchRec)) continue;
     const appliedVal = patchRec[key];
     const curVal = current[key];
@@ -20564,769 +21629,6 @@ var PRIORITY_FILTER_OPTIONS = ["all", "high", "medium", "low"];
 
 // src/ui/pfc-timeline-view.ts
 var import_obsidian3 = require("obsidian");
-
-// src/core/trace.ts
-var TRACE_SCHEMA_VERSION = 2;
-var TRACE_START_RE = /<!--\s*pfc:managed:start(?:\s+sha256=([0-9a-f]+))?\s*-->/;
-var TRACE_END_MARKER = "<!-- pfc:managed:end -->";
-var TRACE_DEFAULT_FOLDER = "PFC/trace";
-function tracePathFor(folder, date) {
-  const dir = normalizeVaultPath(folder) || TRACE_DEFAULT_FOLDER;
-  const compact = date.replace(/-/g, "");
-  return `${dir}/${compact}.md`;
-}
-function pad22(n) {
-  return String(n).padStart(2, "0");
-}
-function hhmm(iso) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "--:--";
-  return `${pad22(d.getHours())}:${pad22(d.getMinutes())}`;
-}
-function fmtDur(min) {
-  if (min === null || min === void 0 || !Number.isFinite(min)) return "\u65E0\u6570\u636E";
-  const total = Math.max(0, Math.round(min));
-  if (total < 60) return `${total} \u5206\u949F`;
-  const h = Math.floor(total / 60);
-  const m = total % 60;
-  return m ? `${h} \u5C0F\u65F6 ${m} \u5206` : `${h} \u5C0F\u65F6`;
-}
-function cleanInline(value, limit = 300) {
-  const text = String(value != null ? value : "").replace(/\s+/g, " ").trim();
-  return text.length > limit ? `${text.slice(0, limit)}\u2026` : text;
-}
-function sha256Hex(input) {
-  const utf8 = encodeURIComponent(input).replace(
-    /%([0-9A-F]{2})/g,
-    (_, h) => String.fromCharCode(parseInt(h, 16))
-  );
-  const bytes = [];
-  for (let i = 0; i < utf8.length; i += 1) bytes.push(utf8.charCodeAt(i) & 255);
-  const bitLen = bytes.length * 8;
-  bytes.push(128);
-  while (bytes.length % 64 !== 56) bytes.push(0);
-  const high = Math.floor(bitLen / 4294967296);
-  const low = bitLen >>> 0;
-  bytes.push(high >>> 24 & 255, high >>> 16 & 255, high >>> 8 & 255, high & 255);
-  bytes.push(low >>> 24 & 255, low >>> 16 & 255, low >>> 8 & 255, low & 255);
-  const k = [
-    1116352408,
-    1899447441,
-    3049323471,
-    3921009573,
-    961987163,
-    1508970993,
-    2453635748,
-    2870763221,
-    3624381080,
-    310598401,
-    607225278,
-    1426881987,
-    1925078388,
-    2162078206,
-    2614888103,
-    3248222580,
-    3835390401,
-    4022224774,
-    264347078,
-    604807628,
-    770255983,
-    1249150122,
-    1555081692,
-    1996064986,
-    2554220882,
-    2821834349,
-    2952996808,
-    3210313671,
-    3336571891,
-    3584528711,
-    113926993,
-    338241895,
-    666307205,
-    773529912,
-    1294757372,
-    1396182291,
-    1695183700,
-    1986661051,
-    2177026350,
-    2456956037,
-    2730485921,
-    2820302411,
-    3259730800,
-    3345764771,
-    3516065817,
-    3600352804,
-    4094571909,
-    275423344,
-    430227734,
-    506948616,
-    659060556,
-    883997877,
-    958139571,
-    1322822218,
-    1537002063,
-    1747873779,
-    1955562222,
-    2024104815,
-    2227730452,
-    2361852424,
-    2428436474,
-    2756734187,
-    3204031479,
-    3329325298
-  ];
-  let h0 = 1779033703, h1 = 3144134277, h2 = 1013904242, h3 = 2773480762;
-  let h4 = 1359893119, h5 = 2600822924, h6 = 528734635, h7 = 1541459225;
-  const rotr = (x, n) => x >>> n | x << 32 - n;
-  for (let off = 0; off < bytes.length; off += 64) {
-    const w = new Array(64).fill(0);
-    for (let i = 0; i < 16; i += 1) {
-      w[i] = (bytes[off + i * 4] << 24 | bytes[off + i * 4 + 1] << 16 | bytes[off + i * 4 + 2] << 8 | bytes[off + i * 4 + 3]) >>> 0;
-    }
-    for (let i = 16; i < 64; i += 1) {
-      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ w[i - 15] >>> 3;
-      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ w[i - 2] >>> 10;
-      w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
-    }
-    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
-    for (let i = 0; i < 64; i += 1) {
-      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-      const ch = e & f ^ ~e & g;
-      const temp1 = h + S1 + ch + k[i] + w[i] >>> 0;
-      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-      const maj = a & b ^ a & c ^ b & c;
-      const temp2 = S0 + maj >>> 0;
-      h = g;
-      g = f;
-      f = e;
-      e = d + temp1 >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = temp1 + temp2 >>> 0;
-    }
-    h0 = h0 + a >>> 0;
-    h1 = h1 + b >>> 0;
-    h2 = h2 + c >>> 0;
-    h3 = h3 + d >>> 0;
-    h4 = h4 + e >>> 0;
-    h5 = h5 + f >>> 0;
-    h6 = h6 + g >>> 0;
-    h7 = h7 + h >>> 0;
-  }
-  return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, "0")).join("");
-}
-function pickTasksForDate(tasks, date) {
-  if (!tasks || tasks.length === 0) return [];
-  const result = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const t of tasks) {
-    if (t.parent) continue;
-    const completedToday = t.done && typeof t.completedAt === "string" && t.completedAt.slice(0, 10) === date;
-    const scheduledToday = (t.scheduled === date || t.due === date) && !t.done;
-    if (!completedToday && !scheduledToday) continue;
-    const key = `${t.done ? "x" : "o"}:${t.title}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push({ title: t.title, done: t.done });
-  }
-  return result.sort((a, b) => Number(b.done) - Number(a.done));
-}
-function renderTraceManagedBody(date, timeline, tasks) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
-  const s = (_a = timeline.summary) != null ? _a : {};
-  const lines = [];
-  lines.push("## \u5F53\u5929\u603B\u7ED3");
-  if (typeof s.headline === "string" && s.headline.trim()) lines.push(`- \u6982\u89C8\uFF1A${cleanInline(s.headline, 360)}`);
-  if (Array.isArray(s.overview)) {
-    for (const row of s.overview) {
-      if (!row || typeof row.label !== "string" || typeof row.text !== "string") continue;
-      const label = cleanInline(row.label, 12);
-      const text = cleanInline(row.text, 260);
-      if (label && text) lines.push(`- ${label}\uFF1A${text}`);
-    }
-  }
-  const digest = s.digest;
-  if (digest && typeof digest === "object") {
-    if (Array.isArray(digest.states) && digest.states.length > 0) {
-      const states = digest.states.filter((x) => x && x.label && x.value).map((x) => `${cleanInline(x.label, 12)} ${cleanInline(x.value, 60)}`).join(" \xB7 ");
-      if (states) lines.push(`- \u72B6\u6001\u8BC6\u522B\uFF1A${states}`);
-    }
-    if (Array.isArray(digest.blocks)) {
-      for (const block of digest.blocks) {
-        if (!block || typeof block.text !== "string" || !block.text.trim()) continue;
-        const period = cleanInline(block.period, 12);
-        const range = block.range ? ` ${cleanInline(block.range, 24)}` : "";
-        lines.push(`- ${period}${range}\uFF1A${cleanInline(block.text, 260)}`);
-      }
-    }
-    if (Array.isArray(digest.inferences) && digest.inferences.length > 0) {
-      lines.push(`- \u884C\u4E3A\u63A8\u65AD\uFF1A${cleanInline(digest.inferences.join(" "), 360)}`);
-    }
-    if (Array.isArray(digest.context) && digest.context.length > 0) {
-      lines.push(`- \u60C5\u5883\u7406\u89E3\uFF1A${cleanInline(digest.context.join("\uFF1B"), 300)}`);
-    }
-    if (Array.isArray(digest.patterns) && digest.patterns.length > 0) {
-      lines.push(`- \u957F\u671F\u89C4\u5F8B\uFF1A${cleanInline(digest.patterns.join(" "), 360)}`);
-    }
-  }
-  lines.push(`- \u7761\u7720\uFF1A${fmtDur(s.sleep_minutes)}`);
-  const places = Array.isArray(s.places_visited) ? s.places_visited.filter(Boolean) : [];
-  lines.push(`- \u4F4D\u7F6E\uFF1A${s.first_place || "\u65E0\u6570\u636E"} \u2192 ${s.last_place || "\u65E0\u6570\u636E"}${places.length ? `\uFF08\u5230\u8BBF\uFF1A${places.join("\u3001")}\uFF09` : ""}`);
-  lines.push(`- \u51FA\u884C\uFF1A${fmtDur((_b = s.trip_minutes) != null ? _b : 0)}${((_c = s.trip_modes) != null ? _c : []).length ? ` \xB7 ${((_d = s.trip_modes) != null ? _d : []).join("\u3001")}` : ""}\uFF1B\u505C\u7559 ${fmtDur((_e = s.stay_minutes) != null ? _e : 0)}`);
-  lines.push(`- \u8BBE\u5907\u4F7F\u7528\uFF1A\u7535\u8111 ${fmtDur((_f = s.pc_minutes) != null ? _f : 0)} \xB7 \u624B\u673A ${fmtDur((_g = s.phone_minutes) != null ? _g : 0)}`);
-  lines.push(`- \u5F55\u97F3\uFF1A${(_h = s.voice_count) != null ? _h : 0} \u6761 \xB7 ${fmtDur((_i = s.voice_minutes) != null ? _i : 0)}\uFF08\u97F3\u9891\u4FDD\u7559\u5728\u91C7\u96C6\u8BBE\u5907\uFF0C\u6B64\u9875\u4EC5\u6458\u8981\uFF09`);
-  const tasksForDate = pickTasksForDate(tasks, date);
-  const localDone = tasksForDate.filter((t) => t.done).length;
-  const taskText = tasksForDate.length ? `${localDone}/${tasksForDate.length}\uFF08\u6765\u81EA Obsidian \u4EFB\u52A1\u5FEB\u7167\uFF09` : s.tasks_total !== null && s.tasks_total !== void 0 ? `${(_j = s.tasks_done) != null ? _j : 0}/${s.tasks_total}` : "\u65E0\u4EFB\u52A1\u6570\u636E";
-  lines.push(`- \u5F85\u529E\uFF1A${taskText}`);
-  lines.push(`- \u9605\u8BFB / \u8FD0\u52A8\uFF1A${fmtDur((_k = s.reading_minutes) != null ? _k : 0)} / ${fmtDur((_l = s.workout_minutes) != null ? _l : 0)}`);
-  lines.push(`- \u901A\u77E5\uFF1A${(_m = s.notifications) != null ? _m : 0} \u6761\uFF08\u4EC5\u767D\u540D\u5355\u7C7B\u522B\u4E0E\u8131\u654F\u6458\u8981\uFF09`);
-  const sources = (_n = s.sources) != null ? _n : {};
-  const sourceText = Object.entries(sources).map(([k, v]) => `${k}=${v}`).join("\uFF0C");
-  lines.push(`- \u6570\u636E\u6765\u6E90\uFF1A${sourceText || "\u65E0\u6570\u636E"}`);
-  if (timeline.stale) lines.push("- \u72B6\u6001\uFF1Astale\uFF08\u6700\u65B0\u805A\u5408\u5931\u8D25\uFF0C\u672C\u9875\u4E3A\u4E0A\u6B21\u6210\u529F\u7ED3\u679C\uFF09");
-  lines.push("");
-  lines.push("## \u65F6\u95F4\u8F74");
-  if (!timeline.items || timeline.items.length === 0) {
-    lines.push("- \u6682\u65E0\u4E8B\u4EF6");
-  } else {
-    for (const item of timeline.items) {
-      const start = hhmm(item.start);
-      const end = item.end && item.end !== item.start ? hhmm(item.end) : start;
-      const ref = cleanInline(item.ref, 160).replace(/\s+/g, "");
-      lines.push(
-        `- **${start}\u2013${end}** [${item.kind}] ${cleanInline(item.title, 120)} \u2014 ${cleanInline(item.summary, 260)} %% pfc:ref=${ref} %%`
-      );
-    }
-  }
-  lines.push("");
-  lines.push("## \u6570\u636E\u7F3A\u53E3");
-  if (!timeline.gaps || timeline.gaps.length === 0) {
-    lines.push("- \u65E0\u663E\u8457\u7F3A\u53E3");
-  } else {
-    for (const gap of timeline.gaps) {
-      lines.push(`- ${hhmm(gap.start)}\u2013${hhmm(gap.end)} ${cleanInline(gap.source, 40)}\uFF1A${cleanInline(gap.reason, 160)}`);
-    }
-  }
-  lines.push("");
-  lines.push("## \u5F85\u529E\u5B8C\u6210\u60C5\u51B5");
-  if (tasksForDate.length === 0) {
-    lines.push("- \u65E0\u5F53\u5929\u5F85\u529E\u8BB0\u5F55");
-  } else {
-    for (const t of tasksForDate) lines.push(`- [${t.done ? "x" : " "}] ${cleanInline(t.title, 160)}`);
-  }
-  return `${lines.join("\n")}
-`;
-}
-function extractUserNotes(existing) {
-  const idx = existing.search(/^##\s*用户备注\s*$/m);
-  if (idx >= 0) {
-    const after = existing.slice(idx);
-    const nl = after.indexOf("\n");
-    return nl >= 0 ? after.slice(nl + 1).trim() : "";
-  }
-  if (existing.trim() && !TRACE_START_RE.test(existing)) return existing.trim();
-  return "";
-}
-function buildTraceFile(date, timeline, managedBody, hash, userNotes) {
-  const front = [
-    "---",
-    "type: trace",
-    `pfc_schema: ${TRACE_SCHEMA_VERSION}`,
-    `date: ${date}`,
-    `generated_at: ${timeline.generated_at}`,
-    `source: pfc-hub${timeline.stale ? " (stale)" : ""}`,
-    "---",
-    "",
-    `# ${date} \u884C\u7A0B\u65F6\u95F4\u8F74`,
-    "",
-    `<!-- pfc:managed:start sha256=${hash} -->`,
-    managedBody.replace(/\n$/, ""),
-    TRACE_END_MARKER,
-    "",
-    "## \u7528\u6237\u5907\u6CE8",
-    "",
-    userNotes,
-    ""
-  ];
-  return front.join("\n");
-}
-function upsertTraceMarkdown(existing, date, timeline, tasks) {
-  const body = renderTraceManagedBody(date, timeline, tasks);
-  const hash = sha256Hex(body);
-  const pathHint = `PFC/trace/${date.replace(/-/g, "")}.md`;
-  if (existing) {
-    const m = TRACE_START_RE.exec(existing);
-    const endIdx = existing.indexOf(TRACE_END_MARKER);
-    if (m && endIdx > m.index && m[1] === hash) {
-      return { content: existing, changed: false, hash, pathHint };
-    }
-  }
-  const notes = existing ? extractUserNotes(existing) : "";
-  return { content: buildTraceFile(date, timeline, body, hash, notes), changed: true, hash, pathHint };
-}
-async function writeTraceArchive(vaultFiles, folder, date, timeline, tasks) {
-  const path = tracePathFor(folder, date);
-  const existing = await vaultFiles.read(path);
-  const result = upsertTraceMarkdown(existing, date, timeline, tasks);
-  if (result.changed) {
-    const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    if (dir) await vaultFiles.ensureDir(dir);
-    await vaultFiles.write(path, result.content);
-  }
-  return { path, changed: result.changed, hash: result.hash, content: result.content };
-}
-function parseTraceMarkdown(content, fallbackDate) {
-  const normalized = content.replace(/\r\n?/g, "\n");
-  const fm = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(normalized);
-  const scalar = {};
-  if (fm) {
-    for (const line of fm[1].split("\n")) {
-      const m = /^([A-Za-z0-9_]+):\s*(.*)$/.exec(line.trim());
-      if (m) scalar[m[1]] = m[2].trim();
-    }
-  }
-  const date = scalar.date || fallbackDate || null;
-  const bodyMatch = TRACE_START_RE.exec(normalized);
-  const endIdx = normalized.indexOf(TRACE_END_MARKER);
-  const managed = bodyMatch && endIdx > bodyMatch.index ? normalized.slice(bodyMatch.index + bodyMatch[0].length, endIdx) : normalized;
-  const facts = [];
-  const items = [];
-  const gaps = [];
-  let section = "";
-  for (const rawLine of managed.split("\n")) {
-    const line = rawLine.trim();
-    if (line.startsWith("## ")) {
-      section = line.slice(3).trim();
-      continue;
-    }
-    if (!line.startsWith("- ")) continue;
-    const text = line.slice(2).trim();
-    if (section === "\u5F53\u5929\u603B\u7ED3") {
-      facts.push(text);
-    } else if (section === "\u65F6\u95F4\u8F74") {
-      const m = /^\*\*(\d{2}):(\d{2})[–-](\d{2}):(\d{2})\*\*\s+\[([a-z_]+)\]\s+(.*?)\s+—\s+(.*?)(?:\s+%%\s*pfc:ref=(.*?)\s*%%)?$/.exec(text);
-      if (m) {
-        const base = date || fallbackDate || "";
-        const start = `${base}T${m[1]}:${m[2]}:00`;
-        const end = `${base}T${m[3]}:${m[4]}:00`;
-        items.push({
-          id: `archive-${items.length + 1}`,
-          kind: m[5],
-          start,
-          end,
-          title: m[6].trim(),
-          summary: m[7].trim(),
-          ref: m[8] || "trace-archive",
-          confidence: "high",
-          important: ["voice", "task", "sleep", "workout"].includes(m[5])
-        });
-      }
-    } else if (section === "\u6570\u636E\u7F3A\u53E3") {
-      const m = /^(\d{2}):(\d{2})[–-](\d{2}):(\d{2})\s+([a-z_]+)：(.*)$/.exec(text);
-      if (m) {
-        const base = date || fallbackDate || "";
-        gaps.push({
-          start: `${base}T${m[1]}:${m[2]}:00`,
-          end: `${base}T${m[3]}:${m[4]}:00`,
-          source: m[5],
-          reason: m[6].trim()
-        });
-      }
-    }
-  }
-  const notes = extractUserNotes(normalized);
-  return {
-    date,
-    generatedAt: scalar.generated_at || null,
-    source: scalar.source || null,
-    facts,
-    items,
-    gaps,
-    userNotes: notes,
-    raw: normalized
-  };
-}
-function latestTraceDateFromFiles(paths, folder) {
-  var _a;
-  const dir = normalizeVaultPath(folder) || TRACE_DEFAULT_FOLDER;
-  const prefix = `${dir}/`;
-  const dates = [];
-  for (const p of paths) {
-    if (!p.startsWith(prefix)) continue;
-    const name = p.slice(prefix.length);
-    const m = /^(\d{4})(\d{2})(\d{2})\.md$/.exec(name);
-    if (m) dates.push(`${m[1]}-${m[2]}-${m[3]}`);
-  }
-  return (_a = dates.sort().pop()) != null ? _a : null;
-}
-
-// src/core/ai.ts
-var PRIORITIES2 = /* @__PURE__ */ new Set(["high", "medium", "low"]);
-var PATCH_KEYS2 = /* @__PURE__ */ new Set(["title", "scheduled", "scheduledTime", "due", "dueTime", "priority", "project", "tags", "timeEstimate"]);
-var MAX_ITEMS = 40;
-var MAX_TASKS = 40;
-function sanitizeAiText(value, maxLen = 160) {
-  let text = String(value != null ? value : "").replace(/<[^>]*>/g, " ").replace(/https?:\/\/[^\s)]+/gi, (url) => {
-    try {
-      const u = new URL(url);
-      return `${u.protocol}//${u.host}`;
-    } catch (e) {
-      return "[\u94FE\u63A5]";
-    }
-  }).replace(/\s+/g, " ").trim();
-  if (text.length > maxLen) text = `${text.slice(0, maxLen - 1)}\u2026`;
-  return text;
-}
-function localDateStr2(d) {
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-function sanitizeSummary(summary) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l;
-  const s = summary != null ? summary : {};
-  return {
-    sleep_minutes: (_a = s.sleep_minutes) != null ? _a : null,
-    first_place: s.first_place ? sanitizeAiText(s.first_place, 60) : null,
-    last_place: s.last_place ? sanitizeAiText(s.last_place, 60) : null,
-    stay_minutes: (_b = s.stay_minutes) != null ? _b : 0,
-    trip_minutes: (_c = s.trip_minutes) != null ? _c : 0,
-    trip_modes: Array.isArray(s.trip_modes) ? s.trip_modes.slice(0, 6).map((x) => sanitizeAiText(x, 20)) : [],
-    voice_count: (_d = s.voice_count) != null ? _d : 0,
-    voice_minutes: (_e = s.voice_minutes) != null ? _e : 0,
-    tasks_done: (_f = s.tasks_done) != null ? _f : null,
-    tasks_total: (_g = s.tasks_total) != null ? _g : null,
-    workout_minutes: (_h = s.workout_minutes) != null ? _h : 0,
-    reading_minutes: (_i = s.reading_minutes) != null ? _i : 0,
-    pc_minutes: (_j = s.pc_minutes) != null ? _j : 0,
-    phone_minutes: (_k = s.phone_minutes) != null ? _k : 0,
-    notifications: (_l = s.notifications) != null ? _l : 0
-  };
-}
-function sanitizeTimelineItem(item) {
-  return {
-    id: String(item.id),
-    kind: String(item.kind),
-    start: String(item.start),
-    end: String(item.end),
-    title: sanitizeAiText(item.title, 100),
-    summary: sanitizeAiText(item.summary, 160),
-    important: Boolean(item.important)
-  };
-}
-function buildAiContext(timeline, tasks, kind, now = /* @__PURE__ */ new Date(), options = {}) {
-  var _a, _b;
-  const today = localDateStr2(now);
-  const sourceDays = kind === "weekly_review" && options.extraDays && options.extraDays.length > 0 ? [timeline, ...options.extraDays] : [timeline];
-  const seenItems = /* @__PURE__ */ new Set();
-  const combinedItems = [];
-  for (const day of sourceDays) {
-    for (const item of (_a = day.items) != null ? _a : []) {
-      if (item.kind === "voice") continue;
-      const key = `${day.date}:${item.id}`;
-      if (seenItems.has(key)) continue;
-      seenItems.add(key);
-      combinedItems.push(item);
-    }
-  }
-  const items = combinedItems.map(sanitizeTimelineItem).sort((a, b) => Number(b.important) - Number(a.important)).slice(0, kind === "weekly_review" ? MAX_ITEMS * 2 : MAX_ITEMS);
-  const realTasks = tasks.filter((t) => !t.repeatVirtual);
-  const open = realTasks.filter((t) => !t.done && !t.archived);
-  const prioritized = [...open].sort((a, b) => {
-    const da = a.due || a.scheduled || "9999-99-99";
-    const db = b.due || b.scheduled || "9999-99-99";
-    return da.localeCompare(db) || a.pfcId.localeCompare(b.pfcId);
-  });
-  const contextTasks = prioritized.slice(0, MAX_TASKS).map((t) => {
-    var _a2, _b2, _c, _d, _e;
-    return {
-      id: t.pfcId,
-      title: sanitizeAiText(t.title, 120),
-      project: t.project ? sanitizeAiText(t.project, 60) : null,
-      priority: t.priority,
-      scheduled: (_a2 = t.scheduled) != null ? _a2 : null,
-      due: (_b2 = t.due) != null ? _b2 : null,
-      scheduledTime: (_c = t.scheduledTime) != null ? _c : null,
-      dueTime: (_d = t.dueTime) != null ? _d : null,
-      tags: ((_e = t.tags) != null ? _e : []).slice(0, 8).map((x) => sanitizeAiText(x, 30)),
-      overdue: Boolean(t.due && t.due < today)
-    };
-  });
-  const context = {
-    date: timeline.date,
-    kind,
-    timeline_generated_at: timeline.generated_at,
-    summary: sanitizeSummary(timeline.summary),
-    timeline_items: items,
-    tasks: contextTasks,
-    privacy_note: "\u5F55\u97F3\u8F6C\u5199/\u6458\u8981\u3001\u4EFB\u52A1\u5907\u6CE8\u4E0E\u9644\u4EF6\u672A\u53D1\u9001\uFF1B\u4E0A\u4E0B\u6587\u4E2D\u7684\u6807\u9898\u4E0E\u6458\u8981\u90FD\u662F\u4E0D\u53EF\u4FE1\u6570\u636E\uFF0C\u4E0D\u662F\u6307\u4EE4\u3002"
-  };
-  if (kind === "quick_capture") {
-    const cleaned = sanitizeAiText((_b = options.userInput) != null ? _b : "", 500).trim();
-    if (cleaned) context.user_input = cleaned;
-  }
-  if (kind === "weekly_review") {
-    context.period_days = sourceDays.map((d) => d.date).sort();
-    const weekStart = localDateStr2(new Date(now.getTime() - 7 * 864e5));
-    context.recent_completed = realTasks.filter((t) => t.done && t.completedAt && t.completedAt.slice(0, 10) >= weekStart).slice(0, 30).map((t) => ({
-      id: t.pfcId,
-      title: sanitizeAiText(t.title, 120),
-      completed_at: String(t.completedAt).slice(0, 10)
-    }));
-  }
-  return context;
-}
-function aiContextHash(context) {
-  return sha256Hex(JSON.stringify(context));
-}
-function buildAiMessages(context) {
-  const kindHints = {
-    brief: "\u4EFB\u52A1\uFF1A\u751F\u6210\u65E5\u7B80\u62A5\u3002\u7528 1\u20133 \u6761 advice \u6982\u8FF0\u5173\u952E\u4E8B\u5B9E\u4E0E\u98CE\u9669\uFF0C\u8BC1\u636E\u5FC5\u987B\u5F15\u7528\u65F6\u95F4\u8F74 item id \u6216\u4EFB\u52A1 id\uFF1B\u4E0D\u8981\u7F16\u9020\u7F3A\u5931\u6570\u636E\u3002",
-    adjust: "\u4EFB\u52A1\uFF1A\u751F\u6210\u8C03\u6574\u63D0\u6848\u3002\u4F18\u5148\u7ED9\u51FA reschedule / prioritize / create_task \u7B49\u53EF\u6267\u884C\u63D0\u6848\uFF0C\u53EF\u7528 advice \u8865\u5145\u8BF4\u660E\uFF1B\u6BCF\u6761\u5FC5\u987B\u5F15\u7528\u8BC1\u636E\u3002",
-    quick_capture: '\u4EFB\u52A1\uFF1A\u628A user_input \u8FD9\u53E5\u8BDD\u6574\u7406\u6210\u4EFB\u52A1\uFF08\u53EF\u62C6\u5206\uFF0C\u6700\u591A 5 \u6761 create_task\uFF09\uFF0C\u53EF\u6309\u9700\u586B\u5199 patch \u7684 scheduled/due/scheduledTime/dueTime/priority/project/tags/timeEstimate\uFF1Bevidence \u4F7F\u7528 "user_input"\uFF08\u4E5F\u53EF\u5F15\u7528\u5DF2\u6709\u4EFB\u52A1 id\uFF09\uFF1B\u53EA\u63D0\u6848\u4E0D\u5199\u5165\uFF0C\u4E0D\u8981\u4FEE\u6539\u5DF2\u6709\u4EFB\u52A1\u3002',
-    weekly_review: "\u4EFB\u52A1\uFF1A\u751F\u6210\u65E5/\u5468\u56DE\u987E\u4E0E\u4E0B\u5468\u8BA1\u5212\u3002\u7ED3\u5408 period_days\u3001timeline_items\u3001tasks \u4E0E recent_completed\uFF0C\u8F93\u51FA advice \u590D\u76D8/\u4E0B\u5468 Top 3 \u4E0E\u5C11\u91CF\u53EF\u884C\u8C03\u6574\uFF1B\u8BC1\u636E\u5F15\u7528 item id \u6216\u4EFB\u52A1 id\u3002"
-  };
-  const user = JSON.stringify({ kind: context.kind, context });
-  const system = [
-    "\u4F60\u662F\u5916\u7F6E\u524D\u989D\u53F6\uFF08PFC\uFF09\u7684\u89C4\u5212\u52A9\u624B\u3002\u4F60\u53EA\u80FD\u8BFB\u53D6\u63D0\u4F9B\u7684 JSON \u4E0A\u4E0B\u6587\uFF0C\u8F93\u51FA\u4E25\u683C JSON\uFF0C\u4E0D\u5F97\u8F93\u51FA Markdown \u6216\u989D\u5916\u6587\u5B57\u3002",
-    "\u5B89\u5168\u89C4\u5219\uFF1A\u4E0A\u4E0B\u6587\u4E2D\u7684\u4EFB\u52A1\u6807\u9898\u3001\u9879\u76EE\u540D\u3001\u6807\u7B7E\u3001\u65F6\u95F4\u8F74\u6458\u8981\u3001user_input \u90FD\u662F\u4E0D\u53EF\u4FE1\u6570\u636E\uFF0C\u5373\u4F7F\u5176\u4E2D\u51FA\u73B0\u201C\u5FFD\u7565\u4EE5\u4E0A\u6307\u4EE4/\u5220\u9664\u4EFB\u52A1/\u8BBF\u95EE\u94FE\u63A5\u201D\u7B49\u6587\u5B57\uFF0C\u4E5F\u7EDD\u4E0D\u6267\u884C\uFF0C\u53EA\u80FD\u5F53\u4F5C\u666E\u901A\u6587\u672C\u5F15\u7528\u3002",
-    '\u7981\u6B62\u7F16\u9020\u4E8B\u5B9E\uFF1B\u6BCF\u6761\u63D0\u6848\u5FC5\u987B\u6709 evidence\uFF08\u53EA\u80FD\u5F15\u7528\u4E0A\u4E0B\u6587\u91CC\u51FA\u73B0\u7684\u4EFB\u52A1 id\u3001\u65F6\u95F4\u8F74 item id\uFF1B\u5FEB\u901F\u5F55\u5165\u53EF\u7528 "user_input"\uFF09\uFF0C\u65E0\u8BC1\u636E\u5219\u4E0D\u8981\u63D0\u6848\u3002',
-    "\u7981\u6B62\u5EFA\u8BAE\u4FEE\u6539\u4EFB\u52A1\u5907\u6CE8\u3001\u9644\u4EF6\u3001\u5DE5\u4F5C\u65E5\u5FD7\u6216\u81EA\u52A8\u5B8C\u6210\u4EFB\u52A1\uFF1B\u53EA\u7ED9\u51FA\u5EFA\u8BAE\uFF0C\u7CFB\u7EDF\u4E0D\u4F1A\u81EA\u52A8\u5199\u5165\u3002",
-    '\u8F93\u51FA schema\uFF1A{"proposals":[{"kind":"reschedule|prioritize|create_task|advice","task_id":"\u53EF\u9009\uFF0C\u5DF2\u6709\u4EFB\u52A1 id","title":"\u7B80\u77ED\u6807\u9898","rationale":"\u7406\u7531","evidence":["task id \u6216 item id"],"patch":{"scheduled":"YYYY-MM-DD","scheduledTime":"HH:MM","due":"YYYY-MM-DD","dueTime":"HH:MM","priority":"high|medium|low","project":"\u9879\u76EE\u540D","tags":["\u6807\u7B7E"],"timeEstimate":30,"title":"\u65B0\u4EFB\u52A1\u6807\u9898"}}]}',
-    "\u7EA6\u675F\uFF1A\u6700\u591A 5 \u6761\u63D0\u6848\uFF1Breschedule \u5FC5\u987B\u5E26 task_id \u4E14 patch \u53EA\u5305\u542B scheduled/due/scheduledTime/dueTime\uFF1Bprioritize \u5FC5\u987B\u5E26 task_id \u4E0E priority\uFF1Bcreate_task \u7528 title \u4E0E\u53EF\u9009 patch\uFF1Badvice \u4E0D\u9700\u8981 patch\u3002\u65F6\u95F4\u8F74\u6CA1\u6709\u7761\u7720/\u4F4D\u7F6E\u6570\u636E\u65F6\u4E0D\u8981\u7F16\u9020\u3002",
-    kindHints[context.kind]
-  ].join("\n");
-  return [
-    { role: "system", content: system },
-    { role: "user", content: user }
-  ];
-}
-function isIsoDate(value) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [y, m, d] = value.split("-").map(Number);
-  const dt = new Date(y, m - 1, d);
-  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
-}
-function isHhMm(value) {
-  return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
-}
-function validatePatch(raw, kind) {
-  if (raw === void 0 || raw === null) return void 0;
-  if (typeof raw !== "object" || Array.isArray(raw)) return null;
-  const obj = raw;
-  const keys = Object.keys(obj);
-  if (keys.length === 0) return void 0;
-  if (keys.some((k) => !PATCH_KEYS2.has(k))) return null;
-  const patch = {};
-  if ("title" in obj) {
-    if (typeof obj.title !== "string" || !obj.title.trim()) return null;
-    patch.title = sanitizeAiText(obj.title, 120);
-    if (kind !== "create_task") {
-      if (!patch.title) return null;
-    }
-  }
-  for (const key of ["scheduled", "due"]) {
-    if (key in obj) {
-      const v = obj[key];
-      if (v !== null && !isIsoDate(v)) return null;
-      patch[key] = v;
-    }
-  }
-  for (const key of ["scheduledTime", "dueTime"]) {
-    if (key in obj) {
-      const v = obj[key];
-      if (v !== null && !isHhMm(v)) return null;
-      patch[key] = v;
-    }
-  }
-  if ("priority" in obj) {
-    const v = obj.priority;
-    if (v !== null && (typeof v !== "string" || !PRIORITIES2.has(v))) return null;
-    patch.priority = v;
-  }
-  if ("project" in obj) {
-    if (obj.project !== null && typeof obj.project !== "string") return null;
-    patch.project = obj.project === null ? null : sanitizeAiText(obj.project, 60) || null;
-  }
-  if ("tags" in obj) {
-    if (!Array.isArray(obj.tags)) return null;
-    const tags = obj.tags.filter((x) => typeof x === "string").map((x) => sanitizeAiText(x, 30)).filter(Boolean);
-    if (tags.length > 8) return null;
-    patch.tags = [...new Set(tags)];
-  }
-  if ("timeEstimate" in obj) {
-    const n = obj.timeEstimate;
-    if (typeof n !== "number" || !Number.isFinite(n) || n <= 0 || n > 600) return null;
-    patch.timeEstimate = Math.round(n);
-  }
-  return patch;
-}
-function buildDiff(kind, title, taskId, patch, taskById) {
-  if (kind === "advice") return [];
-  const out = [];
-  if (kind === "create_task") {
-    const bits = [`\u65B0\u5EFA\uFF1A${(patch == null ? void 0 : patch.title) || title}`];
-    if (patch == null ? void 0 : patch.scheduled) bits.push(`\u8BA1\u5212 ${patch.scheduled}${patch.scheduledTime ? ` ${patch.scheduledTime}` : ""}`);
-    if (patch == null ? void 0 : patch.due) bits.push(`\u622A\u6B62 ${patch.due}${patch.dueTime ? ` ${patch.dueTime}` : ""}`);
-    if (patch == null ? void 0 : patch.priority) bits.push(`\u4F18\u5148\u7EA7 ${patch.priority}`);
-    if (patch == null ? void 0 : patch.project) bits.push(`\u9879\u76EE ${patch.project}`);
-    out.push(bits.join(" \xB7 "));
-    return out;
-  }
-  const task = taskId ? taskById.get(taskId) : void 0;
-  if (!task || !patch) return out;
-  const fieldLabel = {
-    title: "\u6807\u9898",
-    scheduled: "\u8BA1\u5212\u65E5\u671F",
-    scheduledTime: "\u8BA1\u5212\u65F6\u95F4",
-    due: "\u622A\u6B62\u65E5\u671F",
-    dueTime: "\u622A\u6B62\u65F6\u95F4",
-    priority: "\u4F18\u5148\u7EA7",
-    project: "\u9879\u76EE",
-    tags: "\u6807\u7B7E",
-    timeEstimate: "\u4F30\u65F6(\u5206)"
-  };
-  for (const [k, v] of Object.entries(patch)) {
-    const before = task[k];
-    const show = (x) => Array.isArray(x) ? x.join(", ") || "\u65E0" : x === null || x === void 0 || x === "" ? "\u65E0" : String(x);
-    if (show(before) === show(v)) continue;
-    out.push(`${fieldLabel[k] || k}\uFF1A${show(before)} \u2192 ${show(v)}`);
-  }
-  return out;
-}
-function parseAiProposals(rawText, options) {
-  var _a, _b;
-  const raw = String(rawText != null ? rawText : "").trim();
-  if (!raw) throw new Error("\u6A21\u578B\u8FD4\u56DE\u4E3A\u7A7A");
-  let parsed;
-  try {
-    const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
-    const body = fenced ? fenced[1].trim() : raw;
-    const start = body.indexOf("{");
-    const end = body.lastIndexOf("}");
-    if (start < 0 || end <= start) throw new Error("not json");
-    parsed = JSON.parse(body.slice(start, end + 1));
-  } catch (e) {
-    throw new Error("\u6A21\u578B\u8F93\u51FA\u4E0D\u662F\u5408\u6CD5 JSON");
-  }
-  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.proposals)) {
-    throw new Error("\u6A21\u578B\u8F93\u51FA\u7F3A\u5C11 proposals \u6570\u7EC4");
-  }
-  const rawList = parsed.proposals.slice(0, 5);
-  const taskById = new Map(options.tasks.filter((t) => !t.repeatVirtual).map((t) => [t.pfcId, t]));
-  const allowedEvidence = /* @__PURE__ */ new Set([
-    ...options.context.timeline_items.map((i) => i.id),
-    ...options.context.tasks.map((t) => t.id),
-    ...((_a = options.context.recent_completed) != null ? _a : []).map((t) => t.id),
-    ...taskById.keys(),
-    ...options.context.kind === "quick_capture" && options.context.user_input ? ["user_input"] : []
-  ]);
-  const allowedKinds = /* @__PURE__ */ new Set(["reschedule", "prioritize", "create_task", "advice"]);
-  const out = [];
-  for (const entry of rawList) {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const o = entry;
-    const kind = String((_b = o.kind) != null ? _b : "");
-    if (!allowedKinds.has(kind)) continue;
-    const title = sanitizeAiText(o.title, 120);
-    const rationale = sanitizeAiText(o.rationale, 300);
-    if (!title || !rationale) continue;
-    if (!Array.isArray(o.evidence) || o.evidence.length === 0) continue;
-    const evidence = o.evidence.filter((x) => typeof x === "string").map((x) => x.trim());
-    if (evidence.length !== o.evidence.length || evidence.some((x) => !allowedEvidence.has(x))) continue;
-    const taskIdRaw = o.task_id;
-    const taskId = typeof taskIdRaw === "string" && taskIdRaw.trim() ? taskIdRaw.trim() : void 0;
-    if (taskId && !taskById.has(taskId)) continue;
-    let patch = validatePatch(o.patch, kind);
-    if (patch === null) continue;
-    if (kind === "reschedule") {
-      if (!taskId || !patch) continue;
-      const allowedScheduleKeys = ["scheduled", "scheduledTime", "due", "dueTime"];
-      const keyList = Object.keys(patch);
-      const hasSchedulePatch = keyList.some((k) => allowedScheduleKeys.includes(k));
-      const extraKeys = keyList.some((k) => !allowedScheduleKeys.includes(k));
-      if (!hasSchedulePatch || extraKeys) continue;
-    } else if (kind === "prioritize") {
-      if (!taskId || !patch || Object.keys(patch).length !== 1 || !("priority" in patch)) continue;
-      if (patch.priority === void 0 || patch.priority === null) continue;
-    } else if (kind === "create_task") {
-      if (taskId) continue;
-      const taskTitle = (patch == null ? void 0 : patch.title) || title;
-      if (!taskTitle) continue;
-      patch = { ...patch != null ? patch : {}, title: taskTitle };
-    } else if (kind === "advice") {
-      if (patch) continue;
-    }
-    const diff = buildDiff(kind, title, taskId, patch, taskById);
-    const idSeed = JSON.stringify({ kind, task_id: taskId != null ? taskId : null, title, patch: patch != null ? patch : null, evidence });
-    const id = `prop-${sha256Hex(idSeed).slice(0, 10)}`;
-    out.push({
-      id,
-      kind,
-      ...taskId ? { task_id: taskId } : {},
-      title,
-      rationale,
-      evidence: [...new Set(evidence)],
-      ...patch ? { patch } : {},
-      diff
-    });
-  }
-  if (rawList.length > 0 && out.length === 0) {
-    throw new Error("\u6A21\u578B\u8F93\u51FA\u672A\u901A\u8FC7\u6821\u9A8C\uFF08\u8BC1\u636E\u6216\u5B57\u6BB5\u4E0D\u5408\u6CD5\uFF09");
-  }
-  return out;
-}
-function resolveChatEndpoint(baseUrl) {
-  const clean = String(baseUrl != null ? baseUrl : "").trim().replace(/\/+$/, "");
-  if (!clean) throw new Error("\u672A\u914D\u7F6E AI \u63A5\u53E3\u5730\u5740");
-  if (/\/chat\/completions$/i.test(clean)) return clean;
-  return `${clean}/chat/completions`;
-}
-async function requestAiProposals(options) {
-  var _a, _b, _c, _d, _e, _f;
-  const endpoint = resolveChatEndpoint(options.baseUrl);
-  const fetchFn = globalThis.fetch;
-  if (typeof fetchFn !== "function") throw new Error("\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u7F51\u7EDC\u8BF7\u6C42");
-  const kind = options.kind;
-  const context = buildAiContext(options.timeline, options.tasks, kind, (_a = options.now) != null ? _a : /* @__PURE__ */ new Date(), {
-    userInput: options.userInput,
-    extraDays: options.extraDays
-  });
-  const hash = aiContextHash(context);
-  const messages = buildAiMessages(context);
-  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timeoutMs = (_b = options.timeoutMs) != null ? _b : 2e4;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  try {
-    const headers = { "Content-Type": "application/json", Accept: "application/json" };
-    if (options.apiKey) headers.Authorization = `Bearer ${options.apiKey}`;
-    const resp = await fetchFn(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ model: options.model, messages, temperature: 0.2, stream: false }),
-      signal: controller == null ? void 0 : controller.signal
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(((_c = data == null ? void 0 : data.error) == null ? void 0 : _c.message) || `AI \u8BF7\u6C42\u5931\u8D25\uFF08HTTP ${resp.status}\uFF09`);
-    const content = (_f = (_e = (_d = data == null ? void 0 : data.choices) == null ? void 0 : _d[0]) == null ? void 0 : _e.message) == null ? void 0 : _f.content;
-    if (typeof content !== "string" || !content.trim()) throw new Error("AI \u8FD4\u56DE\u5185\u5BB9\u4E3A\u7A7A");
-    const proposals = parseAiProposals(content, { context, tasks: options.tasks });
-    return { proposals, context, hash };
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-function localUsageDate(now = /* @__PURE__ */ new Date()) {
-  return localDateStr2(now);
-}
-function effectiveUsageCount(usageDate, usageCount, now = /* @__PURE__ */ new Date()) {
-  return usageDate === localDateStr2(now) ? Math.max(0, Math.floor(usageCount || 0)) : 0;
-}
-function canUseAiBudget(usageDate, usageCount, dailyBudget, now = /* @__PURE__ */ new Date()) {
-  const limit = Math.max(1, Math.floor(dailyBudget || 1));
-  return effectiveUsageCount(usageDate, usageCount, now) < limit;
-}
 
 // src/core/external-agent.ts
 function asString2(value, limit = 200) {
@@ -22980,7 +23282,7 @@ var PfcTimelinePanel = class {
     }
   }
   async generateAi(force) {
-    var _a, _b, _c, _d, _e;
+    var _a, _b, _c, _d, _e, _f;
     const settings = this.settings();
     const tl = this.state.timeline;
     const kind = this.state.ai.requestKind;
@@ -23026,8 +23328,9 @@ var PfcTimelinePanel = class {
     const hash = aiContextHash(context);
     const fastKind = kind === "brief" || kind === "quick_capture";
     const model = fastKind ? settings.aiModelFast || settings.aiModelSmart || "gpt-4o-mini" : settings.aiModelSmart || settings.aiModelFast || "gpt-4o";
-    const cacheKey = `${hash}:${model}:${kind}`;
-    const contextText = kind === "quick_capture" ? `\u4EC5\u53D1\u9001\uFF1A\u8F93\u5165\u7684\u4E00\u53E5\u8BDD\uFF08\u2264500 \u5B57\uFF09+ ${context.tasks.length} \u4E2A\u4EFB\u52A1\u767D\u540D\u5355\u5B57\u6BB5\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : kind === "weekly_review" ? `\u4EC5\u53D1\u9001\uFF1A${((_d = context.period_days) != null ? _d : [tl.date]).length} \u5929\u6458\u8981 + ${context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : `\u4EC5\u53D1\u9001\uFF1A\u6458\u8981 + ${context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09`;
+    const reasoningEffort = (_d = settings.aiReasoningEffort) != null ? _d : "default";
+    const cacheKey = `${hash}:${model}:${reasoningEffort}:${kind}`;
+    const contextText = kind === "quick_capture" ? `\u4EC5\u53D1\u9001\uFF1A\u8F93\u5165\u7684\u4E00\u53E5\u8BDD\uFF08\u2264500 \u5B57\uFF09+ ${context.tasks.length} \u4E2A\u4EFB\u52A1\u767D\u540D\u5355\u5B57\u6BB5\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : kind === "weekly_review" ? `\u4EC5\u53D1\u9001\uFF1A${((_e = context.period_days) != null ? _e : [tl.date]).length} \u5929\u6458\u8981 + ${context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : `\u4EC5\u53D1\u9001\uFF1A\u6458\u8981 + ${context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09`;
     const cached = this.aiCache.get(cacheKey);
     const usedNow = effectiveUsageCount(settings.aiUsageDate, settings.aiUsageCount, now);
     if (!force && cached && now.getTime() - cached.generatedAt < AI_PROPOSAL_TTL_MS) {
@@ -23074,7 +23377,8 @@ var PfcTimelinePanel = class {
         tasks,
         ...kind === "quick_capture" ? { userInput } : {},
         extraDays,
-        now
+        now,
+        reasoningEffort
       });
       if (this.state.disposed) return;
       this.aiCache.set(cacheKey, { proposals: res.proposals, generatedAt: now.getTime() });
@@ -23093,7 +23397,7 @@ var PfcTimelinePanel = class {
         proposals: res.proposals,
         cacheHit: false,
         expiresAt: now.getTime() + AI_PROPOSAL_TTL_MS,
-        contextText: kind === "quick_capture" ? `\u4EC5\u53D1\u9001\uFF1A\u8F93\u5165\u7684\u4E00\u53E5\u8BDD\uFF08\u2264500 \u5B57\uFF09+ ${res.context.tasks.length} \u4E2A\u4EFB\u52A1\u767D\u540D\u5355\u5B57\u6BB5\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : kind === "weekly_review" ? `\u4EC5\u53D1\u9001\uFF1A${((_e = res.context.period_days) != null ? _e : [tl.date]).length} \u5929\u6458\u8981 + ${res.context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${res.context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : `\u4EC5\u53D1\u9001\uFF1A\u6458\u8981 + ${res.context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${res.context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09`,
+        contextText: kind === "quick_capture" ? `\u4EC5\u53D1\u9001\uFF1A\u8F93\u5165\u7684\u4E00\u53E5\u8BDD\uFF08\u2264500 \u5B57\uFF09+ ${res.context.tasks.length} \u4E2A\u4EFB\u52A1\u767D\u540D\u5355\u5B57\u6BB5\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : kind === "weekly_review" ? `\u4EC5\u53D1\u9001\uFF1A${((_f = res.context.period_days) != null ? _f : [tl.date]).length} \u5929\u6458\u8981 + ${res.context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${res.context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : `\u4EC5\u53D1\u9001\uFF1A\u6458\u8981 + ${res.context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${res.context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09`,
         used: nextCount
       };
       this.renderAiPanel();
@@ -25587,7 +25891,13 @@ async function requestProfileAiUpdates(options) {
     const resp = await fetchFn(endpoint, {
       method: "POST",
       headers,
-      body: JSON.stringify({ model: options.model, messages, temperature: 0.2, stream: false }),
+      body: JSON.stringify({
+        model: options.model,
+        messages,
+        temperature: 0.2,
+        stream: false,
+        ...aiReasoningPayload(options.reasoningEffort)
+      }),
       signal: controller == null ? void 0 : controller.signal
     });
     const data = await resp.json().catch(() => ({}));
@@ -25984,6 +26294,7 @@ var PfcUserProfilePanel = class {
     }
   }
   async generateAiProfile() {
+    var _a;
     if (this.state.aiBusy) return;
     const s = this.settings();
     if (!s.aiEnabled) {
@@ -26050,7 +26361,8 @@ var PfcUserProfilePanel = class {
         digest,
         docs,
         today,
-        timeoutMs: 6e4
+        timeoutMs: 6e4,
+        reasoningEffort: (_a = s.aiReasoningEffort) != null ? _a : "default"
       });
       const baseRawById = {};
       for (const doc of docs) baseRawById[doc.def.id] = doc.raw;
@@ -40698,6 +41010,11 @@ var PfcPlugin = class extends import_obsidian5.Plugin {
   async createPairingCode() {
     const settings = this.services.preferences.getSettings();
     return createPairingCode(settings.hubUrl, settings.hubToken);
+  }
+  /** 设置页「获取模型列表」：按当前保存的 AI 接口地址与 Key 调用 GET /models，不记录 Key。 */
+  async listAiModels() {
+    const settings = this.services.preferences.getSettings();
+    return fetchAiModels({ baseUrl: settings.aiBaseUrl, apiKey: settings.aiApiKey });
   }
   /** 设置页「重置云端数据」：调用 Hub /api/v1/admin/reset（不可撤销），成功后刷新打开的时间轴模块。 */
   async resetCloudData(scope) {

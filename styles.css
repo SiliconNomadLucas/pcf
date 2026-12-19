@@ -1479,6 +1479,15 @@
     min-width: 0;
     height: 40px;
   }
+
+  .pfc-ai-model-fetch {
+    align-items: flex-start;
+    max-width: none;
+  }
+
+  .pfc-ai-models-status {
+    text-align: left;
+  }
 }
 
 /* ==========================================================================
@@ -6309,6 +6318,47 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* ---- 按需 AI：获取模型列表 / 模型下拉与自定义模型 / 推理强度 ---- */
+.pfc-ai-model-fetch {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 340px;
+  flex-shrink: 0;
+}
+
+.pfc-ai-models-status:empty {
+  display: none;
+}
+
+.pfc-ai-models-status {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 12px);
+  line-height: 1.4;
+  text-align: right;
+}
+
+.pfc-ai-models-status.is-ok {
+  color: var(--text-success, var(--text-accent));
+}
+
+.pfc-ai-models-status.is-error {
+  color: var(--text-error);
+}
+
+.pfc-ai-model-control {
+  flex-wrap: wrap;
+}
+
+.pfc-ai-model-custom {
+  min-width: 160px;
+}
+
+.pfc-ai-model-custom[hidden] {
+  display: none;
 }
 
 .pfc-hub-feedback {

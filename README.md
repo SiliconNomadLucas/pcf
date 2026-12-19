@@ -445,7 +445,7 @@ pfc-obsidian/
 | Windows 桌面采集器 | `desktop/pfc_desktop_agent.py`、`desktop/README.md` | Python 3 零依赖 demo：前台窗口/应用名/空闲检测（不截屏不记键盘）、Chrome/Edge 历史只读副本、可选 AI 导出 `.md/.txt` 摘要；离线 `~/.pfc/queue.jsonl` 重试。正式 Tauri 托盘形态为后续生产化项，事件契约不变。 |
 | 移动端 | `hub/web/mobile.html`（`/m`） | PWA 原型：设备配对、手动上报睡眠/使用/地点/语音摘要、查看时间轴；正式 Android APK（UsageStats/定位/通知白名单/本地转写）需 Android SDK 打包，本次不覆盖真机验收。 |
 | Skill / 自动规则 | `pfc-setup/SKILL.md`、`pfc-setup/scripts/pfcctl.py`、`pfc_agent_brief.py`、`pfc-setup/templates/` | `pfcctl` 支持 doctor/plan/bootstrap/pair/status/brief/sources/backup/restore/verify/repair/rotate/install-plugin；`pfc_agent_brief.py` 定时生成 `PFC/briefs/YYYYMMDD.md`（受管区块+用户备注，不自动改任务）；提供 systemd/Caddy/cron/Windows 计划任务模板。 |
-| 按需 AI（阶段 3，默认关闭） | `src/core/ai.ts`、`src/ui/pfc-timeline-view.ts`、`contracts/ai/`、`tests/ai.test.mjs` | 时间轴 AI 面板支持调整建议/日简报/快速录入/周回顾；上下文白名单（不含录音/备注/附件/工作日志）、HTML/URL 清洗、证据与 JSON schema 校验、缓存/预算/30 分钟过期、接受写入 Markdown 后可撤销、拒绝仅记录；默认关闭时无生成按钮、不联网。 |
+| 按需 AI（阶段 3，默认关闭） | `src/core/ai.ts`、`src/ui/pfc-timeline-view.ts`、`contracts/ai/`、`tests/ai.test.mjs` | 时间轴 AI 面板支持调整建议/日简报/快速录入/周回顾；上下文白名单（不含录音/备注/附件/工作日志）、HTML/URL 清洗、证据与 JSON schema 校验、缓存/预算/30 分钟过期、接受写入 Markdown 后可撤销、拒绝仅记录；设置页可一键 `GET /models` 获取可用模型并下拉选择快速/智能模型（保留「自定义模型…」手填），可选择推理强度 `reasoning_effort`（默认不传，支持 `none/low/high/max`，时间轴提案与「关于我」画像草案共用）；默认关闭时无生成按钮、不联网。 |
 | 数据源与自动同步 | `hub/pfc_hub.py`、`src/core/hub-sync.ts`、`pfc-setup/scripts/pfcctl.py` | 插件任务变化防抖推送 reminders/plan-context（白名单、≤60 条/64KB、不含备注/转写）；Hub 数据源适配器 demo（小米登录 start/status/confirm、WeRead Key 只进不出掩码/test、源状态、admin token 轮换）；reminders 结构化 ID/ISO 时间不被脱敏误伤。 |
 
 ### 本地快速体验

@@ -1,4 +1,5 @@
 import type { Task } from '../domain/task';
+import type { AiReasoningEffort } from './settings';
 import { sha256Hex, type TimelineData, type TimelineItem, type TimelineSummary } from './trace';
 
 /**
@@ -431,6 +432,98 @@ export function resolveChatEndpoint(baseUrl: string): string {
   return `${clean}/chat/completions`;
 }
 
+/** 把 OpenAI 兼容 base URL（或完整 chat/completions 地址）解析为 GET /models 地址。 */
+export function resolveModelsEndpoint(baseUrl: string): string {
+  const clean = String(baseUrl ?? '').trim().replace(/\/+$/, '');
+  if (!clean) throw new Error('未配置 AI 接口地址');
+  if (/\/models$/i.test(clean)) return clean;
+  if (/\/chat\/completions$/i.test(clean)) return clean.replace(/\/chat\/completions$/i, '/models');
+  return `${clean}/models`;
+}
+
+/** 解析 OpenAI 兼容 /models 响应：支持 data[].id、models[].id/name 或纯字符串数组；去重保序。 */
+export function parseModelList(raw: unknown): string[] {
+  const candidates: unknown[] = [];
+  if (Array.isArray(raw)) {
+    candidates.push(...raw);
+  } else if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    if (Array.isArray(obj.data)) candidates.push(...obj.data);
+    if (Array.isArray(obj.models)) candidates.push(...obj.models);
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of candidates) {
+    let id = '';
+    if (typeof item === 'string') {
+      id = item.trim();
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      for (const key of ['id', 'model', 'name', 'slug']) {
+        if (typeof obj[key] === 'string' && obj[key].trim()) {
+          id = obj[key].trim();
+          break;
+        }
+      }
+    }
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= 500) break;
+  }
+  return out;
+}
+
+/** 仅当推理强度不是「默认」时返回要附加到请求体的 reasoning_effort 字段。 */
+export function aiReasoningPayload(effort: AiReasoningEffort | string | undefined): Record<string, string> {
+  if (effort === 'none' || effort === 'low' || effort === 'high' || effort === 'max') {
+    return { reasoning_effort: effort };
+  }
+  return {};
+}
+
+/** 读取 OpenAI 兼容接口的可用模型列表（GET {base}/models）；不打印、不记录 Key。 */
+export async function fetchAiModels(options: {
+  baseUrl: string;
+  apiKey?: string;
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+}): Promise<string[]> {
+  const baseUrl = String(options.baseUrl ?? '').trim();
+  if (!baseUrl) throw new Error('未配置 AI 接口地址');
+  if (!/^https?:\/\//i.test(baseUrl)) throw new Error('AI 接口地址需以 http:// 或 https:// 开头');
+  const endpoint = resolveModelsEndpoint(baseUrl);
+  const fetchFn = options.fetchFn ?? (globalThis as unknown as { fetch?: typeof fetch }).fetch;
+  if (typeof fetchFn !== 'function') throw new Error('当前环境不支持网络请求');
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  const apiKey = String(options.apiKey ?? '').trim();
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutMs = options.timeoutMs ?? 12000;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    let resp: Response;
+    try {
+      resp = await fetchFn(endpoint, { method: 'GET', headers, signal: controller?.signal });
+    } catch (err) {
+      if (err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError') {
+        throw new Error('获取模型列表超时');
+      }
+      throw err;
+    }
+    const data = (await resp.json().catch(() => ({}))) as { error?: { message?: string } | string };
+    if (!resp.ok) {
+      const detail = typeof data?.error === 'string' ? data.error : data?.error?.message;
+      throw new Error(detail || `获取模型列表失败（HTTP ${resp.status}）`);
+    }
+    const models = parseModelList(data);
+    if (models.length === 0) throw new Error('接口未返回可用模型，可手动输入模型名');
+    return models;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** 调用 OpenAI 兼容 /chat/completions 并解析为提案；不打印 Key、不自动写任务。 */
 export async function requestAiProposals(options: {
   baseUrl: string;
@@ -443,6 +536,7 @@ export async function requestAiProposals(options: {
   extraDays?: readonly TimelineData[];
   now?: Date;
   timeoutMs?: number;
+  reasoningEffort?: AiReasoningEffort;
 }): Promise<{ proposals: AiProposal[]; context: AiContext; hash: string }> {
   const endpoint = resolveChatEndpoint(options.baseUrl);
   const fetchFn = (globalThis as unknown as { fetch?: typeof fetch }).fetch;
@@ -463,7 +557,13 @@ export async function requestAiProposals(options: {
     const resp = await fetchFn(endpoint, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ model: options.model, messages, temperature: 0.2, stream: false }),
+      body: JSON.stringify({
+        model: options.model,
+        messages,
+        temperature: 0.2,
+        stream: false,
+        ...aiReasoningPayload(options.reasoningEffort),
+      }),
       signal: controller?.signal,
     });
     const data = (await resp.json().catch(() => ({}))) as {

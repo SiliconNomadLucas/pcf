@@ -32,6 +32,8 @@ export function toPersistedPluginData(settings: PfcSettings): Record<string, unk
  */
 export class PluginPreferences implements PreferencesPort {
   private settings: PfcSettings = { ...DEFAULT_SETTINGS };
+  /** 串行化设置写入，避免连续修改（如先选模型再选推理强度）并发读旧值互相覆盖。 */
+  private saveQueue: Promise<unknown> = Promise.resolve();
   /** 每次设置保存后的可选回调（用于同步项目/标签 Markdown 权威文件）。 */
   onSaved?: (settings: PfcSettings) => void | Promise<void>;
 
@@ -57,14 +59,18 @@ export class PluginPreferences implements PreferencesPort {
   }
 
   async updateSettings(patch: Partial<PfcSettings>): Promise<PfcSettings> {
-    const next = normalizeSettings({ ...this.settings, ...patch });
-    await this.host.saveData(toPersistedPluginData(next));
-    this.settings = next;
-    try {
-      await this.onSaved?.(this.getSettings());
-    } catch {
-      // 回调失败不影响设置保存
-    }
-    return this.getSettings();
+    const run = this.saveQueue.then(async () => {
+      const next = normalizeSettings({ ...this.settings, ...patch });
+      await this.host.saveData(toPersistedPluginData(next));
+      this.settings = next;
+      try {
+        await this.onSaved?.(this.getSettings());
+      } catch {
+        // 回调失败不影响设置保存
+      }
+      return this.getSettings();
+    });
+    this.saveQueue = run.catch(() => undefined);
+    return run;
   }
 }
