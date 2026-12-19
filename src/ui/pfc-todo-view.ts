@@ -198,6 +198,8 @@ import {
   type ViewSettingKey,
 } from './view-types';
 import { PfcTimelinePanel } from './pfc-timeline-view';
+import { PfcAgentOverlay } from './pfc-agent-overlay';
+import { createAgentToolbarButton, updateAgentPendingBadges } from './pfc-agent-entry';
 import { PfcUserProfilePanel } from './pfc-user-profile-panel';
 import {
   ENTITY_ICON_LIBRARY,
@@ -231,6 +233,7 @@ export class PfcTodoView extends ItemView {
   /** 右侧主区当前模块：任务（默认）/ 行程时间轴 / 关于我；后两者都停留在原标签页内。 */
   private mainModule: 'tasks' | 'timeline' | 'profile' = 'tasks';
   private timelinePanel: PfcTimelinePanel | null = null;
+  private agentOverlay: PfcAgentOverlay | null = null;
   private timelineHostEl: HTMLElement | null = null;
   private profilePanel: PfcUserProfilePanel | null = null;
   private profileHostEl: HTMLElement | null = null;
@@ -455,6 +458,7 @@ export class PfcTodoView extends ItemView {
   /** 在当前标签页的右侧主区切换到指定模块（不新建 Obsidian 标签页）。 */
   showModule(module: 'tasks' | 'timeline' | 'profile'): void {
     if (this.mainModule === module) return;
+    if (module !== 'tasks') this.agentOverlay?.close();
     if (module !== 'timeline') this.disposeTimelinePanel();
     if (module !== 'profile') this.disposeProfilePanel();
     this.mainModule = module;
@@ -643,6 +647,7 @@ export class PfcTodoView extends ItemView {
   }
 
   override async onClose(): Promise<void> {
+    this.agentOverlay?.close();
     this.disposeTimelinePanel();
     this.disposeProfilePanel();
     const doc = this.doc;
@@ -1542,22 +1547,8 @@ export class PfcTodoView extends ItemView {
   }
 
   private setAgentPendingCount(count: number): void {
-    const next = Math.max(0, Math.round(Number.isFinite(count) ? count : 0)); this.agentPendingCount = next;
-    const rootEl = this.rootEl; if (!rootEl) return;
-    const title = `${next} 条待确认 Agent 建议`;
-    const defs: [HTMLElement | null, string, string][] = [
-      [rootEl.querySelector('[data-action="open-timeline"]'), 'pfc-nav-item__count pfc-timeline-entry__agent-count', 'timeline-agent-badge'],
-      [rootEl.querySelector('[data-role="open-agent-panel-btn"]'), 'pfc-icon-btn__badge', 'agent-toolbar-badge'],
-    ];
-    for (const [btn, cls, role] of defs) {
-      if (!btn) continue;
-      const existing = btn.querySelector<HTMLElement>(`[data-role="${role}"]`);
-      if (next <= 0) { existing?.remove(); continue; }
-      if (existing) { existing.textContent = String(next); existing.title = title; existing.setAttribute('aria-label', title); continue; }
-      btn.appendChild(createEl(btn.ownerDocument, 'span', {
-        cls, text: String(next), attrs: { 'data-role': role, 'aria-label': title, title },
-      }));
-    }
+    this.agentPendingCount = Math.max(0, Math.round(Number.isFinite(count) ? count : 0));
+    if (this.rootEl) updateAgentPendingBadges(this.rootEl, this.agentPendingCount);
   }
 
   private async refreshDeviceStatus(force = false): Promise<void> {
@@ -2033,14 +2024,7 @@ export class PfcTodoView extends ItemView {
       actions.appendChild(editBtn);
     }
     if (this.filter.scope === 'today') {
-      const attrs = { type: 'button', 'data-action': 'open-agent-panel', 'data-role': 'open-agent-panel-btn', 'data-tooltip': 'Agent 建议', 'aria-label': 'Agent 建议', title: 'Agent 建议' };
-      const agentBtn = createEl(doc, 'button', { cls: 'pfc-icon-btn pfc-header__util', attrs });
-      agentBtn.appendChild(createIcon(doc, 'sparkles'));
-      if (this.agentPendingCount > 0) {
-        const title = `${this.agentPendingCount} 条待确认 Agent 建议`;
-        agentBtn.appendChild(createEl(doc, 'span', { cls: 'pfc-icon-btn__badge', text: String(this.agentPendingCount), attrs: { 'data-role': 'agent-toolbar-badge', 'aria-label': title, title } }));
-      }
-      actions.appendChild(agentBtn);
+      actions.appendChild(createAgentToolbarButton(doc, this.agentPendingCount));
     }
     const hideViewOptions = this.filter.scope === 'planned' || this.filter.scope === 'schedule';
     // V010-58：撤销入口从顶栏移除；规划表/日程为专属视图，不显示列表视图选项
@@ -13528,8 +13512,11 @@ private renderTagDialog(doc: Document): HTMLElement {
         return;
       }
       if (action === 'open-agent-panel') {
-        if (this.mainModule !== 'timeline') this.showModule('timeline');
-        this.timelinePanel?.openAgentModal();
+        if (this.mainModule === 'timeline') this.timelinePanel?.openAgentModal();
+        else {
+          this.agentOverlay ??= new PfcAgentOverlay(this.services, (n) => this.setAgentPendingCount(n));
+          this.agentOverlay.open(this.rootEl?.ownerDocument ?? document);
+        }
         return;
       }
       if (action === 'reset-view-prefs') {

@@ -22324,8 +22324,10 @@ var PfcTimelinePanel = class {
     this.aiCache = /* @__PURE__ */ new Map();
     this.services = services;
     this.embedded = options.embedded === true;
+    this.agentOnly = options.agentOnly === true;
     this.onAgentPendingChange = options.onAgentPendingChange;
     this.onOpenTodo = options.onOpenTodo;
+    this.onAgentModalClose = options.onAgentModalClose;
     this.state = {
       date: localDateStr3(),
       timeline: null,
@@ -22394,9 +22396,11 @@ var PfcTimelinePanel = class {
   }
   /** 关闭 Agent 建议弹窗。 */
   closeAgentModal() {
+    var _a;
     if (!this.state.agentModalOpen) return;
     this.state.agentModalOpen = false;
     this.renderAgentModal();
+    (_a = this.onAgentModalClose) == null ? void 0 : _a.call(this);
   }
   renderAgentModal() {
     const modal = this.q("tl-agent-modal");
@@ -22438,7 +22442,7 @@ var PfcTimelinePanel = class {
     const doc = (_a = host.ownerDocument) != null ? _a : document;
     host.innerHTML = "";
     const root = createEl(doc, "div", {
-      cls: `pfc-timeline-view${this.embedded ? " pfc-timeline-view--embedded" : ""}`,
+      cls: `pfc-timeline-view${this.embedded ? " pfc-timeline-view--embedded" : ""}${this.agentOnly ? " pfc-timeline-view--agent-only" : ""}`,
       attrs: { "data-view": "timeline" }
     });
     this.root = root;
@@ -22630,6 +22634,15 @@ var PfcTimelinePanel = class {
   }
   async initialize() {
     const settings = this.settings();
+    if (this.agentOnly) {
+      if (!settings.hubUrl || !settings.hubToken) {
+        this.state.agent = { ...this.state.agent, status: "error", loadedOnce: true, error: "\u8BF7\u5148\u5728\u8BBE\u7F6E\u4E2D\u914D\u7F6E Hub \u5730\u5740\u4E0E\u8BBE\u5907 Token\u3002" };
+        this.renderAgentPanel();
+        return;
+      }
+      await this.loadAgentProposals(true);
+      return;
+    }
     if (!settings.hubUrl || !settings.hubToken) {
       this.state.offlineReason = settings.hubUrl ? "\u672A\u914D\u7F6E Hub \u8BBE\u5907 Token" : "\u672A\u914D\u7F6E Hub \u5730\u5740\uFF08\u79BB\u7EBF\u6A21\u5F0F\uFF09";
       const latest = await this.latestArchiveDate();
@@ -25026,6 +25039,91 @@ var PfcTimelineView = class extends import_obsidian3.ItemView {
   }
 };
 
+// src/ui/pfc-agent-overlay.ts
+var PfcAgentOverlay = class {
+  constructor(services, onPendingChange) {
+    this.host = null;
+    this.panel = null;
+    this.services = services;
+    this.onPendingChange = onPendingChange;
+  }
+  open(doc) {
+    var _a;
+    if (!this.host) {
+      const host = doc.createElement("div");
+      host.className = "pfc-agent-overlay-host";
+      host.setAttribute("data-role", "agent-overlay-host");
+      doc.body.appendChild(host);
+      this.host = host;
+      const panel = new PfcTimelinePanel(this.services, {
+        embedded: true,
+        agentOnly: true,
+        onAgentPendingChange: (count) => this.onPendingChange(count),
+        onAgentModalClose: () => this.close()
+      });
+      this.panel = panel;
+      void panel.mount(host);
+    }
+    (_a = this.panel) == null ? void 0 : _a.openAgentModal();
+  }
+  close() {
+    var _a, _b;
+    (_a = this.panel) == null ? void 0 : _a.destroy();
+    this.panel = null;
+    (_b = this.host) == null ? void 0 : _b.remove();
+    this.host = null;
+  }
+};
+
+// src/ui/pfc-agent-entry.ts
+function createAgentToolbarButton(doc, pendingCount) {
+  const attrs = {
+    type: "button",
+    "data-action": "open-agent-panel",
+    "data-role": "open-agent-panel-btn",
+    "data-tooltip": "Agent \u5EFA\u8BAE",
+    "aria-label": "Agent \u5EFA\u8BAE",
+    title: "Agent \u5EFA\u8BAE"
+  };
+  const btn = createEl(doc, "button", { cls: "pfc-icon-btn pfc-header__util", attrs });
+  btn.appendChild(createIcon(doc, "sparkles"));
+  if (pendingCount > 0) {
+    const title = `${pendingCount} \u6761\u5F85\u786E\u8BA4 Agent \u5EFA\u8BAE`;
+    btn.appendChild(createEl(doc, "span", {
+      cls: "pfc-icon-btn__badge",
+      text: String(pendingCount),
+      attrs: { "data-role": "agent-toolbar-badge", "aria-label": title, title }
+    }));
+  }
+  return btn;
+}
+function updateAgentPendingBadges(rootEl, next) {
+  const title = `${next} \u6761\u5F85\u786E\u8BA4 Agent \u5EFA\u8BAE`;
+  const defs = [
+    [rootEl.querySelector('[data-action="open-timeline"]'), "pfc-nav-item__count pfc-timeline-entry__agent-count", "timeline-agent-badge"],
+    [rootEl.querySelector('[data-role="open-agent-panel-btn"]'), "pfc-icon-btn__badge", "agent-toolbar-badge"]
+  ];
+  for (const [btn, cls, role] of defs) {
+    if (!btn) continue;
+    const existing = btn.querySelector(`[data-role="${role}"]`);
+    if (next <= 0) {
+      existing == null ? void 0 : existing.remove();
+      continue;
+    }
+    if (existing) {
+      existing.textContent = String(next);
+      existing.title = title;
+      existing.setAttribute("aria-label", title);
+      continue;
+    }
+    btn.appendChild(createEl(btn.ownerDocument, "span", {
+      cls,
+      text: String(next),
+      attrs: { "data-role": role, "aria-label": title, title }
+    }));
+  }
+}
+
 // src/core/profile-ai.ts
 var PROFILE_AI_MAX_FILES = 40;
 var PROFILE_AI_FILE_CHARS = 2400;
@@ -26424,6 +26522,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
     /** 右侧主区当前模块：任务（默认）/ 行程时间轴 / 关于我；后两者都停留在原标签页内。 */
     this.mainModule = "tasks";
     this.timelinePanel = null;
+    this.agentOverlay = null;
     this.timelineHostEl = null;
     this.profilePanel = null;
     this.profileHostEl = null;
@@ -26802,7 +26901,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
       }
     };
     this.onRootClick = (ev) => {
-      var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _A, _B, _C, _D, _E, _F, _G, _H, _I, _J, _K, _L, _M, _N, _O, _P, _Q, _R, _S, _T, _U, _V, _W, _X, _Y, _Z, __, _$, _aa, _ba, _ca, _da, _ea, _fa, _ga, _ha, _ia, _ja, _ka, _la, _ma, _na, _oa, _pa, _qa, _ra, _sa, _ta, _ua, _va, _wa, _xa, _ya, _za, _Aa, _Ba, _Ca, _Da, _Ea, _Fa, _Ga, _Ha, _Ia, _Ja, _Ka, _La, _Ma, _Na, _Oa, _Pa, _Qa, _Ra, _Sa, _Ta, _Ua, _Va, _Wa, _Xa, _Ya, _Za, __a, _$a, _ab, _bb, _cb, _db, _eb, _fb, _gb;
+      var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _A, _B, _C, _D, _E, _F, _G, _H, _I, _J, _K, _L, _M, _N, _O, _P, _Q, _R, _S, _T, _U, _V, _W, _X, _Y, _Z, __, _$, _aa, _ba, _ca, _da, _ea, _fa, _ga, _ha, _ia, _ja, _ka, _la, _ma, _na, _oa, _pa, _qa, _ra, _sa, _ta, _ua, _va, _wa, _xa, _ya, _za, _Aa, _Ba, _Ca, _Da, _Ea, _Fa, _Ga, _Ha, _Ia, _Ja, _Ka, _La, _Ma, _Na, _Oa, _Pa, _Qa, _Ra, _Sa, _Ta, _Ua, _Va, _Wa, _Xa, _Ya, _Za, __a, _$a, _ab, _bb, _cb, _db, _eb, _fb, _gb, _hb, _ib, _jb;
       const target = ev.target;
       if (!target || typeof target.closest !== "function") return;
       if (target.closest("[data-schedule-resize]")) return;
@@ -27692,8 +27791,11 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "open-agent-panel") {
-          if (this.mainModule !== "timeline") this.showModule("timeline");
-          (_Ca = this.timelinePanel) == null ? void 0 : _Ca.openAgentModal();
+          if (this.mainModule === "timeline") (_Ca = this.timelinePanel) == null ? void 0 : _Ca.openAgentModal();
+          else {
+            (_Da = this.agentOverlay) != null ? _Da : this.agentOverlay = new PfcAgentOverlay(this.services, (n) => this.setAgentPendingCount(n));
+            this.agentOverlay.open((_Fa = (_Ea = this.rootEl) == null ? void 0 : _Ea.ownerDocument) != null ? _Fa : document);
+          }
           return;
         }
         if (action === "reset-view-prefs") {
@@ -27724,7 +27826,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "restore-recent") {
-          const entryId = (_Da = actionEl.dataset.entryId) != null ? _Da : "";
+          const entryId = (_Ga = actionEl.dataset.entryId) != null ? _Ga : "";
           void this.restoreRecentEntry(entryId);
           return;
         }
@@ -27754,14 +27856,14 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
         }
         if (action === "project-review-goal" || action === "project-review-satisfaction") {
           const celebration = this.projectCelebration;
-          const value = Math.round(Number((_Ea = actionEl.dataset.value) != null ? _Ea : ""));
+          const value = Math.round(Number((_Ha = actionEl.dataset.value) != null ? _Ha : ""));
           if (!celebration || !Number.isFinite(value) || value < 1 || value > 5) return;
           const patch = action === "project-review-goal" ? { reviewGoal: value } : { reviewSatisfaction: value };
           void this.saveProjectReview(celebration.name, patch);
           return;
         }
         if (action === "reopen-project") {
-          void this.reopenProject((_Fa = actionEl.dataset.project) != null ? _Fa : "");
+          void this.reopenProject((_Ia = actionEl.dataset.project) != null ? _Ia : "");
           return;
         }
         if (action === "open-entity-dialog") {
@@ -27773,7 +27875,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
         }
         if (action === "open-edit-entity") {
           this.entityDialog = actionEl.dataset.kind === "tag" ? "tag" : "project";
-          this.entityDialogTarget = (_Ga = actionEl.dataset.name) != null ? _Ga : "";
+          this.entityDialogTarget = (_Ja = actionEl.dataset.name) != null ? _Ja : "";
           this.mobileSidebarOpen = false;
           this.render();
           return;
@@ -27807,8 +27909,8 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "open-edit-folder") {
-          const folderId = (_Ha = actionEl.dataset.folderId) != null ? _Ha : "";
-          const folder = ((_Ia = this.settings().projectFolders) != null ? _Ia : []).find((f) => f.id === folderId);
+          const folderId = (_Ka = actionEl.dataset.folderId) != null ? _Ka : "";
+          const folder = ((_La = this.settings().projectFolders) != null ? _La : []).find((f) => f.id === folderId);
           if (!folder) return;
           this.entityDialog = null;
           this.projectCreateDialog = null;
@@ -27816,7 +27918,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
             mode: "edit",
             folderId,
             title: folder.title,
-            parentId: (_Ja = folder.parentId) != null ? _Ja : "",
+            parentId: (_Ma = folder.parentId) != null ? _Ma : "",
             error: null
           };
           this.render();
@@ -27837,7 +27939,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "toggle-sidebar-folder") {
-          const folderId = (_Ka = actionEl.dataset.folderId) != null ? _Ka : "";
+          const folderId = (_Na = actionEl.dataset.folderId) != null ? _Na : "";
           if (!folderId) return;
           if (this.collapsedFolders.has(folderId)) this.collapsedFolders.delete(folderId);
           else this.collapsedFolders.add(folderId);
@@ -27860,13 +27962,13 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
         }
         if (action === "project-create-tag-toggle") {
           const dlg = this.projectCreateDialog;
-          const tag = (_La = actionEl.dataset.tag) != null ? _La : "";
+          const tag = (_Oa = actionEl.dataset.tag) != null ? _Oa : "";
           if (!dlg || !tag) return;
           const cur = normalizeProjectTags(dlg.tags);
           const wasSelected = cur.includes(tag);
           const next = wasSelected ? cur.filter((t) => t !== tag) : [...cur, tag];
           dlg.tags = next.join(" ");
-          const hidden = (_Ma = this.rootEl) == null ? void 0 : _Ma.querySelector("[data-project-create-tags]");
+          const hidden = (_Pa = this.rootEl) == null ? void 0 : _Pa.querySelector("[data-project-create-tags]");
           if (hidden) hidden.value = dlg.tags;
           const nowSelected = next.includes(tag);
           actionEl.classList.toggle("is-selected", nowSelected);
@@ -27886,7 +27988,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
         }
         if (action === "tag-dialog-icon-pick") {
           if (this.tagDialog) {
-            this.tagDialog.icon = (_Na = actionEl.dataset.icon) != null ? _Na : "";
+            this.tagDialog.icon = (_Qa = actionEl.dataset.icon) != null ? _Qa : "";
             this.render();
           }
           return;
@@ -27918,7 +28020,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "toggle-drawer-tag") {
-          void this.toggleDrawerTag((_Oa = actionEl.dataset.tag) != null ? _Oa : "");
+          void this.toggleDrawerTag((_Ra = actionEl.dataset.tag) != null ? _Ra : "");
           return;
         }
         if (action === "icon-picker-open") {
@@ -27932,7 +28034,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
             const dialog = actionEl.closest('[data-role="entity-dialog"]');
             if (row2 && dialog) {
               const kind = dialog.dataset.kind === "tag" ? "tag" : "project";
-              this.iconPicker = { target: "entity", kind, entityName: (_Pa = row2.dataset.entityName) != null ? _Pa : "", query: "" };
+              this.iconPicker = { target: "entity", kind, entityName: (_Sa = row2.dataset.entityName) != null ? _Sa : "", query: "" };
             }
           }
           if (this.iconPicker) {
@@ -27942,7 +28044,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "icon-picker-select") {
-          this.setPickerIcon((_Qa = actionEl.dataset.icon) != null ? _Qa : "");
+          this.setPickerIcon((_Ta = actionEl.dataset.icon) != null ? _Ta : "");
           return;
         }
         if (action === "icon-picker-clear") {
@@ -27963,23 +28065,23 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "reminder-open") {
-          const rid = (_Ra = actionEl.dataset.taskId) != null ? _Ra : "";
+          const rid = (_Ua = actionEl.dataset.taskId) != null ? _Ua : "";
           if (!rid) return;
           if (this.settings().reminder.dismissOnClick) this.reminderDismissed.add(rid);
           this.openDrawer(rid);
           return;
         }
         if (action === "reminder-done") {
-          void this.toggleDone((_Sa = actionEl.dataset.taskId) != null ? _Sa : "");
+          void this.toggleDone((_Va = actionEl.dataset.taskId) != null ? _Va : "");
           return;
         }
         if (action === "reminder-snooze") {
-          const snoozeMin = (_Ta = this.settings().reminder.snoozeMinutes) != null ? _Ta : 10;
-          void this.snoozeTask((_Ua = actionEl.dataset.taskId) != null ? _Ua : "", snoozeMin);
+          const snoozeMin = (_Wa = this.settings().reminder.snoozeMinutes) != null ? _Wa : 10;
+          void this.snoozeTask((_Xa = actionEl.dataset.taskId) != null ? _Xa : "", snoozeMin);
           return;
         }
         if (action === "reminder-clear") {
-          const rid = (_Va = actionEl.dataset.taskId) != null ? _Va : "";
+          const rid = (_Ya = actionEl.dataset.taskId) != null ? _Ya : "";
           void this.runUndoable(
             "\u5DF2\u6E05\u9664\u63D0\u9192",
             () => this.services.taskStore.updateTask(rid, { remindAt: null })
@@ -27987,7 +28089,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "toggle-note-check") {
-          this.toggleNoteCheck(Number((_Wa = actionEl.dataset.line) != null ? _Wa : "-1"));
+          this.toggleNoteCheck(Number((_Za = actionEl.dataset.line) != null ? _Za : "-1"));
           return;
         }
         if (action === "toggle-done") {
@@ -27998,11 +28100,11 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
             this.render();
             return;
           }
-          void this.toggleDone((_Xa = actionEl.dataset.taskId) != null ? _Xa : "");
+          void this.toggleDone((__a = actionEl.dataset.taskId) != null ? __a : "");
           return;
         }
         if (action === "toggle-subtasks") {
-          const id = (_Ya = actionEl.dataset.taskId) != null ? _Ya : "";
+          const id = (_$a = actionEl.dataset.taskId) != null ? _$a : "";
           if (this.collapsedSubtasks.has(id)) this.collapsedSubtasks.delete(id);
           else this.collapsedSubtasks.add(id);
           this.render();
@@ -28028,14 +28130,14 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "toggle-sidebar-section") {
-          const sectionId = (_Za = actionEl.dataset.section) != null ? _Za : "";
+          const sectionId = (_ab = actionEl.dataset.section) != null ? _ab : "";
           this.collapsedSidebarSections.set(sectionId, !this.isSidebarSectionCollapsed(sectionId));
           this.render();
           return;
         }
         if (action === "select-project" || action === "select-archived-project") {
           this.enterTasksModule();
-          const project = (__a = actionEl.dataset.project) != null ? __a : "";
+          const project = (_bb = actionEl.dataset.project) != null ? _bb : "";
           if (this.filter.scope === "project" && this.filter.project === project) {
             this.filter = { scope: "today", project: null, tag: this.filter.tag };
           } else {
@@ -28078,25 +28180,25 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "clear-chip") {
-          this.clearChip((_$a = actionEl.dataset.chip) != null ? _$a : "", actionEl.dataset.tag);
+          this.clearChip((_cb = actionEl.dataset.chip) != null ? _cb : "", actionEl.dataset.tag);
           return;
         }
         if (action === "set-priority") {
-          this.setAddPriority((_ab = actionEl.dataset.value) != null ? _ab : "");
+          this.setAddPriority((_db = actionEl.dataset.value) != null ? _db : "");
           return;
         }
         if (action === "pick-project") {
-          this.pickProject((_bb = actionEl.dataset.value) != null ? _bb : "");
+          this.pickProject((_eb = actionEl.dataset.value) != null ? _eb : "");
           return;
         }
         if (action === "pick-tag") {
-          this.pickTag((_cb = actionEl.dataset.tag) != null ? _cb : "");
+          this.pickTag((_fb = actionEl.dataset.tag) != null ? _fb : "");
           return;
         }
         if (action === "add-quick-date") {
           this.applyQuickDate(
             actionEl.dataset.target === "due" ? "due" : "scheduled",
-            (_db = actionEl.dataset.value) != null ? _db : ""
+            (_gb = actionEl.dataset.value) != null ? _gb : ""
           );
           return;
         }
@@ -28116,7 +28218,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "toggle-group") {
-          const groupId = (_eb = actionEl.dataset.group) != null ? _eb : "";
+          const groupId = (_hb = actionEl.dataset.group) != null ? _hb : "";
           const current = this.collapsedGroups.has(groupId) ? this.collapsedGroups.get(groupId) : groupId === "done";
           this.collapsedGroups.set(groupId, !current);
           this.render();
@@ -28136,7 +28238,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
           return;
         }
         if (action === "request-delete") {
-          void this.requestDelete((_fb = actionEl.dataset.taskId) != null ? _fb : "");
+          void this.requestDelete((_ib = actionEl.dataset.taskId) != null ? _ib : "");
           return;
         }
         if (action === "cancel-delete") {
@@ -28155,7 +28257,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
         return;
       }
       const row = target.closest(".pfc-task");
-      if (row && ((_gb = this.rootEl) == null ? void 0 : _gb.contains(row))) {
+      if (row && ((_jb = this.rootEl) == null ? void 0 : _jb.contains(row))) {
         if (target.closest("input, textarea, select")) return;
         const id = row.dataset.taskId;
         if (!id) return;
@@ -28669,7 +28771,9 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
   }
   /** 在当前标签页的右侧主区切换到指定模块（不新建 Obsidian 标签页）。 */
   showModule(module2) {
+    var _a;
     if (this.mainModule === module2) return;
+    if (module2 !== "tasks") (_a = this.agentOverlay) == null ? void 0 : _a.close();
     if (module2 !== "timeline") this.disposeTimelinePanel();
     if (module2 !== "profile") this.disposeProfilePanel();
     this.mainModule = module2;
@@ -28845,6 +28949,8 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
     await this.loadTasks();
   }
   async onClose() {
+    var _a;
+    (_a = this.agentOverlay) == null ? void 0 : _a.close();
     this.disposeTimelinePanel();
     this.disposeProfilePanel();
     const doc = this.doc;
@@ -29697,34 +29803,8 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
     }
   }
   setAgentPendingCount(count) {
-    const next = Math.max(0, Math.round(Number.isFinite(count) ? count : 0));
-    this.agentPendingCount = next;
-    const rootEl = this.rootEl;
-    if (!rootEl) return;
-    const title = `${next} \u6761\u5F85\u786E\u8BA4 Agent \u5EFA\u8BAE`;
-    const defs = [
-      [rootEl.querySelector('[data-action="open-timeline"]'), "pfc-nav-item__count pfc-timeline-entry__agent-count", "timeline-agent-badge"],
-      [rootEl.querySelector('[data-role="open-agent-panel-btn"]'), "pfc-icon-btn__badge", "agent-toolbar-badge"]
-    ];
-    for (const [btn, cls, role] of defs) {
-      if (!btn) continue;
-      const existing = btn.querySelector(`[data-role="${role}"]`);
-      if (next <= 0) {
-        existing == null ? void 0 : existing.remove();
-        continue;
-      }
-      if (existing) {
-        existing.textContent = String(next);
-        existing.title = title;
-        existing.setAttribute("aria-label", title);
-        continue;
-      }
-      btn.appendChild(createEl(btn.ownerDocument, "span", {
-        cls,
-        text: String(next),
-        attrs: { "data-role": role, "aria-label": title, title }
-      }));
-    }
+    this.agentPendingCount = Math.max(0, Math.round(Number.isFinite(count) ? count : 0));
+    if (this.rootEl) updateAgentPendingBadges(this.rootEl, this.agentPendingCount);
   }
   async refreshDeviceStatus(force = false) {
     if (this.deviceStatusBusy) return;
@@ -30148,14 +30228,7 @@ var PfcTodoView = class extends import_obsidian4.ItemView {
       actions.appendChild(editBtn);
     }
     if (this.filter.scope === "today") {
-      const attrs = { type: "button", "data-action": "open-agent-panel", "data-role": "open-agent-panel-btn", "data-tooltip": "Agent \u5EFA\u8BAE", "aria-label": "Agent \u5EFA\u8BAE", title: "Agent \u5EFA\u8BAE" };
-      const agentBtn = createEl(doc, "button", { cls: "pfc-icon-btn pfc-header__util", attrs });
-      agentBtn.appendChild(createIcon(doc, "sparkles"));
-      if (this.agentPendingCount > 0) {
-        const title = `${this.agentPendingCount} \u6761\u5F85\u786E\u8BA4 Agent \u5EFA\u8BAE`;
-        agentBtn.appendChild(createEl(doc, "span", { cls: "pfc-icon-btn__badge", text: String(this.agentPendingCount), attrs: { "data-role": "agent-toolbar-badge", "aria-label": title, title } }));
-      }
-      actions.appendChild(agentBtn);
+      actions.appendChild(createAgentToolbarButton(doc, this.agentPendingCount));
     }
     const hideViewOptions = this.filter.scope === "planned" || this.filter.scope === "schedule";
     const utility = hideViewOptions ? [] : [{ icon: "list-filter", action: "toggle-view-panel", label: "\u89C6\u56FE\u9009\u9879", tooltip: "\u6392\u5E8F / \u5206\u7EC4\u65B9\u5F0F / \u7B5B\u9009\u65B9\u5F0F / \u91CD\u7F6E\u5168\u90E8" }];

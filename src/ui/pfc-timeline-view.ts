@@ -289,8 +289,10 @@ function clearNode(node: Element): void {
 export class PfcTimelinePanel {
   private services: PluginServices;
   private embedded: boolean;
+  private agentOnly: boolean;
   private onAgentPendingChange?: (count: number) => void;
   private onOpenTodo?: () => void;
+  private onAgentModalClose?: () => void;
   private hostEl: HTMLElement | null = null;
   private root: HTMLElement | null = null;
   private state: TimelineState;
@@ -304,12 +306,20 @@ export class PfcTimelinePanel {
 
   constructor(
     services: PluginServices,
-    options: { embedded?: boolean; onAgentPendingChange?: (count: number) => void; onOpenTodo?: () => void } = {},
+    options: {
+      embedded?: boolean;
+      agentOnly?: boolean;
+      onAgentPendingChange?: (count: number) => void;
+      onOpenTodo?: () => void;
+      onAgentModalClose?: () => void;
+    } = {},
   ) {
     this.services = services;
     this.embedded = options.embedded === true;
+    this.agentOnly = options.agentOnly === true;
     this.onAgentPendingChange = options.onAgentPendingChange;
     this.onOpenTodo = options.onOpenTodo;
+    this.onAgentModalClose = options.onAgentModalClose;
     this.state = {
       date: localDateStr(),
       timeline: null,
@@ -384,6 +394,7 @@ export class PfcTimelinePanel {
     if (!this.state.agentModalOpen) return;
     this.state.agentModalOpen = false;
     this.renderAgentModal();
+    this.onAgentModalClose?.();
   }
 
   private renderAgentModal(): void {
@@ -430,7 +441,7 @@ export class PfcTimelinePanel {
     const doc = host.ownerDocument ?? document;
     host.innerHTML = '';
     const root = createEl(doc, 'div', {
-      cls: `pfc-timeline-view${this.embedded ? ' pfc-timeline-view--embedded' : ''}`,
+      cls: `pfc-timeline-view${this.embedded ? ' pfc-timeline-view--embedded' : ''}${this.agentOnly ? ' pfc-timeline-view--agent-only' : ''}`,
       attrs: { 'data-view': 'timeline' },
     });
     this.root = root;
@@ -637,6 +648,15 @@ export class PfcTimelinePanel {
 
   private async initialize(): Promise<void> {
     const settings = this.settings();
+    if (this.agentOnly) {
+      if (!settings.hubUrl || !settings.hubToken) {
+        this.state.agent = { ...this.state.agent, status: 'error', loadedOnce: true, error: '请先在设置中配置 Hub 地址与设备 Token。' };
+        this.renderAgentPanel();
+        return;
+      }
+      await this.loadAgentProposals(true);
+      return;
+    }
     if (!settings.hubUrl || !settings.hubToken) {
       this.state.offlineReason = settings.hubUrl
         ? '未配置 Hub 设备 Token'

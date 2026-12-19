@@ -192,6 +192,10 @@
 
 .pfc-tl-agent-modal { position: fixed; inset: 0; z-index: 10001; display: flex; align-items: center; justify-content: center; padding: 20px; background: color-mix(in srgb, var(--text-normal) 42%, transparent); }
 .pfc-tl-agent-modal[hidden] { display: none; }
+.pfc-agent-overlay-host { position: fixed; inset: 0; z-index: 10000; pointer-events: none; }
+.pfc-timeline-view--agent-only { display: block; height: 0; padding: 0; overflow: visible; background: transparent; pointer-events: none; }
+.pfc-timeline-view--agent-only > :not(.pfc-tl-agent-modal) { display: none !important; }
+.pfc-timeline-view--agent-only .pfc-tl-agent-modal { pointer-events: auto; }
 .pfc-tl-agent-dialog { width: min(560px, 100%); max-height: min(86vh, 760px); overflow: auto; border: 1px solid var(--pfc-tl-border); border-radius: 14px; background: var(--background-primary); color: var(--pfc-tl-text); padding: 14px 16px 16px; box-shadow: 0 14px 40px color-mix(in srgb, var(--text-normal) 28%, transparent); }
 .pfc-tl-agent-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pfc-tl-agent-title h3 { margin: 0; font-size: 15px; }

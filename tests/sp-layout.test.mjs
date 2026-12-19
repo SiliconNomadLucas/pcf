@@ -233,7 +233,7 @@ test('SP 侧栏交互：项目/标签列表筛选、分区折叠、侧栏收起/
   }
 });
 
-test('今天视图右上角 Agent 按钮：点击切换时间轴并直接弹出 Agent 建议窗口', async () => {
+test('今天视图右上角 Agent 按钮：原地弹出 Agent 建议窗口，不切换视图', async () => {
   const env = await openPlugin({ files: { 'PFC/Todo.md': '' } });
   try {
     const { root, win } = env;
@@ -241,14 +241,24 @@ test('今天视图右上角 Agent 按钮：点击切换时间轴并直接弹出 
     assert.ok(agentBtn, '今天视图顶栏应有 Agent 按钮');
     click(agentBtn, win);
     await flush(5);
-    const timelineHost = root.querySelector('[data-role="embedded-timeline"]');
-    assert.ok(timelineHost, '点击 Agent 按钮后切换到行程时间轴');
-    const agentModal = timelineHost.querySelector('[data-role="tl-agent-modal"]');
+    assert.equal(root.querySelector('[data-role="embedded-timeline"]'), null, '不切换到行程时间轴模块');
+    const overlayHost = win.document.querySelector('.pfc-agent-overlay-host');
+    assert.ok(overlayHost, '今天视图上以浮层方式挂载 Agent 弹窗');
+    const agentModal = overlayHost.querySelector('[data-role="tl-agent-modal"]');
     assert.ok(agentModal && agentModal.hidden === false, 'Agent 建议窗口应直接弹出');
     assert.ok(agentModal.querySelector('[data-role="tl-agent-panel"]'));
-    click(timelineHost.querySelector('[data-action="tl-agent-close"]'), win);
-    await flush(1);
-    assert.equal(agentModal.hidden, true, '关闭按钮隐藏 Agent 弹窗');
+    click(overlayHost.querySelector('[data-action="tl-agent-close"]'), win);
+    await flush(2);
+    assert.equal(win.document.querySelector('.pfc-agent-overlay-host'), null, '关闭后卸载浮层');
+    // 再次打开后点击遮罩同样关闭
+    click(root.querySelector('.pfc-toolbar [data-role="open-agent-panel-btn"]'), win);
+    await flush(5);
+    const hostAgain = win.document.querySelector('.pfc-agent-overlay-host');
+    assert.ok(hostAgain, '可重复打开 Agent 浮层');
+    const modalAgain = hostAgain.querySelector('[data-role="tl-agent-modal"]');
+    click(modalAgain, win);
+    await flush(2);
+    assert.equal(win.document.querySelector('.pfc-agent-overlay-host'), null, '点击遮罩关闭浮层');
   } finally {
     await env.cleanup();
   }
