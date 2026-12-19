@@ -1064,6 +1064,43 @@ def _timeline_digest(
     }
 
 
+PHONE_LOCATION_SOURCES = {"android", "phone", "mobile", "ios"}
+
+
+def _is_phone_location_event(
+    source: Any,
+    payload: Any,
+    *,
+    device_source: Any = None,
+    auth_source: Any = None,
+) -> bool:
+    """轨迹点只认手机端同步的数据；电脑端、模拟器和非 GPS 定位一律忽略。
+
+    - 设备令牌的授权来源必须是手机（admin 手工导入时回退看事件 source）
+    - 事件 source 与 payload.source_type（若有）必须是手机来源
+    - payload.emulator/virtual 为真、或明确使用 network 等非 GPS provider 时忽略
+    """
+    source_text = str(source or "").strip().lower()
+    device_text = str(device_source or "").strip().lower()
+    auth_text = str(auth_source or "").strip().lower()
+    if device_text and device_text != "admin" and device_text not in PHONE_LOCATION_SOURCES:
+        return False
+    if auth_text and auth_text != "admin" and auth_text not in PHONE_LOCATION_SOURCES:
+        return False
+    if source_text not in PHONE_LOCATION_SOURCES:
+        return False
+    data = payload if isinstance(payload, dict) else {}
+    payload_source = str(data.get("source_type") or "").strip().lower()
+    if payload_source and payload_source not in PHONE_LOCATION_SOURCES:
+        return False
+    if data.get("emulator") is True or data.get("is_emulator") is True or data.get("virtual") is True:
+        return False
+    provider = str(data.get("provider") or "").strip().lower()
+    if provider and provider not in {"gps", "fused_gps"}:
+        return False
+    return True
+
+
 def classify_device_category(source: Any) -> str:
     text = str(source or "").lower()
     if any(k in text for k in ("android", "phone", "mobile", "ios")):
@@ -1933,8 +1970,9 @@ class PfcHub:
             device_id = auth.get("device_id")
         else:
             device_id = body.get("device_id") or auth.get("device_id")
-        accepted, duplicates = 0, 0
+        accepted, duplicates, ignored = 0, 0, 0
         now = datetime.now(local_tz())
+        auth_source = auth.get("source")
         with self._connect() as conn:
             for ev in events:
                 if not isinstance(ev, dict):
@@ -1963,6 +2001,9 @@ class PfcHub:
                     payload = redact_payload(event_type, payload)
                 except ValueError as exc:
                     raise HttpError(400, "invalid_request", str(exc))
+                if event_type == "location" and not _is_phone_location_event(source, payload, auth_source=auth_source):
+                    ignored += 1
+                    continue
                 day = dt.date().isoformat()
                 cur = conn.execute(
                     """INSERT OR IGNORE INTO events(event_id,type,ts,end_ts,source,device_id,payload_json,day,received_at)
@@ -1980,17 +2021,26 @@ class PfcHub:
                     )
                 else:
                     duplicates += 1
-        self.audit(str(device_id), "ingest.batch", f"accepted={accepted},duplicates={duplicates}")
-        return {"ok": True, "accepted": accepted, "duplicates": duplicates, "received": len(events)}
+        self.audit(str(device_id), "ingest.batch", f"accepted={accepted},duplicates={duplicates},ignored={ignored}")
+        return {"ok": True, "accepted": accepted, "duplicates": duplicates, "ignored": ignored, "received": len(events)}
 
     # ---------------- timeline ----------------
     def _load_events(self, day: str) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM events WHERE day=? ORDER BY ts ASC", (day,)).fetchall()
+            rows = conn.execute(
+                "SELECT e.*, d.source AS device_source FROM events e "
+                "LEFT JOIN devices d ON d.id = e.device_id WHERE e.day=? ORDER BY e.ts ASC",
+                (day,),
+            ).fetchall()
         result = []
         for row in rows:
             item = dict(row)
             item["payload"] = json.loads(item.pop("payload_json"))
+            device_source = item.pop("device_source", None)
+            if item.get("type") == "location" and not _is_phone_location_event(
+                item.get("source"), item["payload"], device_source=device_source
+            ):
+                continue
             result.append(item)
         return result
 
@@ -2335,7 +2385,9 @@ class PfcHub:
         """当天带坐标的位置点（仅内存返回，不落盘到 Vault，保护精确位置）。"""
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT ts, end_ts, payload_json FROM events WHERE day=? AND type='location' ORDER BY ts",
+                "SELECT e.ts, e.end_ts, e.payload_json, e.source, d.source AS device_source "
+                "FROM events e LEFT JOIN devices d ON d.id = e.device_id "
+                "WHERE e.day=? AND e.type='location' ORDER BY e.ts",
                 (day,),
             ).fetchall()
         points: list[dict[str, Any]] = []
@@ -2343,6 +2395,8 @@ class PfcHub:
             try:
                 payload = json.loads(row["payload_json"] or "{}")
             except json.JSONDecodeError:
+                continue
+            if not _is_phone_location_event(row["source"], payload, device_source=row["device_source"]):
                 continue
             try:
                 lat = float(payload.get("lat"))

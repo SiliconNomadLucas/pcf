@@ -198,6 +198,41 @@ class HubApiTests(unittest.TestCase):
         st, _ = self.req("GET", f"/api/v1/map/{day}")
         self.assertEqual(st, 401)
 
+    def test_03c_location_phone_gps_only(self):
+        day = "2026-12-15"
+        base = datetime.fromisoformat(day + "T00:00:00").astimezone()
+        events = [
+            {"event_id": "phone-gps-1", "type": "location", "ts": (base + timedelta(hours=8)).isoformat(),
+             "end_ts": (base + timedelta(hours=8, minutes=20)).isoformat(), "source": "android",
+             "payload": {"place": "深圳·家", "lat": 22.54, "lon": 114.05, "source_type": "android", "provider": "gps"}},
+            {"event_id": "desktop-loc-1", "type": "location", "ts": (base + timedelta(hours=9)).isoformat(),
+             "source": "desktop", "payload": {"place": "Ukiah", "lat": 39.23725, "lon": -123.15003, "source_type": "desktop"}},
+            {"event_id": "emu-loc-1", "type": "location", "ts": (base + timedelta(hours=10)).isoformat(),
+             "source": "android", "payload": {"place": "Ukiah", "lat": 39.23725, "lon": -123.15003, "source_type": "android", "provider": "gps", "emulator": True}},
+            {"event_id": "net-loc-1", "type": "location", "ts": (base + timedelta(hours=11)).isoformat(),
+             "source": "android", "payload": {"place": "Ukiah", "lat": 39.23725, "lon": -123.15003, "source_type": "android", "provider": "network"}},
+        ]
+        st, res = self.req("POST", "/api/v1/ingest/batch", {"events": events}, self.admin)
+        self.assertEqual(st, 200, res)
+        self.assertEqual(res["accepted"], 1, res)
+        self.assertEqual(res["ignored"], 3, res)
+        # 桌面设备令牌即使伪造 source=android 也不能写入轨迹点
+        st, code_body = self.req("POST", "/api/v1/pair/codes", {}, self.admin)
+        st, dev = self.req("POST", "/api/v1/pair/redeem", {"code": code_body["code"], "device_name": "PC 测试", "source": "desktop"})
+        forged = [{"event_id": "desktop-token-loc", "type": "location", "ts": (base + timedelta(hours=12)).isoformat(),
+                   "source": "android", "payload": {"place": "Ukiah", "lat": 39.2, "lon": -123.1, "source_type": "android", "provider": "gps"}}]
+        st, res2 = self.req("POST", "/api/v1/ingest/batch", {"events": forged}, token=dev["device_token"])
+        self.assertEqual(st, 200, res2)
+        self.assertEqual(res2["accepted"], 0)
+        self.assertEqual(res2["ignored"], 1)
+        st, trace = self.req("GET", f"/api/v1/map/{day}", token=self.admin)
+        self.assertEqual(st, 200)
+        self.assertEqual([p["place"] for p in trace["points"]], ["深圳·家"])
+        st, tl = self.req("GET", f"/api/v1/timeline/{day}?refresh=1", token=self.admin)
+        self.assertEqual(st, 200)
+        self.assertEqual(tl["summary"]["first_place"], "深圳·家")
+        self.assertNotIn("Ukiah", json.dumps(tl, ensure_ascii=False))
+
     def test_04_gaps_when_missing(self):
         day = "2026-12-19"
         st, tl = self.req("GET", f"/api/v1/timeline/{day}", token=self.admin)

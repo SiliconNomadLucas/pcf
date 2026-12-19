@@ -172,19 +172,35 @@ final class Collector {
         }
     }
 
+    /** 模拟器（运行在电脑上）不采集定位，避免把电脑 VPN 出口当成手机轨迹。 */
+    static boolean isEmulator() {
+        String fp = String.valueOf(Build.FINGERPRINT).toLowerCase();
+        String model = String.valueOf(Build.MODEL).toLowerCase();
+        String product = String.valueOf(Build.PRODUCT).toLowerCase();
+        String hardware = String.valueOf(Build.HARDWARE).toLowerCase();
+        String brand = String.valueOf(Build.BRAND).toLowerCase();
+        String device = String.valueOf(Build.DEVICE).toLowerCase();
+        String manufacturer = String.valueOf(Build.MANUFACTURER).toLowerCase();
+        return fp.startsWith("generic") || fp.contains("emulator") || fp.contains("unknown")
+                || model.contains("google_sdk") || model.contains("emulator") || model.contains("android sdk built for")
+                || product.contains("sdk") || product.contains("emulator") || product.contains("simulator")
+                || hardware.contains("goldfish") || hardware.contains("ranchu") || hardware.contains("vbox")
+                || manufacturer.contains("genymotion")
+                || (brand.startsWith("generic") && device.startsWith("generic"));
+    }
+
     static JSONObject collectLocation(Context ctx) {
+        if (isEmulator()) return null;
         if (!hasLocationAccess(ctx)) return null;
         try {
             LocationManager lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
             if (lm == null) return null;
             Location best = null;
-            for (String provider : lm.getProviders(true)) {
-                try {
-                    Location loc = lm.getLastKnownLocation(provider);
-                    if (loc == null) continue;
-                    if (best == null || loc.getTime() > best.getTime()) best = loc;
-                } catch (Exception ignored) {}
-            }
+            try {
+                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    best = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+                }
+            } catch (Exception ignored) {}
             if (best == null || System.currentTimeMillis() - best.getTime() > 5L * 60L * 1000L) {
                 Location fresh = currentLocation(ctx, lm);
                 if (fresh != null && (best == null || fresh.getTime() >= best.getTime())) best = fresh;
@@ -210,6 +226,8 @@ final class Collector {
             payload.put("lon", Math.round(best.getLongitude() * 100000.0) / 100000.0);
             payload.put("minutes", 10);
             payload.put("source_type", "android");
+            payload.put("provider", "gps");
+            payload.put("emulator", false);
             JSONObject obj = new JSONObject();
             obj.put("event_id", "android-loc-" + bucketId(end));
             obj.put("type", "location");
@@ -227,21 +245,19 @@ final class Collector {
     /** When no recent last-known fix exists, request one bounded fresh fix (API 30+). */
     private static Location currentLocation(Context ctx, LocationManager lm) {
         if (Build.VERSION.SDK_INT < 30) return null;
-        for (String provider : lm.getProviders(true)) {
-            if (!LocationManager.GPS_PROVIDER.equals(provider)
-                    && !LocationManager.NETWORK_PROVIDER.equals(provider)) continue;
-            try {
-                CountDownLatch latch = new CountDownLatch(1);
-                AtomicReference<Location> result = new AtomicReference<>();
-                lm.getCurrentLocation(provider, null, ctx.getMainExecutor(), loc -> {
-                    if (loc != null) result.set(loc);
-                    latch.countDown();
-                });
-                latch.await(4, TimeUnit.SECONDS);
-                if (result.get() != null) return result.get();
-            } catch (Exception ignored) {}
+        try {
+            if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) return null;
+            CountDownLatch latch = new CountDownLatch(1);
+            AtomicReference<Location> result = new AtomicReference<>();
+            lm.getCurrentLocation(LocationManager.GPS_PROVIDER, null, ctx.getMainExecutor(), loc -> {
+                if (loc != null) result.set(loc);
+                latch.countDown();
+            });
+            latch.await(4, TimeUnit.SECONDS);
+            return result.get();
+        } catch (Exception ignored) {
+            return null;
         }
-        return null;
     }
 
     static String reversePlace(Context ctx, double lat, double lon) {

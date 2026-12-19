@@ -46,6 +46,21 @@ test('持续足迹服务：停留心跳 + 出行分段（步行/骑行/驾车）
   assert.ok(src.includes('"location"'), '事件类型应为 location');
   assert.ok(src.includes('pfc_track_v1'), '状态持久化以便服务重启续接');
   assert.ok(src.includes('FOREGROUND_SERVICE_TYPE_LOCATION'));
+  assert.ok(src.includes('LocationManager.GPS_PROVIDER'), '足迹服务只使用 GPS 定位');
+  assert.ok(!src.includes('LocationManager.NETWORK_PROVIDER'), '不得使用可能受 VPN 影响的网络定位');
+  assert.ok(src.includes('Collector.isEmulator()'), '模拟器不得启动足迹服务');
+  assert.ok(src.includes('payload.put("provider", "gps")'), '位置事件应声明 GPS provider');
+  assert.ok(src.includes('payload.put("emulator", false)'));
+});
+
+test('单点定位：模拟器不采集、只取 GPS，并把 provider/emulator 标识随事件上报', () => {
+  const src = read('android/src/cn/siliconnomad/pfc/Collector.java');
+  assert.ok(src.includes('static boolean isEmulator()'), '应提供模拟器识别');
+  assert.match(src, /if \(isEmulator\(\)\) return null;/);
+  assert.ok(src.includes('getLastKnownLocation(LocationManager.GPS_PROVIDER)'), '只读取 GPS 最近位置');
+  assert.ok(src.includes('payload.put("provider", "gps")'));
+  assert.ok(src.includes('payload.put("emulator", false)'));
+  assert.ok(!src.includes('"network"'), '不得使用网络定位');
 });
 
 test('采集页提供持续记录开关与 8 项权限体检（新增后台定位/麦克风）', () => {

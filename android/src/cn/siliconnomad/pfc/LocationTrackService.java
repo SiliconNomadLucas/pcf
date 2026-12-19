@@ -80,6 +80,7 @@ public final class LocationTrackService extends Service implements LocationListe
     }
 
     static void start(Context ctx) {
+        if (Collector.isEmulator()) return;
         Context app = ctx.getApplicationContext();
         if (app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
                 && app.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
@@ -103,6 +104,11 @@ public final class LocationTrackService extends Service implements LocationListe
     @Override
     public void onCreate() {
         super.onCreate();
+        if (Collector.isEmulator()) {
+            AppConfig.setTrackStatus(this, "模拟器不采集位置");
+            stopSelf();
+            return;
+        }
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
                 && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             stopSelf();
@@ -123,15 +129,13 @@ public final class LocationTrackService extends Service implements LocationListe
         Looper looper = thread.getLooper();
         boolean any = false;
         if (lm != null) {
-            for (String provider : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
-                try {
-                    if (!lm.isProviderEnabled(provider)) continue;
-                    long minTime = LocationManager.GPS_PROVIDER.equals(provider) ? 20_000L : 60_000L;
-                    float minDist = LocationManager.GPS_PROVIDER.equals(provider) ? 25f : 80f;
-                    lm.requestLocationUpdates(provider, minTime, minDist, this, looper);
+            // 只使用 GPS 定位：避免手机 VPN / 网络定位把出口城市误当成手机位置。
+            try {
+                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 20_000L, 25f, this, looper);
                     any = true;
-                } catch (Exception ignored) {}
-            }
+                }
+            } catch (Exception ignored) {}
         }
         if (!any) {
             running = false;
@@ -371,6 +375,8 @@ public final class LocationTrackService extends Service implements LocationListe
             payload.put("lon", round5(lon));
             payload.put("minutes", minutes);
             payload.put("source_type", "android");
+            payload.put("provider", "gps");
+            payload.put("emulator", false);
             payload.put("distance_m", Math.round(distanceM));
             if (modeLabel != null && !modeLabel.isEmpty()) payload.put("mode", modeLabel);
             if (fromLat != 0.0 || fromLon != 0.0) {
