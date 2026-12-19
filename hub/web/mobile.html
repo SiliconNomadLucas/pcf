@@ -68,7 +68,16 @@
   .digest-section li{font-size:12.5px;line-height:1.55;color:var(--ink)}
   label{display:block;font-size:12px;color:var(--slate)}
   label input,label select{display:block;width:100%;margin-top:4px}
-  code{background:var(--mist);border-radius:4px;padding:1px 4px;font-size:11px}</style>
+  code{background:var(--mist);border-radius:4px;padding:1px 4px;font-size:11px}
+  .companion-messages{display:flex;flex-direction:column;gap:7px;max-height:240px;overflow-y:auto;margin-bottom:10px}
+  .companion-msg{max-width:92%;border-radius:14px;padding:8px 11px;font-size:12.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word}
+  .companion-msg.is-ai{align-self:flex-start;background:#fff;color:var(--ink);border-bottom-left-radius:4px}
+  .companion-msg.is-user{align-self:flex-end;background:var(--blue);color:#fff;border-bottom-right-radius:4px}
+  .companion-msg.is-pending{color:var(--steel)}
+  .companion-quick{display:flex;flex-wrap:wrap;gap:6px}
+  .companion-chip{flex:none;background:#fff;border:0;color:var(--blue);font-size:12px;padding:6px 11px;font-weight:500}
+  .companion-chip:disabled{opacity:.55}
+</style>
 <link rel="stylesheet" href="./map.css" />
 </head>
 <body>
@@ -98,6 +107,11 @@
         <button class="ghost" id="deviceRefresh" style="flex:0 0 auto;padding:6px 10px;font-size:12px">刷新</button>
       </div>
       <div class="devices" id="devices"><div class="muted">读取中…</div></div>
+    </div>
+    <div class="card" id="companionCard" style="display:none">
+      <h2>数字分身</h2>
+      <div class="companion-messages" id="companionMessages"></div>
+      <div class="companion-quick" id="companionQuick"></div>
     </div>
     <div class="card">
       <div class="row" style="margin-bottom:8px">
@@ -165,7 +179,7 @@
   const $ = (id) => document.getElementById(id);
   const pad = (n) => String(n).padStart(2, '0');
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
-  const state = { token: localStorage.getItem('pfc_web_token') || '', user: localStorage.getItem('pfc_web_user') || '', devToken: localStorage.getItem('pfc_dev_token') || '', deviceId: localStorage.getItem('pfc_dev_id') || '', date: new URLSearchParams(location.search).get('date') || today(), filter: 'summary', timeline: null, autoTimer: null, refreshing: false, deviceBusy: false, map: { date: '', loading: false, error: '', data: null }, mapSeq: 0 };
+  const state = { token: localStorage.getItem('pfc_web_token') || '', user: localStorage.getItem('pfc_web_user') || '', devToken: localStorage.getItem('pfc_dev_token') || '', deviceId: localStorage.getItem('pfc_dev_id') || '', date: new URLSearchParams(location.search).get('date') || today(), filter: 'summary', timeline: null, autoTimer: null, refreshing: false, deviceBusy: false, map: { date: '', loading: false, error: '', data: null }, mapSeq: 0, companion: { loaded: false, greeting: '', choices: [], messages: [], busy: false } };
   const cacheKey = 'pfc_mobile_tl_cache_v1';
   const readCache = () => { try { return JSON.parse(localStorage.getItem(cacheKey) || '{}') || {}; } catch { return {}; } };
   const writeCache = (date, tl) => {
@@ -188,6 +202,39 @@
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data?.error?.message || `请求失败 (${r.status})`);
     return data;
+  }
+  async function loadCompanion() {
+    const card = $('companionCard');
+    if (!card || !state.token) { if (card) card.style.display = 'none'; return; }
+    try {
+      const data = await api('api/v1/web/companion');
+      state.companion.loaded = true;
+      state.companion.greeting = data.greeting || 'hi，我是Lucas的数字分身，来和我聊聊吧';
+      state.companion.choices = Array.isArray(data.choices) ? data.choices : [];
+      state.companion.messages = [{ role: 'ai', text: state.companion.greeting }];
+      card.style.display = 'block';
+      renderCompanion();
+    } catch { card.style.display = 'none'; }
+  }
+  function renderCompanion() {
+    const box = $('companionMessages'); const quick = $('companionQuick');
+    if (!box || !quick) return;
+    box.innerHTML = state.companion.messages.map(m => `<div class="companion-msg ${m.role === 'user' ? 'is-user' : 'is-ai'}${m.pending ? ' is-pending' : ''}">${esc(m.text)}</div>`).join('');
+    box.scrollTop = box.scrollHeight;
+    quick.innerHTML = state.companion.choices.map(c => `<button class="companion-chip" type="button" data-choice="${esc(c.id)}"${state.companion.busy ? ' disabled' : ''}>${esc(c.label)}</button>`).join('');
+  }
+  async function sendCompanion(choiceId) {
+    const choice = state.companion.choices.find(c => c.id === choiceId);
+    if (!choice || state.companion.busy) return;
+    state.companion.messages.push({ role: 'user', text: choice.label });
+    const pendingMsg = { role: 'ai', text: '让我看看记录…', pending: true };
+    state.companion.messages.push(pendingMsg);
+    state.companion.busy = true; renderCompanion();
+    try {
+      const res = await api('api/v1/web/companion/chat', { method: 'POST', body: JSON.stringify({ choice_id: choiceId }) });
+      pendingMsg.text = res.reply || '我这边暂时没有拿到可回复的记录。';
+    } catch { pendingMsg.text = '我这边暂时没连上，等一下再试试。'; }
+    finally { pendingMsg.pending = false; state.companion.busy = false; renderCompanion(); }
   }
   function setStatus(ok, text) {
     $('statusPill').textContent = text;
@@ -274,6 +321,7 @@
       } catch { state.token = ''; localStorage.removeItem('pfc_web_token'); }
     }
     await showLoginIfNeeded();
+    if (state.token) await loadCompanion(); else if ($('companionCard')) $('companionCard').style.display = 'none';
     $('deviceInfo').textContent = state.devToken ? `已配对 · ${state.deviceId}` : '未配对';
     await loadDaysOrDate();
     await loadDeviceStatus();
@@ -299,6 +347,9 @@
   async function doLogout() {
     try { await fetch('api/v1/web/logout', { method: 'POST', headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' }, body: '{}' }); } catch {}
     state.token = ''; state.user = ''; state.timeline = null; state.map = { date: '', loading: false, error: '', data: null };
+    state.companion = { loaded: false, greeting: '', choices: [], messages: [], busy: false };
+    if ($('companionCard')) $('companionCard').style.display = 'none';
+    if ($('companionMessages')) $('companionMessages').innerHTML = ''; if ($('companionQuick')) $('companionQuick').innerHTML = '';
     localStorage.removeItem('pfc_web_token'); localStorage.removeItem('pfc_web_user');
     $('timeline').innerHTML = '<div class="muted" style="padding:18px;text-align:center">已退出，请重新登录</div>';
     if ($('mapCard')) $('mapCard').style.display = 'none';
@@ -565,6 +616,9 @@
   });
   $('pairBtn').addEventListener('click', pair);
   $('unpairBtn').addEventListener('click', () => { state.devToken = ''; state.deviceId = ''; localStorage.removeItem('pfc_dev_token'); localStorage.removeItem('pfc_dev_id'); $('deviceInfo').textContent = '未配对'; toast('已清除配对'); });
+  $('companionQuick').addEventListener('click', (e) => {
+    const btn = e.target.closest('.companion-chip'); if (btn && !btn.disabled) sendCompanion(btn.dataset.choice);
+  });
   $('loginBtn').addEventListener('click', doLogin);
   $('logoutBtn').addEventListener('click', doLogout);
   $('loginPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });

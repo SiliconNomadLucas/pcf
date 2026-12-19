@@ -82,6 +82,32 @@ paths:
         '200': { description: '{ok, configured, usernames[], updated_at}' }
         '404': { description: not_found（账号不存在） }
         '403': { description: forbidden }
+  /api/v1/web/companion:
+    get:
+      summary: 网页端数字分身入口（登录后可用；返回固定问候语和快捷问题，不提供自由输入）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: '{owner_name, greeting, choices: [{id, label}]}'
+        '401': { description: unauthorized }
+  /api/v1/web/companion/chat:
+    post:
+      summary: 提交一个固定快捷问题，回复基于 Hub 中最近 7 天的真实记录；无数据时明确说明不知道
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [choice_id]
+              properties:
+                choice_id: { type: string, enum: [today, sleep, busy, where] }
+      responses:
+        '200': { description: '{choice_id, reply, generated_at, grounded_days}' }
+        '400': { description: invalid_choice（仅接受页面提供的快捷问题） }
+        '401': { description: unauthorized }
+        '429': { description: rate_limited }
   /api/v1/auth/me:
     get:
       summary: 当前令牌身份与权限

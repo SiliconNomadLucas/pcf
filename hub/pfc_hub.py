@@ -1632,6 +1632,159 @@ class PfcHub:
                          (now_iso(), sha256_hex(token)))
         return {"ok": True}
 
+    def web_companion_bootstrap(self) -> dict[str, Any]:
+        """网页端数字分身入口：只提供固定的快捷输入，不开放自由输入框。"""
+        return {
+            "owner_name": "Lucas",
+            "greeting": "hi，我是Lucas的数字分身，来和我聊聊吧",
+            "choices": [
+                {"id": "today", "label": "今天过得怎么样？"},
+                {"id": "sleep", "label": "最近睡得好吗？"},
+                {"id": "busy", "label": "最近都在忙什么？"},
+                {"id": "where", "label": "最近去过哪里？"},
+            ],
+        }
+
+    def _companion_recent_days(self, limit: int = 7) -> list[dict[str, Any]]:
+        today = datetime.now(local_tz()).date()
+        days: list[dict[str, Any]] = []
+        for offset in range(limit):
+            day = (today - timedelta(days=offset)).isoformat()
+            try:
+                # 聊天回复以当前事件为准：强制重建缓存，避免刚同步的数据还停留在旧缓存里。
+                tl = self.get_timeline(day, force=True)
+            except Exception:
+                continue
+            summary = tl.get("summary") or {}
+            items = tl.get("items") or []
+            has_data = bool(items) or any(int(summary.get(k) or 0) > 0 for k in (
+                "sleep_minutes", "pc_minutes", "phone_minutes", "trip_minutes", "stay_minutes",
+                "reading_minutes", "workout_minutes", "voice_count", "total_events",
+            ))
+            if not has_data:
+                continue
+            days.append({
+                "date": day,
+                "items": items,
+                "summary": summary,
+                "digest": summary.get("digest") if isinstance(summary.get("digest"), dict) else {},
+            })
+        return days
+
+    @staticmethod
+    def _companion_day_label(day: str) -> str:
+        try:
+            d = datetime.strptime(day, "%Y-%m-%d")
+        except ValueError:
+            return day
+        return f"{d.month}月{d.day}日"
+
+    def web_companion_reply(self, choice_id: Any) -> dict[str, Any]:
+        """按固定快捷问题生成基于 Hub 真实记录的回复；无数据时明确说不知道。"""
+        choice = str(choice_id or "").strip()
+        allowed = {"today", "sleep", "busy", "where"}
+        if choice not in allowed:
+            raise HttpError(400, "invalid_choice", "仅支持页面提供的快捷问题")
+        days = self._companion_recent_days(7)
+        today = datetime.now(local_tz()).date().isoformat()
+        reply = ""
+        if choice == "today":
+            cur = next((d for d in days if d["date"] == today), None)
+            if not cur:
+                reply = "今天这边还没有记录到活动，可能数据还没同步，晚点再问我一次吧。"
+            else:
+                digest = cur["digest"]
+                headline = str(digest.get("headline") or cur["summary"].get("overview") or "今天有一些活动记录").strip()
+                brief = str(digest.get("brief") or "").strip()
+                text = headline.rstrip("。")
+                if brief and brief.rstrip("。") not in text:
+                    text += "。" + brief.rstrip("。")
+                reply = f"从今天的记录看，{text}。"
+                if int(cur["summary"].get("sleep_minutes") or 0) >= 420:
+                    reply += "睡得也还算充足。"
+        elif choice == "sleep":
+            nights: list[int] = []
+            for d in days:
+                mins = int(d["summary"].get("sleep_minutes") or 0)
+                if mins <= 0:
+                    for it in d["items"]:
+                        if it.get("kind") == "sleep" and it.get("duration_minutes"):
+                            mins = int(it.get("duration_minutes") or 0)
+                            break
+                if mins > 0:
+                    nights.append(mins)
+            if not nights:
+                reply = "最近 7 天还没有同步到睡眠记录，我暂时没法判断睡得好不好，不想瞎猜。"
+            else:
+                avg = round(sum(nights) / len(nights))
+                latest = nights[0]
+                if avg >= 420:
+                    comment = "从时长看睡得挺充足的"
+                elif avg >= 360:
+                    comment = "从时长看还算够用"
+                else:
+                    comment = "从时长看有点偏少，记得早点休息"
+                reply = f"最近 7 天里有 {len(nights)} 天记录到睡眠，平均约 {fmt_minutes(avg)}，最近一次约 {fmt_minutes(latest)}，{comment}。"
+        elif choice == "busy":
+            parts: list[str] = []
+            for d in days:
+                digest = d["digest"]
+                brief = str(digest.get("brief") or "").strip()
+                if not brief:
+                    headline = str(digest.get("headline") or "").strip()
+                    if headline and "暂无事件" not in headline:
+                        brief = headline
+                if brief:
+                    parts.append(f"{self._companion_day_label(d['date'])}，{brief.rstrip('。')}")
+                if len(parts) >= 3:
+                    break
+            if not parts:
+                reply = "最近 7 天还没有同步到足够的活动记录，我这边暂时说不上来你在忙什么，不想瞎猜。"
+            else:
+                reply = "最近几天我这边记录到的是：" + "；".join(parts) + "。"
+        else:  # where
+            places: list[tuple[str, str]] = []
+            seen: set[str] = set()
+            trip_total = 0
+            any_location = False
+            for d in days:
+                summary = d["summary"]
+                sources = summary.get("sources") if isinstance(summary.get("sources"), dict) else {}
+                if sources.get("location") in ("ok", "partial", "stale"):
+                    any_location = True
+                trip_total += int(summary.get("trip_minutes") or 0)
+                for p in (summary.get("places_visited") or []):
+                    name = str(p or "").strip()
+                    if not name or name in seen:
+                        continue
+                    if name in ("路上", "移动中", "未知地点"):
+                        continue
+                    seen.add(name)
+                    any_location = True
+                    places.append((name, d["date"]))
+            if not places:
+                if any_location:
+                    reply = "最近 7 天没有记录到明确的地点，位置数据可能还不够完整。"
+                else:
+                    reply = "最近 7 天还没有同步到位置记录，我没法确定去了哪里，不想乱猜。"
+            else:
+                home_words = ("家", "住处", "宿舍", "酒店")
+                non_home = [(p, d) for p, d in places if not any(w in p for w in home_words)]
+                picked = non_home if non_home else places
+                shown = "、".join(f"{p}（{self._companion_day_label(d)}）" for p, d in picked[:6])
+                if non_home:
+                    reply = f"最近 7 天记录到的地点有：{shown}。"
+                else:
+                    reply = f"最近 7 天记录里主要在家附近活动（{shown}），没有明显外出的地点。"
+                if trip_total > 0:
+                    reply += f"外出和通勤累计约 {fmt_minutes(trip_total)}。"
+        return {
+            "choice_id": choice,
+            "reply": clean_text(reply, 500),
+            "generated_at": now_iso(),
+            "grounded_days": len(days),
+        }
+
     def demo_session(self, client_ip: str) -> dict[str, Any]:
         if not self.demo_mode:
             raise HttpError(403, "forbidden", "demo session disabled")
@@ -4661,6 +4814,9 @@ class HubHandler(BaseHTTPRequestHandler):
                 return self._json(200, {"api_version": API_VERSION, "contract": "v0"})
             if path == "/api/v1/web/auth":
                 return self._json(200, {"configured": self.hub.web_auth_status()["configured"]})
+            if path == "/api/v1/web/companion":
+                self._auth()
+                return self._json(200, self.hub.web_companion_bootstrap())
             if path == "/api/v1/auth/me":
                 return self._json(200, {"auth": self._auth(allow_agent=True)})
             if path == "/api/v1/status":
@@ -4765,6 +4921,11 @@ class HubHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/web/logout":
                 self._auth()
                 return self._json(200, self.hub.web_logout(self._bearer()))
+            if path == "/api/v1/web/companion/chat":
+                auth = self._auth()
+                actor = str(auth.get("username") or auth.get("device_id") or auth.get("role") or "web")
+                self.hub.check_rate("companion:" + actor, 60)
+                return self._json(200, self.hub.web_companion_reply(body.get("choice_id")))
             if path == "/api/v1/pair/codes":
                 auth = self._auth(write=True)
                 self._require_owner(auth, "生成配对码仅允许 admin 或已配对的 Obsidian 插件设备令牌")

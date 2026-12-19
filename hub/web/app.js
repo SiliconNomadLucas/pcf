@@ -11,6 +11,7 @@
     autoTimer: null,
     map: { date: '', loading: false, error: '', data: null },
     mapSeq: 0,
+    companion: { loaded: false, greeting: '', choices: [], messages: [], busy: false },
   };
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -89,6 +90,60 @@
       $('loginPass').value = '';
       $('setupPanel').classList.add('hidden'); showError(''); await start();
     } catch (e) { showError('登录失败：' + e.message); }
+  }
+
+  async function loadCompanion() {
+    const panel = $('companionPanel');
+    if (!panel || !state.token) return;
+    try {
+      const data = await api('api/v1/web/companion');
+      state.companion.loaded = true;
+      state.companion.greeting = data.greeting || 'hi，我是Lucas的数字分身，来和我聊聊吧';
+      state.companion.choices = Array.isArray(data.choices) ? data.choices : [];
+      state.companion.messages = [{ role: 'ai', text: state.companion.greeting }];
+      panel.classList.remove('hidden');
+      renderCompanion();
+    } catch { panel.classList.add('hidden'); }
+  }
+
+  function renderCompanion() {
+    const box = $('companionMessages');
+    const quick = $('companionQuick');
+    if (!box || !quick) return;
+    const pending = state.companion.busy;
+    box.innerHTML = state.companion.messages.map((m) => (
+      `<div class="companion-msg ${m.role === 'user' ? 'is-user' : 'is-ai'}${m.pending ? ' is-pending' : ''}">${esc(m.text)}</div>`
+    )).join('');
+    box.scrollTop = box.scrollHeight;
+    quick.innerHTML = state.companion.choices.map((c) => (
+      `<button class="companion-chip" type="button" data-choice="${esc(c.id)}"${pending ? ' disabled' : ''}>${esc(c.label)}</button>`
+    )).join('');
+  }
+
+  async function sendCompanion(choiceId) {
+    const choice = state.companion.choices.find((c) => c.id === choiceId);
+    if (!choice || state.companion.busy) return;
+    state.companion.messages.push({ role: 'user', text: choice.label });
+    const pendingMsg = { role: 'ai', text: '让我看看记录…', pending: true };
+    state.companion.messages.push(pendingMsg);
+    state.companion.busy = true;
+    renderCompanion();
+    try {
+      const res = await api('api/v1/web/companion/chat', { method: 'POST', body: JSON.stringify({ choice_id: choiceId }) });
+      pendingMsg.text = res.reply || '我这边暂时没有拿到可回复的记录。';
+      pendingMsg.pending = false;
+    } catch (e) {
+      if (e.status === 401) {
+        state.token = ''; localStorage.removeItem('pfc_token');
+        $('companionPanel')?.classList.add('hidden');
+        $('setupPanel')?.classList.remove('hidden');
+      }
+      pendingMsg.text = '我这边暂时没连上，等一下再试试。';
+      pendingMsg.pending = false;
+    } finally {
+      state.companion.busy = false;
+      renderCompanion();
+    }
   }
 
   async function loadDays() {
@@ -529,6 +584,10 @@
       syncFilterChips();
       if (state.timeline) renderTimeline();
     });
+    $('companionQuick')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.companion-chip');
+      if (btn && !btn.disabled) sendCompanion(btn.dataset.choice);
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible' || !state.timeline) return;
       if (state.date === todayStr() && new Date(state.timeline.next_refresh_at).getTime() <= Date.now() + 3000) {
@@ -539,7 +598,8 @@
 
   async function start() {
     const authOk = await ensureAuth();
-    if (!authOk) return;
+    if (!authOk) { $('companionPanel')?.classList.add('hidden'); return; }
+    void loadCompanion();
     const days = await loadDays();
     const params = new URLSearchParams(location.search);
     const queryDate = params.get('date');
