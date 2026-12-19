@@ -1,0 +1,52 @@
+/* PFC 网页端轨迹地图（桌面 + 移动共用）：浅灰底图、极简白色卡片、与主站碳基足迹一致 */
+.map-card {
+  background: #fff;
+  border: 1px solid var(--line, #d6d6d6);
+  border-radius: var(--radius, 16px);
+  padding: 18px 20px 15px;
+  margin-bottom: 20px;
+}
+.pfc-map__head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-bottom: 9px; }
+.pfc-map__head-text { min-width: 0; }
+.pfc-map__title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pfc-map__title { margin: 0; font-size: 16px; font-weight: 600; color: var(--ink, #1d1d1f); letter-spacing: -0.01em; }
+.pfc-map__badge { font-size: 11px; line-height: 1.4; border-radius: 980px; padding: 2px 9px; border: 1px solid rgba(6, 102, 204, 0.35); color: var(--blue, #06c); background: rgba(6, 102, 204, 0.07); }
+.pfc-map__sub { font-size: 12px; line-height: 1.45; color: var(--slate, #707070); margin-top: 3px; }
+.pfc-map__privacy { font-size: 10.5px; color: var(--steel, #86868b); }
+.pfc-map__map { position: relative; }
+.pfc-map__stage { position: relative; width: 100%; aspect-ratio: 640 / 300; overflow: hidden; border: 1px solid var(--line, #d6d6d6); border-radius: 12px; background: var(--mist, #f5f5f7); cursor: grab; touch-action: none; user-select: none; }
+.pfc-map__stage.is-dragging { cursor: grabbing; }
+.pfc-map__stage:focus-visible { outline: 2px solid rgba(6, 102, 204, 0.45); outline-offset: 2px; }
+.pfc-map__tiles { position: absolute; inset: 0; pointer-events: none; }
+.pfc-map__tile { position: absolute; display: block; max-width: none; border: 0; border-radius: 0; user-select: none; pointer-events: none; }
+.pfc-map__tile.is-failed { display: none; }
+.pfc-map__canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.pfc-map__path-halo { fill: none; stroke: #fff; stroke-width: 5.4; stroke-linecap: round; stroke-linejoin: round; opacity: 0.88; }
+.pfc-map__path { fill: none; stroke: var(--blue, #06c); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; opacity: 0.95; }
+.pfc-map__stop { fill: var(--blue, #06c); stroke: #fff; stroke-width: 1.5; opacity: 0.9; }
+.pfc-map__scale-line { stroke: var(--slate, #707070); stroke-width: 1.2; }
+.pfc-map__scale-text { fill: var(--slate, #707070); font-size: 9.5px; text-anchor: middle; paint-order: stroke; stroke: #fff; stroke-width: 2.5px; }
+.pfc-map__marker { position: absolute; z-index: 3; display: grid; place-items: center; width: 24px; height: 24px; margin: 0; padding: 0; border: 2px solid #fff; border-radius: 50%; color: #fff; font-size: 10px; font-weight: 700; line-height: 1; cursor: pointer; transform: translate(-50%, -50%); box-shadow: 0 0 0 3px rgba(6, 102, 204, 0.14), 0 1px 3px rgba(0, 0, 0, 0.25); }
+.pfc-map__marker:hover { transform: translate(-50%, -50%) scale(1.14); }
+.pfc-map__marker--start { background: var(--green, #1d7a3a); box-shadow: 0 0 0 3px rgba(29, 122, 58, 0.18), 0 1px 3px rgba(0, 0, 0, 0.25); }
+.pfc-map__marker--end { background: var(--orange, #b25000); box-shadow: 0 0 0 3px rgba(178, 80, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.25); }
+.pfc-map__marker--both { width: 34px; border-radius: 999px; background: var(--green, #1d7a3a); font-size: 9px; }
+.pfc-map__controls { position: absolute; top: 10px; right: 10px; z-index: 4; display: flex; align-items: center; gap: 4px; }
+.pfc-map__control { min-width: 28px; height: 28px; padding: 0 7px; border: 1px solid var(--line, #d6d6d6); border-radius: 8px; background: rgba(255, 255, 255, 0.96); color: var(--ink, #1d1d1f); font-size: 13px; font-weight: 600; line-height: 1; cursor: pointer; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1); }
+.pfc-map__control:hover { border-color: var(--blue, #06c); color: var(--blue, #06c); }
+.pfc-map__control--fit { font-size: 10.5px; font-weight: 500; }
+.pfc-map__popup { position: absolute; z-index: 5; max-width: 220px; padding: 5px 8px; border: 1px solid var(--line, #d6d6d6); border-radius: 7px; background: #fff; color: var(--ink, #1d1d1f); font-size: 10.5px; line-height: 1.35; white-space: nowrap; pointer-events: none; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); transform: translate(-50%, var(--popup-shift, calc(-100% - 10px))); }
+.pfc-map__empty { border: 1px dashed var(--line, #d6d6d6); border-radius: 10px; padding: 22px 12px; text-align: center; color: var(--slate, #707070); font-size: 12px; background: var(--mist, #f5f5f7); }
+.pfc-map__skeleton { height: 160px; border-radius: 10px; background: linear-gradient(90deg, #f0f0f2 25%, #fafafa 37%, #f0f0f2 63%); background-size: 400% 100%; animation: pfc-map-shimmer 1.3s infinite; }
+@keyframes pfc-map-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+.pfc-map__foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 7px; font-size: 10px; color: var(--steel, #86868b); }
+.pfc-map__tile-note { display: none; color: var(--orange, #b25000); }
+.pfc-map__tile-note.is-visible { display: inline; }
+
+@media (max-width: 720px) {
+  .map-card { padding: 14px 14px 12px; margin-bottom: 12px; }
+  .pfc-map__title { font-size: 15px; }
+  .pfc-map__control { min-width: 30px; height: 30px; }
+  .pfc-map__marker { width: 26px; height: 26px; }
+  .pfc-map__marker--both { width: 36px; }
+}

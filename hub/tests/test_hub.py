@@ -370,8 +370,22 @@ class HubApiTests(unittest.TestCase):
         self.assertIn("api/v1/health", app_js)
         self.assertIn("api/v1/health", mobile)
         self.assertIn('href="./styles.css"', index)
+        self.assertIn('href="./map.css"', index)
+        self.assertIn('src="./map.js"', index)
         self.assertIn('src="./app.js"', index)
         self.assertNotIn('src="/app.js"', index)
+        self.assertIn('href="./map.css"', mobile)
+        self.assertIn('src="./map.js"', mobile)
+        self.assertIn("api/v1/map/", app_js)
+        self.assertIn("api/v1/map/", mobile)
+        self.assertIn("PfcTraceMap.render", app_js)
+        map_js = (root / "map.js").read_text(encoding="utf-8")
+        self.assertIn("World_Light_Gray_Base", map_js)
+        self.assertIn("fitViewport", map_js)
+        for path in ("/map.js", "/map.css"):
+            with urllib.request.urlopen(self.base + path, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("javascript" if path.endswith(".js") else "text/css", resp.headers.get("Content-Type", ""))
 
     def test_11_backup_restore_and_retention(self):
         st, backup = self.req("POST", "/api/v1/backup", {}, self.admin)

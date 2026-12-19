@@ -3664,7 +3664,7 @@ class HubHandler(BaseHTTPRequestHandler):
                 return self._serve_static("index.html")
             if path == "/m" or path == "/mobile.html":
                 return self._serve_static("mobile.html")
-            if path in ("/app.js", "/styles.css"):
+            if path in ("/app.js", "/styles.css", "/map.js", "/map.css"):
                 return self._serve_static(path[1:])
             if path == "/api/v1/health":
                 return self._json(200, self.hub.health())

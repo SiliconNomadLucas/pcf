@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#ffffff" />
   <title>PFC · 我的一天与行程时间轴</title>
   <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./map.css" />
 </head>
 <body>
   <div class="app-shell" id="app">
@@ -65,6 +66,8 @@
           <div class="summary-card skeleton"></div>
           <div class="summary-card skeleton"></div>
         </div>
+
+        <section class="map-card" id="mapBox" aria-label="地图与轨迹"></section>
 
         <div class="section-head">
           <div>
@@ -129,6 +132,7 @@
       <span id="apiBaseText"></span>
     </footer>
   </div>
+  <script src="./map.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

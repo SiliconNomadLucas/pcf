@@ -50,6 +50,7 @@
   label{display:block;font-size:12px;color:var(--slate)}
   label input,label select{display:block;width:100%;margin-top:4px}
   code{background:var(--mist);border-radius:4px;padding:1px 4px;font-size:11px}</style>
+<link rel="stylesheet" href="./map.css" />
 </head>
 <body>
 <header>
@@ -86,6 +87,9 @@
         <button class="ghost" id="nextDay" style="flex:0 0 38px">›</button>
       </div>
       <div class="stats" id="stats"></div>
+    </div>
+    <div class="card" id="mapCard" style="display:none;padding:14px 14px 12px">
+      <div id="mapBox"></div>
     </div>
     <div class="card">
       <div class="row" style="margin-bottom:6px"><div><h2 style="margin:0">时间轴</h2><div class="muted" id="tlMeta">—</div></div><button class="ghost" id="refreshBtn" style="flex:0 0 auto;padding:6px 10px;font-size:12px">刷新</button></div>
@@ -128,12 +132,13 @@
   <button data-tab="sync">上报 / 配对</button>
   <button data-tab="about">说明</button>
 </nav>
+<script src="./map.js"></script>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
   const pad = (n) => String(n).padStart(2, '0');
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
-  const state = { token: localStorage.getItem('pfc_web_token') || '', user: localStorage.getItem('pfc_web_user') || '', devToken: localStorage.getItem('pfc_dev_token') || '', deviceId: localStorage.getItem('pfc_dev_id') || '', date: new URLSearchParams(location.search).get('date') || today(), timeline: null, autoTimer: null, refreshing: false, deviceBusy: false };
+  const state = { token: localStorage.getItem('pfc_web_token') || '', user: localStorage.getItem('pfc_web_user') || '', devToken: localStorage.getItem('pfc_dev_token') || '', deviceId: localStorage.getItem('pfc_dev_id') || '', date: new URLSearchParams(location.search).get('date') || today(), timeline: null, autoTimer: null, refreshing: false, deviceBusy: false, map: { date: '', loading: false, error: '', data: null }, mapSeq: 0 };
   const cacheKey = 'pfc_mobile_tl_cache_v1';
   const readCache = () => { try { return JSON.parse(localStorage.getItem(cacheKey) || '{}') || {}; } catch { return {}; } };
   const writeCache = (date, tl) => {
@@ -145,7 +150,7 @@
   };
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const toast = (msg) => { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t._timer); t._timer = setTimeout(() => t.style.display = 'none', 2200); };
-  const hhmm = (iso) => { const d = new Date(iso); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const hhmm = (iso) => { if (!iso) return '--:--'; const d = new Date(iso); if (Number.isNaN(d.getTime())) return '--:--'; return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const dur = (m) => m == null ? '无数据' : m < 60 ? `${Math.round(m)} 分钟` : `${Math.floor(m/60)} 小时${Math.round(m%60) ? ` ${Math.round(m%60)} 分` : ''}`;
   const shift = (s, delta) => { const [y,m,d] = s.split('-').map(Number); const dt = new Date(y, m-1, d + delta); return `${dt.getFullYear()}-${pad(dt.getMonth()+1)}-${pad(dt.getDate())}`; };
 
@@ -267,14 +272,17 @@
   }
   async function doLogout() {
     try { await fetch('api/v1/web/logout', { method: 'POST', headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' }, body: '{}' }); } catch {}
-    state.token = ''; state.user = ''; state.timeline = null;
+    state.token = ''; state.user = ''; state.timeline = null; state.map = { date: '', loading: false, error: '', data: null };
     localStorage.removeItem('pfc_web_token'); localStorage.removeItem('pfc_web_user');
     $('timeline').innerHTML = '<div class="muted" style="padding:18px;text-align:center">已退出，请重新登录</div>';
+    if ($('mapCard')) $('mapCard').style.display = 'none';
+    if ($('mapBox')) $('mapBox').innerHTML = '';
     $('stats').innerHTML = ''; $('dateLabel').textContent = '—'; $('genLabel').textContent = '—'; $('tlMeta').textContent = '—'; $('tlBrief').style.display = 'none';
     await init();
   }
   async function loadDaysOrDate() {
     if (!state.token) {
+      if ($('mapCard')) $('mapCard').style.display = 'none';
       $('timeline').innerHTML = '<div class="muted" style="padding:18px;text-align:center">登录后查看当天时间轴</div>';
       return;
     }
@@ -301,6 +309,7 @@
     state.refreshing = true;
     const requestedDate = state.date;
     try {
+      void loadMap(requestedDate);
       const tl = await api(`api/v1/timeline/${requestedDate}${force ? '?refresh=1' : ''}`);
       if (state.date !== requestedDate) return;
       state.timeline = tl; writeCache(requestedDate, tl); render(); scheduleAutoRefresh();
@@ -350,6 +359,39 @@
       if (i.confidence === 'low') summary += `${summary ? ' · ' : ''}待确认`;
       return `<div class="item ${esc(i.kind)}"><div class="time">${hhmm(i.start)}<br>${i.end && i.end !== i.start ? hhmm(i.end) : ''}</div><div><div class="dot"></div></div><div><div class="title">${title}</div><div class="summary">${esc(summary)}</div></div></div>`;
     }).join('') : '<div class="muted" style="padding:18px;text-align:center">当天暂无事件</div>';
+    renderMap();
+  }
+  function renderMap() {
+    const card = $('mapCard'), host = $('mapBox');
+    if (!card || !host || !window.PfcTraceMap) return;
+    if (!state.token) { card.style.display = 'none'; host.innerHTML = ''; return; }
+    card.style.display = 'block';
+    const m = state.map || {};
+    window.PfcTraceMap.render(host, {
+      date: m.date || state.date,
+      loading: !!m.loading,
+      error: m.error || '',
+      data: m.data,
+      privacy: false,
+      hhmm,
+    });
+  }
+  async function loadMap(date) {
+    const seq = ++state.mapSeq;
+    state.map = { date, loading: true, error: '', data: null };
+    renderMap();
+    try {
+      const raw = await api(`api/v1/map/${date}`);
+      if (seq !== state.mapSeq || state.date !== date) return;
+      const points = Array.isArray(raw?.points) ? raw.points : [];
+      const stats = Object.assign({ distance_m: 0, first_place: '', last_place: '', start: null, end: null }, raw?.stats || {}, { points: points.length });
+      if (!points.length) stats.distance_m = 0;
+      state.map = { date, loading: false, error: '', data: { date, points, stats } };
+    } catch (e) {
+      if (seq !== state.mapSeq || state.date !== date) return;
+      state.map = { date, loading: false, error: e.message || '加载失败', data: null };
+    }
+    renderMap();
   }
   async function pair() {
     const code = $('pairCode').value.trim();

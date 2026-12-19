@@ -10,6 +10,8 @@
     brief: null,
     refreshing: false,
     autoTimer: null,
+    map: { date: '', loading: false, error: '', data: null },
+    mapSeq: 0,
   };
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -110,6 +112,7 @@
       state.brief = null;
       localStorage.setItem('pfc_last_date', date);
       updateDateBar();
+      void loadMap(date);
       const tl = await api(`api/v1/timeline/${date}${force ? '?refresh=1' : ''}`);
       state.timeline = tl;
       renderAll();
@@ -147,12 +150,46 @@
     $('privacyBtn').classList.toggle('active', state.privacy);
     $('privacyBtn').textContent = state.privacy ? '隐私模式 · 开' : '隐私模式';
     renderSummary();
+    renderMap();
     renderTimeline();
     renderFacts();
     renderSources();
     renderGaps();
     renderHistory();
     renderBrief();
+  }
+
+  function renderMap() {
+    const host = $('mapBox');
+    if (!host || !window.PfcTraceMap) return;
+    if (!state.token) { host.innerHTML = ''; return; }
+    const m = state.map || {};
+    window.PfcTraceMap.render(host, {
+      date: m.date || state.date,
+      loading: !!m.loading,
+      error: m.error || '',
+      data: m.data,
+      privacy: state.privacy,
+      hhmm,
+    });
+  }
+
+  async function loadMap(date) {
+    const seq = ++state.mapSeq;
+    state.map = { date, loading: true, error: '', data: null };
+    renderMap();
+    try {
+      const raw = await api(`api/v1/map/${date}`);
+      if (seq !== state.mapSeq || state.date !== date) return;
+      const points = Array.isArray(raw?.points) ? raw.points : [];
+      const stats = Object.assign({ distance_m: 0, first_place: '', last_place: '', start: null, end: null }, raw?.stats || {}, { points: points.length });
+      if (!points.length) stats.distance_m = 0;
+      state.map = { date, loading: false, error: '', data: { date, points, stats } };
+    } catch (e) {
+      if (seq !== state.mapSeq || state.date !== date) return;
+      state.map = { date, loading: false, error: e.message || '加载失败', data: null };
+    }
+    renderMap();
   }
 
   function srcDot(source) {
