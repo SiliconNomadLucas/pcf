@@ -44,7 +44,7 @@ const forbidden = [/require\(["'](?:node:)?(?:fs|http|https|net|child_process|dg
 const hit = forbidden.filter((re) => re.test(mainText)).map(String);
 check('dist/main.js 无文件系统/网络模块与浏览器网络 API', hit.length === 0, hit.join(','));
 const urlHits = [...new Set(mainText.match(/https?:\/\/[^\s"'<>)\\]*/gi) ?? [])];
-const allowedUrl = /^https?:\/\/(?:(?:127\.0\.0\.1|localhost)(?::\d+)?(?:[/?#]|$)|api\.openai\.com\/v1|your-hub\/pfc|docs\.obsidian\.md|www\.w3\.org\/2000\/svg\/?)/i;
+const allowedUrl = /^https?:\/\/(?:(?:127\.0\.0\.1|localhost)(?::\d+)?(?:[/?#]|$)|api\.openai\.com\/v1|your-hub\/pfc|docs\.obsidian\.md|www\.w3\.org\/2000\/svg\/?|server\.arcgisonline\.com(?:[/?#]|$))/i;
 const unexpectedUrls = urlHits.filter((u) => !allowedUrl.test(u) && u !== 'http://' && u !== 'https://');
 check('无硬编码生产 Hub/密钥地址（仅保留本地默认值与用户配置示例）', unexpectedUrls.length === 0 && !/siliconnomad\.cn/i.test(mainText), unexpectedUrls.slice(0, 5).join(', '));
 
@@ -54,6 +54,7 @@ check('构建产物保留可用的 URL 默认值与校验提示（未被 hxxp �
 const stylesText = distStyles.toString('utf8');
 check('styles.css 使用 Obsidian 主题变量、无硬编码十六进制颜色', /var\(--interactive-accent\)|var\(--background-primary\)|var\(--text-normal\)|var\(--pfc-accent/.test(stylesText) && !/#[0-9a-fA-F]{3,8}\b/.test(stylesText));
 check('styles.css 包含移动端适配媒体查询', /@media\s*\(max-width:\s*640px\)/.test(stylesText));
+check('地图起终点标记样式作用域高于 Obsidian 按钮默认样式', /\.pfc-map__stage\s+\.pfc-map__marker--start/.test(stylesText) && /\.pfc-map__stage\s+\.pfc-map__marker--end/.test(stylesText));
 
 console.log('\n产物哈希：');
 for (const rel of ['dist/main.js', 'main.js', 'dist/manifest.json', 'dist/styles.css']) {

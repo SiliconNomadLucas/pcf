@@ -34,6 +34,51 @@ test('map-trace：等比投影、累计距离、比例尺与单点居中', () =>
   assert.equal(map.projectTrace([], 640, 300).points.length, 0);
 });
 
+test('map-trace：地图视野自动适配当天活动范围并刚好纳入全部轨迹点', () => {
+  const fitted = map.fitMapViewport(POINTS, 640, 300, 36);
+  assert.ok(fitted && fitted.zoom > 2 && fitted.zoom < 18);
+  const screen = map.projectPointsToScreen(POINTS, fitted);
+  assert.equal(screen.length, 3);
+  for (const pt of screen) {
+    assert.ok(pt.x >= 36 - 0.5 && pt.x <= 640 - 36 + 0.5, `x=${pt.x}`);
+    assert.ok(pt.y >= 36 - 0.5 && pt.y <= 300 - 36 + 0.5, `y=${pt.y}`);
+  }
+  const xs = screen.map((p) => p.x);
+  const ys = screen.map((p) => p.y);
+  const touchesWidth = Math.min(...xs) - 36 < 0.5 || 640 - 36 - Math.max(...xs) < 0.5;
+  const touchesHeight = Math.min(...ys) - 36 < 0.5 || 300 - 36 - Math.max(...ys) < 0.5;
+  assert.ok(touchesWidth || touchesHeight, '轨迹应至少贴合一个方向的内边距，而不是缩成一团');
+
+  const wide = map.fitMapViewport(
+    [
+      { lat: 22.54, lon: 114.05, ts: '', end_ts: '', place: '', source: '' },
+      { lat: 39.9, lon: 116.4, ts: '', end_ts: '', place: '', source: '' },
+    ],
+    640,
+    300,
+    36,
+  );
+  assert.ok(wide && wide.zoom < fitted.zoom, '活动范围更大时应自动缩小比例');
+
+  const single = map.fitMapViewport([POINTS[0]], 640, 300, 36);
+  assert.ok(single);
+  assert.equal(single.zoom, 15);
+  assert.equal(map.fitMapViewport([], 640, 300), null);
+
+  const tiles = map.tilesForViewport(fitted, 64);
+  assert.ok(tiles.length > 0 && tiles.length <= 64);
+  assert.ok(tiles.every((t) => t.size > 128 && t.size < 512), '瓦片应随连续缩放级别缩放');
+  assert.ok(Math.min(...tiles.map((t) => t.left)) <= 0.5, '底图瓦片应覆盖画布左缘');
+  assert.ok(Math.max(...tiles.map((t) => t.left + t.size)) >= 640 - 0.5, '底图瓦片应覆盖画布右缘');
+  const bar = map.scaleBarFor(fitted);
+  assert.ok(bar && bar.px > 0 && bar.px <= 110);
+
+  const zoomed = map.zoomViewport(fitted, 1);
+  assert.equal(zoomed.zoom, fitted.zoom + 1);
+  const panned = map.panViewport(fitted, 40, 0);
+  assert.ok(panned.centerX < fitted.centerX, '内容向右拖动时视野中心应向西移动');
+});
+
 function timelinePayload(date) {
   return {
     date,
@@ -94,22 +139,60 @@ test('时间轴地图：显示轨迹、点位数与起终点，隐私模式隐�
     assert.match(box.textContent, /地图与轨迹/);
     assert.match(box.textContent, /3 个点 · 1\.6 km/);
     assert.match(box.textContent, /家 → 公司/);
+    const stage = box.querySelector('.pfc-map__stage');
+    assert.ok(stage, '应渲染真实底图地图舞台');
+    assert.match(stage.getAttribute('aria-label'), /当天位置轨迹地图/);
+    const baseTiles = box.querySelectorAll('img.pfc-map__tile--base');
+    const labelTiles = box.querySelectorAll('img.pfc-map__tile--labels');
+    assert.ok(baseTiles.length > 0, '应加载 Esri 浅灰底图瓦片');
+    assert.ok(labelTiles.length > 0, '应叠加地名标注瓦片');
+    assert.equal(baseTiles.length, labelTiles.length);
+    assert.match(baseTiles[0].getAttribute('src'), /^https:\/\/server\.arcgisonline\.com\/.*World_Light_Gray_Base\/MapServer\/tile\/\d+\/\d+\/\d+$/);
+    assert.match(labelTiles[0].getAttribute('src'), /World_Light_Gray_Reference\/MapServer\/tile/);
+    assert.equal(stage.dataset.tileCount, String(baseTiles.length));
+    const fitZoom = Number(stage.dataset.zoom);
+    assert.ok(Number.isFinite(fitZoom) && fitZoom > 2 && fitZoom < 18);
+    assert.match(box.textContent, /Esri 浅灰底图 · 按当天活动范围自动缩放/);
+
     const svg = box.querySelector('svg.pfc-map__canvas');
-    assert.ok(svg, '应渲染轨迹 SVG');
+    assert.ok(svg, '应渲染轨迹叠加层 SVG');
     const poly = svg.querySelector('polyline.pfc-map__path');
     assert.ok(poly, '应渲染轨迹折线');
+    assert.ok(svg.querySelector('polyline.pfc-map__path-halo'), '轨迹应有白色描边提高底图上可读性');
     assert.equal(poly.getAttribute('points').trim().split(/\s+/).length, 3);
-    assert.equal(svg.querySelectorAll('circle.pfc-map__dot').length, 2, '起终点各一个标记');
+    const startMarker = box.querySelector('.pfc-map__marker--start');
+    const endMarker = box.querySelector('.pfc-map__marker--end');
+    assert.ok(startMarker && endMarker, '起终点各一个圆形标记');
+    assert.match(startMarker.getAttribute('aria-label'), /起点 · 家 · 08:00/);
+    assert.match(endMarker.getAttribute('aria-label'), /终点 · 公司 · 18:00/);
+    click(startMarker, env.win);
+    assert.match(box.textContent, /起点 · 家 · 08:00/);
+    click(startMarker, env.win);
+    assert.equal(box.querySelector('.pfc-map__popup'), null, '再次点击标记应关闭气泡');
+
+    click(box.querySelector('[data-action="map-zoom-in"]'), env.win);
+    await flush(1);
+    assert.equal(Number(stage.dataset.zoom), fitZoom + 1);
+    click(box.querySelector('[data-action="map-fit"]'), env.win);
+    await flush(1);
+    assert.equal(Number(stage.dataset.zoom), fitZoom);
+    const centerBefore = stage.dataset.center;
+    stage.dispatchEvent(new env.win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await flush(1);
+    assert.notEqual(stage.dataset.center, centerBefore);
+    click(box.querySelector('[data-action="map-fit"]'), env.win);
+    await flush(1);
+    assert.equal(stage.dataset.center, centerBefore);
 
     click(view.contentEl.querySelector('[data-action="tl-privacy"]'), env.win);
     await flush(2);
-    assert.equal(box.querySelector('svg'), null, '隐私模式不应渲染轨迹');
+    assert.equal(box.querySelector('.pfc-map__stage'), null, '隐私模式不应渲染轨迹和底图');
     assert.match(box.textContent, /隐私模式下已隐藏轨迹/);
     assert.match(box.textContent, /地图与轨迹/);
 
     click(view.contentEl.querySelector('[data-action="tl-privacy"]'), env.win);
     await flush(2);
-    assert.ok(box.querySelector('svg'), '关闭隐私模式后恢复轨迹');
+    assert.ok(box.querySelector('.pfc-map__stage'), '关闭隐私模式后恢复轨迹地图');
   } finally {
     globalThis.fetch = originalFetch;
     if (view) await view.onClose();
