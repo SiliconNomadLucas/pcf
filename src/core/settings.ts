@@ -158,7 +158,11 @@ export interface PfcSettings {
   aiApiKey: string;
   aiModelFast: string;
   aiModelSmart: string;
-  /** 推理强度（reasoning_effort）；默认不发送，兼容不支持该参数的 OpenAI 兼容服务。 */
+  /** 快速模型推理强度（reasoning_effort）；默认不发送，兼容不支持该参数的服务。 */
+  aiReasoningEffortFast: AiReasoningEffort;
+  /** 智能模型推理强度（reasoning_effort）；默认不发送。 */
+  aiReasoningEffortSmart: AiReasoningEffort;
+  /** @deprecated 旧版全局推理强度；仅用于迁移到快速/智能模型独立设置，新逻辑不再读取。 */
   aiReasoningEffort: AiReasoningEffort;
   aiDailyBudget: number;
   /** AI 预算计数（按本地日期重置；仅计真实网络调用，缓存命中不计）。 */
@@ -435,6 +439,8 @@ export const DEFAULT_SETTINGS: PfcSettings = {
   aiApiKey: '',
   aiModelFast: 'gpt-4o-mini',
   aiModelSmart: 'gpt-4o',
+  aiReasoningEffortFast: 'default',
+  aiReasoningEffortSmart: 'default',
   aiReasoningEffort: 'default',
   aiDailyBudget: 20,
   aiUsageDate: '',
@@ -609,10 +615,28 @@ export function normalizeSettings(raw: unknown): PfcSettings {
     aiApiKey: typeof src.aiApiKey === 'string' ? src.aiApiKey.trim() : DEFAULT_SETTINGS.aiApiKey,
     aiModelFast: typeof src.aiModelFast === 'string' && src.aiModelFast.trim() ? src.aiModelFast.trim() : DEFAULT_SETTINGS.aiModelFast,
     aiModelSmart: typeof src.aiModelSmart === 'string' && src.aiModelSmart.trim() ? src.aiModelSmart.trim() : DEFAULT_SETTINGS.aiModelSmart,
+    aiReasoningEffortFast: (() => {
+      const raw = typeof src.aiReasoningEffortFast === 'string' && (AI_REASONING_EFFORT_VALUES as readonly string[]).includes(src.aiReasoningEffortFast)
+        ? src.aiReasoningEffortFast
+        : typeof src.aiReasoningEffort === 'string' && (AI_REASONING_EFFORT_VALUES as readonly string[]).includes(src.aiReasoningEffort)
+          ? src.aiReasoningEffort
+          : DEFAULT_SETTINGS.aiReasoningEffortFast;
+      return raw as AiReasoningEffort;
+    })(),
+    aiReasoningEffortSmart: (() => {
+      const raw = typeof src.aiReasoningEffortSmart === 'string' && (AI_REASONING_EFFORT_VALUES as readonly string[]).includes(src.aiReasoningEffortSmart)
+        ? src.aiReasoningEffortSmart
+        : typeof src.aiReasoningEffort === 'string' && (AI_REASONING_EFFORT_VALUES as readonly string[]).includes(src.aiReasoningEffort)
+          ? src.aiReasoningEffort
+          : DEFAULT_SETTINGS.aiReasoningEffortSmart;
+      return raw as AiReasoningEffort;
+    })(),
     aiReasoningEffort:
       typeof src.aiReasoningEffort === 'string' && (AI_REASONING_EFFORT_VALUES as readonly string[]).includes(src.aiReasoningEffort)
         ? (src.aiReasoningEffort as AiReasoningEffort)
-        : DEFAULT_SETTINGS.aiReasoningEffort,
+        : typeof src.aiReasoningEffortFast === 'string' && (AI_REASONING_EFFORT_VALUES as readonly string[]).includes(src.aiReasoningEffortFast)
+          ? (src.aiReasoningEffortFast as AiReasoningEffort)
+          : DEFAULT_SETTINGS.aiReasoningEffort,
     aiDailyBudget: (() => {
       const n = typeof src.aiDailyBudget === 'number' && Number.isFinite(src.aiDailyBudget) ? Math.round(src.aiDailyBudget) : DEFAULT_SETTINGS.aiDailyBudget;
       return Math.min(200, Math.max(1, n));

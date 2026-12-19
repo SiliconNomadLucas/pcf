@@ -567,6 +567,20 @@
   .pfc-ai-models-status {
     text-align: left;
   }
+
+  .pfc-ai-model-control {
+    max-width: none;
+    align-items: flex-start;
+  }
+
+  .pfc-ai-model-fields,
+  .pfc-ai-test-row {
+    justify-content: flex-start;
+  }
+
+  .pfc-ai-test-status {
+    text-align: left;
+  }
 }
 
 /* ==========================================================================

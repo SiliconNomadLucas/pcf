@@ -102,6 +102,8 @@ export class PfcSettingTab extends PluginSettingTab {
   private aiModelsBusy = false;
   private aiModelsNotice: string | null = null;
   private aiModelsError: string | null = null;
+  private aiTestBusy: Record<'fast' | 'smart', boolean> = { fast: false, smart: false };
+  private aiTestResults: Record<'fast' | 'smart', { ok: boolean; text: string } | null> = { fast: null, smart: null };
 
   constructor(
     app: App,
@@ -357,30 +359,24 @@ export class PfcSettingTab extends PluginSettingTab {
       this.createModelSelectField(doc, {
         key: 'aiModelFast',
         label: '快速模型',
-        description: '用于日简报与轻量提案；可从获取的模型列表选择，也可选「自定义模型…」手动填写。',
+        description: '用于日简报与快速录入；每个模型可独立选择模型与推理强度。',
         value: settings.aiModelFast,
         placeholder: 'gpt-4o-mini',
+        reasoningKey: 'aiReasoningEffortFast',
+        reasoningValue: settings.aiReasoningEffortFast,
+        testKind: 'fast',
       }),
     );
     aiSection.appendChild(
       this.createModelSelectField(doc, {
         key: 'aiModelSmart',
         label: '智能模型',
-        description: '用于调整提案、复杂回顾与画像草案；可从获取的模型列表选择，也可选「自定义模型…」手动填写。',
+        description: '用于调整提案、周回顾与画像草案；每个模型可独立选择模型与推理强度。',
         value: settings.aiModelSmart,
         placeholder: 'gpt-4o',
-      }),
-    );
-    aiSection.appendChild(
-      this.createSelectField(doc, {
-        key: 'aiReasoningEffort',
-        label: '推理强度',
-        description: '随请求发送 reasoning_effort；「默认」不发送，由服务商决定。DeepSeek：关闭思考=none，低/高/最高对应 low/high/max；其他 OpenAI 兼容模型若支持也可选择，不支持时请保持默认。',
-        value: settings.aiReasoningEffort,
-        options: AI_REASONING_EFFORT_VALUES.map((value) => ({
-          value,
-          label: AI_REASONING_EFFORT_LABELS[value],
-        })),
+        reasoningKey: 'aiReasoningEffortSmart',
+        reasoningValue: settings.aiReasoningEffortSmart,
+        testKind: 'smart',
       }),
     );
     aiSection.appendChild(
@@ -944,12 +940,36 @@ export class PfcSettingTab extends PluginSettingTab {
     return this.createRow(doc, options.label, options.description, wrap);
   }
 
-  /** 模型字段：默认是下拉选择（含已获取列表与当前值），选「自定义模型…」时显示文本输入。 */
-  private createModelSelectField(doc: Doc, options: TextFieldOptions): HTMLElement {
+  /** 模型字段：模型下拉（含已获取列表与当前值）+ 独立推理强度下拉 + 自定义输入 + 发送 hi 测试。 */
+  private createModelSelectField(
+    doc: Doc,
+    options: TextFieldOptions & {
+      reasoningKey?: keyof PfcSettings;
+      reasoningValue?: AiReasoningEffort;
+      testKind?: 'fast' | 'smart';
+    },
+  ): HTMLElement {
     const wrap = make(doc, 'div', 'pfc-setting-control pfc-ai-model-control');
+    const fields = make(doc, 'div', 'pfc-ai-model-fields');
     const select = make(doc, 'select', 'pfc-setting-select pfc-ai-model-select');
     select.setAttribute('data-model-select', String(options.key));
     select.setAttribute('aria-label', options.label);
+    fields.appendChild(select);
+    if (options.reasoningKey) {
+      const reasoning = make(doc, 'select', 'pfc-setting-select pfc-ai-reasoning-select');
+      reasoning.setAttribute('data-setting', String(options.reasoningKey));
+      reasoning.setAttribute('aria-label', `${options.label}推理强度`);
+      const currentReasoning = options.reasoningValue ?? 'default';
+      for (const value of AI_REASONING_EFFORT_VALUES) {
+        const opt = make(doc, 'option', undefined, AI_REASONING_EFFORT_LABELS[value]);
+        opt.value = value;
+        if (value === currentReasoning) opt.selected = true;
+        reasoning.appendChild(opt);
+      }
+      reasoning.value = currentReasoning;
+      fields.appendChild(reasoning);
+    }
+    wrap.appendChild(fields);
     const custom = make(doc, 'input', 'pfc-setting-input pfc-ai-model-custom');
     custom.type = 'text';
     custom.value = options.value;
@@ -959,9 +979,21 @@ export class PfcSettingTab extends PluginSettingTab {
     custom.setAttribute('aria-label', `${options.label}（自定义）`);
     custom.setAttribute('autocomplete', 'off');
     custom.setAttribute('spellcheck', 'false');
-    wrap.appendChild(select);
     wrap.appendChild(custom);
     this.fillModelSelect(select, custom, options.value, false);
+    if (options.testKind) {
+      const testRow = make(doc, 'div', 'pfc-ai-test-row');
+      const testBtn = make(doc, 'button', 'pfc-btn pfc-ai-test-btn', '发送 hi 测试');
+      testBtn.type = 'button';
+      testBtn.setAttribute('data-action', 'ai-test-model');
+      testBtn.setAttribute('data-test-model', options.testKind);
+      const status = make(doc, 'span', 'pfc-ai-test-status', '');
+      status.setAttribute('data-role', `ai-test-status-${options.testKind}`);
+      status.setAttribute('role', 'status');
+      testRow.appendChild(testBtn);
+      testRow.appendChild(status);
+      wrap.appendChild(testRow);
+    }
     return this.createRow(doc, options.label, options.description, wrap);
   }
 
@@ -1399,6 +1431,9 @@ export class PfcSettingTab extends PluginSettingTab {
         this.aiModelsError = null;
         this.updateAiModelsFeedback();
       }
+      if (key.startsWith('ai')) {
+        this.clearAiTestResults();
+      }
       this.setStatus('已保存并生效');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1457,6 +1492,10 @@ export class PfcSettingTab extends PluginSettingTab {
     }
     if (action === 'ai-fetch-models') {
       await this.handleAiFetchModels();
+      return;
+    }
+    if (action === 'ai-test-model') {
+      await this.handleAiTestModel(actionEl.dataset.testModel === 'smart' ? 'smart' : 'fast');
       return;
     }
     if (action === 'toggle-settings-section') {
@@ -1725,6 +1764,7 @@ export class PfcSettingTab extends PluginSettingTab {
     }
     try {
       await this.host.updateSettings({ [key]: value } as Partial<PfcSettings>);
+      this.clearAiTestResults();
       this.setStatus('已保存并生效');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1732,7 +1772,7 @@ export class PfcSettingTab extends PluginSettingTab {
     }
   }
 
-  /** 把 AI 输入框里尚未失焦保存的地址/Key 同步到设置，确保点「获取模型列表」时用的是当前输入。 */
+  /** 把 AI 输入框里尚未失焦保存的地址/Key/模型/推理强度同步到设置，确保点按钮时用的是当前输入。 */
   private async syncAiInputs(): Promise<void> {
     const urlInput = this.containerEl.querySelector('[data-setting="aiBaseUrl"]') as HTMLInputElement | null;
     const keyInput = this.containerEl.querySelector('[data-setting="aiApiKey"]') as HTMLInputElement | null;
@@ -1748,7 +1788,83 @@ export class PfcSettingTab extends PluginSettingTab {
       const value = keyInput.value.trim();
       if (value !== current.aiApiKey) patch.aiApiKey = value;
     }
+    for (const kind of ['Fast', 'Smart'] as const) {
+      const select = this.containerEl.querySelector(`[data-model-select="aiModel${kind}"]`) as HTMLSelectElement | null;
+      const custom = this.containerEl.querySelector(
+        `[data-role="ai-model-custom"][data-setting="aiModel${kind}"]`,
+      ) as HTMLInputElement | null;
+      if (select) {
+        const model = select.value === AI_MODEL_CUSTOM_VALUE || !custom?.hidden
+          ? String(custom?.value ?? '').trim()
+          : select.value.trim();
+        if (!model) throw new Error(kind === 'Fast' ? '请先填写快速模型' : '请先填写智能模型');
+        const settingKey = kind === 'Fast' ? 'aiModelFast' : 'aiModelSmart';
+        if (model !== current[settingKey]) patch[settingKey] = model;
+      }
+      const reasoning = this.containerEl.querySelector(`[data-setting="aiReasoningEffort${kind}"]`) as HTMLSelectElement | null;
+      if (reasoning && (AI_REASONING_EFFORT_VALUES as readonly string[]).includes(reasoning.value)) {
+        const settingKey = kind === 'Fast' ? 'aiReasoningEffortFast' : 'aiReasoningEffortSmart';
+        if (reasoning.value !== current[settingKey]) {
+          (patch as Record<string, unknown>)[settingKey] = reasoning.value;
+        }
+      }
+    }
     if (Object.keys(patch).length > 0) await this.host.updateSettings(patch);
+  }
+
+  private clearAiTestResults(): void {
+    this.aiTestResults = { fast: null, smart: null };
+    this.updateAiTestFeedback();
+  }
+
+  private updateAiTestFeedback(kind?: 'fast' | 'smart'): void {
+    const kinds: ('fast' | 'smart')[] = kind ? [kind] : ['fast', 'smart'];
+    for (const k of kinds) {
+      const btn = this.containerEl.querySelector<HTMLButtonElement>(`[data-action="ai-test-model"][data-test-model="${k}"]`);
+      const status = this.containerEl.querySelector<HTMLElement>(`[data-role="ai-test-status-${k}"]`);
+      if (btn) {
+        btn.disabled = this.aiTestBusy[k];
+        btn.textContent = this.aiTestBusy[k] ? '测试中…' : '发送 hi 测试';
+      }
+      if (!status) continue;
+      status.classList.remove('is-ok', 'is-error');
+      if (this.aiTestBusy[k]) {
+        status.textContent = '正在发送 hi…';
+      } else if (this.aiTestResults[k]) {
+        status.textContent = this.aiTestResults[k]!.text;
+        status.classList.add(this.aiTestResults[k]!.ok ? 'is-ok' : 'is-error');
+      } else {
+        status.textContent = '';
+      }
+    }
+  }
+
+  private async handleAiTestModel(kind: 'fast' | 'smart'): Promise<void> {
+    if (this.aiTestBusy[kind]) return;
+    this.aiTestBusy[kind] = true;
+    this.aiTestResults[kind] = null;
+    this.updateAiTestFeedback(kind);
+    try {
+      await this.syncAiInputs();
+      if (!this.host.testAiModel) throw new Error('当前环境不支持发送 hi 测试');
+      const s = this.host.getSettings();
+      const model = (kind === 'fast' ? s.aiModelFast : s.aiModelSmart).trim();
+      const reasoningEffort = kind === 'fast'
+        ? (s.aiReasoningEffortFast ?? 'default')
+        : (s.aiReasoningEffortSmart ?? 'default');
+      const res = await this.host.testAiModel({ model, reasoningEffort });
+      const meta = reasoningEffort === 'default' ? '' : ` · ${reasoningEffort}`;
+      this.aiTestResults[kind] = {
+        ok: true,
+        text: `hi → ${res.reply || '（空回复）'}（${res.model}${meta}，${res.latencyMs}ms）`,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.aiTestResults[kind] = { ok: false, text: `测试失败：${message}` };
+    } finally {
+      this.aiTestBusy[kind] = false;
+      this.updateAiTestFeedback(kind);
+    }
   }
 
   private async handleAiFetchModels(): Promise<void> {
@@ -1930,9 +2046,9 @@ export class PfcSettingTab extends PluginSettingTab {
       }
       return { aiModelSmart: value };
     }
-    if (key === 'aiReasoningEffort') {
+    if (key === 'aiReasoningEffortFast' || key === 'aiReasoningEffortSmart' || key === 'aiReasoningEffort') {
       if (!(AI_REASONING_EFFORT_VALUES as readonly string[]).includes(target.value)) return null;
-      return { aiReasoningEffort: target.value as AiReasoningEffort };
+      return { [key]: target.value as AiReasoningEffort } as Partial<PfcSettings>;
     }
     if (key === 'aiDailyBudget') {
       const n = Number(target.value);
@@ -1974,7 +2090,8 @@ export class PfcSettingTab extends PluginSettingTab {
     const aiApiKey = q<HTMLInputElement>('aiApiKey');
     const aiModelFast = q<HTMLInputElement>('aiModelFast');
     const aiModelSmart = q<HTMLInputElement>('aiModelSmart');
-    const aiReasoningEffort = q<HTMLSelectElement>('aiReasoningEffort');
+    const aiReasoningEffortFast = q<HTMLSelectElement>('aiReasoningEffortFast');
+    const aiReasoningEffortSmart = q<HTMLSelectElement>('aiReasoningEffortSmart');
     const aiDailyBudget = q<HTMLInputElement>('aiDailyBudget');
     const profileKnowledgeFolders = q<HTMLInputElement>('profileKnowledgeFolders');
     const patch: Partial<PfcSettings> = {};
@@ -2043,8 +2160,11 @@ export class PfcSettingTab extends PluginSettingTab {
       if (!aiModelSmart.value.trim()) throw new Error('智能模型不能为空');
       patch.aiModelSmart = aiModelSmart.value.trim();
     }
-    if (aiReasoningEffort && (AI_REASONING_EFFORT_VALUES as readonly string[]).includes(aiReasoningEffort.value)) {
-      patch.aiReasoningEffort = aiReasoningEffort.value as AiReasoningEffort;
+    if (aiReasoningEffortFast && (AI_REASONING_EFFORT_VALUES as readonly string[]).includes(aiReasoningEffortFast.value)) {
+      patch.aiReasoningEffortFast = aiReasoningEffortFast.value as AiReasoningEffort;
+    }
+    if (aiReasoningEffortSmart && (AI_REASONING_EFFORT_VALUES as readonly string[]).includes(aiReasoningEffortSmart.value)) {
+      patch.aiReasoningEffortSmart = aiReasoningEffortSmart.value as AiReasoningEffort;
     }
     if (aiDailyBudget) {
       const n = Number(aiDailyBudget.value);

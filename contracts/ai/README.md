@@ -34,7 +34,9 @@
 
 OpenAI 兼容 `POST {baseUrl}/chat/completions`（若 baseUrl 已以 `/chat/completions` 结尾则原样使用），`temperature: 0.2`、`stream: false`、20 秒超时；不启用工具调用。
 
-模型列表与推理强度（设置页）：`GET {baseUrl}/models`（兼容 `data[].id`、`models[].id/name` 与字符串数组，兼容完整 `/chat/completions` 地址推导），Bearer 使用本地 `aiApiKey`；模型选择保留自定义输入回退。`aiReasoningEffort` 仅在 `none/low/high/max` 时于请求体附加 `reasoning_effort` 字段；默认 `default` 不发送，兼容不支持该参数的服务商；时间轴提案与「关于我」画像草案共用同一设置。
+模型列表与分模型推理强度（设置页）：`GET {baseUrl}/models`（兼容 `data[].id`、`models[].id/name` 与字符串数组，兼容完整 `/chat/completions` 地址推导），Bearer 使用本地 `aiApiKey`；模型选择保留自定义输入回退。`aiReasoningEffortFast`（快速模型：日简报/快速录入）与 `aiReasoningEffortSmart`（智能模型：调整提案/周回顾/画像草案）各自独立，仅在 `none/low/high/max` 时于请求体附加 `reasoning_effort` 字段；默认 `default` 不发送，兼容不支持该参数的服务商；旧版全局 `aiReasoningEffort` 自动迁移到这两项。
+
+模型测试（设置页）：每个模型旁有「发送 hi 测试」按钮（`POST {baseUrl}/chat/completions`，`messages:[{role:"user",content:"hi"}]`、`stream:false`、30 秒超时，并带上该模型自己的 `reasoning_effort`）；只展示简短回复/错误/耗时，不计入每日 AI 预算，不把 API Key 写入 DOM 或日志。
 
 ## 与 Hub 定时草稿的关系（可选，默认关）
 

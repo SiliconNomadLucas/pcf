@@ -580,6 +580,86 @@ export async function requestAiProposals(options: {
   }
 }
 
+export interface AiModelTestResult {
+  ok: true;
+  model: string;
+  reasoningEffort: AiReasoningEffort;
+  reply: string;
+  latencyMs: number;
+}
+
+/**
+ * 设置页「发送 hi 测试」：用所选模型与推理强度发送一条最小聊天请求。
+ * 只返回简短回复用于验证连通性；不打印/不返回 API Key，也不计入每日 AI 预算。
+ */
+export async function testAiModel(options: {
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+  reasoningEffort?: AiReasoningEffort;
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+  now?: () => number;
+}): Promise<AiModelTestResult> {
+  const endpoint = resolveChatEndpoint(options.baseUrl);
+  const model = String(options.model ?? '').trim();
+  if (!model) throw new Error('请先选择或填写模型');
+  const effort = (options.reasoningEffort ?? 'default') as AiReasoningEffort;
+  const fetchFn = options.fetchFn ?? (globalThis as unknown as { fetch?: typeof fetch }).fetch;
+  if (typeof fetchFn !== 'function') throw new Error('当前环境不支持网络请求');
+  const now = options.now ?? (() => Date.now());
+  const started = now();
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutMs = options.timeoutMs ?? 30000;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    const apiKey = String(options.apiKey ?? '').trim();
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    let resp: Response;
+    try {
+      resp = await fetchFn(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: 'hi' }],
+          stream: false,
+          ...aiReasoningPayload(effort),
+        }),
+        signal: controller?.signal,
+      });
+    } catch (err) {
+      if (err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError') {
+        throw new Error('发送 hi 测试超时');
+      }
+      throw err;
+    }
+    const data = (await resp.json().catch(() => ({}))) as {
+      choices?: { message?: { content?: string; reasoning_content?: string } }[];
+      error?: { message?: string } | string;
+    };
+    if (!resp.ok) {
+      const detail = typeof data?.error === 'string' ? data.error : data?.error?.message;
+      throw new Error(detail || `AI 请求失败（HTTP ${resp.status}）`);
+    }
+    const message = data?.choices?.[0]?.message;
+    const content = typeof message?.content === 'string' ? message.content.trim() : '';
+    const reasoning = typeof message?.reasoning_content === 'string' ? message.reasoning_content.trim() : '';
+    const reply = content || reasoning;
+    if (!reply) throw new Error('模型返回内容为空');
+    return {
+      ok: true,
+      model,
+      reasoningEffort: effort,
+      reply: sanitizeAiText(reply.replace(/\s+/g, ' '), 80),
+      latencyMs: Math.max(0, Math.round(now() - started)),
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function localUsageDate(now: Date = new Date()): string {
   return localDateStr(now);
 }

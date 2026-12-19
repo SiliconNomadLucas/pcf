@@ -1063,7 +1063,9 @@ export class PfcTimelinePanel {
     const model = fastKind
       ? (settings.aiModelFast || settings.aiModelSmart || 'gpt-4o-mini')
       : (settings.aiModelSmart || settings.aiModelFast || 'gpt-4o');
-    const reasoningEffort = settings.aiReasoningEffort ?? 'default';
+    const reasoningEffort = fastKind
+      ? (settings.aiReasoningEffortFast ?? settings.aiReasoningEffort ?? 'default')
+      : (settings.aiReasoningEffortSmart ?? settings.aiReasoningEffort ?? 'default');
     const cacheKey = `${hash}:${model}:${reasoningEffort}:${kind}`;
     const contextText = kind === 'quick_capture'
       ? `仅发送：输入的一句话（≤500 字）+ ${context.tasks.length} 个任务白名单字段（不含录音/备注/附件）`

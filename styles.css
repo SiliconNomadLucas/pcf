@@ -1488,6 +1488,20 @@
   .pfc-ai-models-status {
     text-align: left;
   }
+
+  .pfc-ai-model-control {
+    max-width: none;
+    align-items: flex-start;
+  }
+
+  .pfc-ai-model-fields,
+  .pfc-ai-test-row {
+    justify-content: flex-start;
+  }
+
+  .pfc-ai-test-status {
+    text-align: left;
+  }
 }
 
 /* ==========================================================================
@@ -6351,6 +6365,26 @@
 
 .pfc-ai-model-control {
   flex-wrap: wrap;
+  align-items: flex-end;
+  max-width: 460px;
+}
+
+.pfc-ai-model-fields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.pfc-ai-model-fields .pfc-ai-model-select {
+  flex: 1 1 190px;
+  min-width: 0;
+}
+
+.pfc-ai-model-fields .pfc-ai-reasoning-select {
+  flex: 0 1 150px;
+  min-width: 0;
 }
 
 .pfc-ai-model-custom {
@@ -6359,6 +6393,35 @@
 
 .pfc-ai-model-custom[hidden] {
   display: none;
+}
+
+.pfc-ai-test-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.pfc-ai-test-status {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 12px);
+  line-height: 1.4;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.pfc-ai-test-status:empty {
+  display: none;
+}
+
+.pfc-ai-test-status.is-ok {
+  color: var(--text-success, var(--text-accent));
+}
+
+.pfc-ai-test-status.is-error {
+  color: var(--text-error);
 }
 
 .pfc-hub-feedback {

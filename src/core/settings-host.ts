@@ -1,4 +1,5 @@
-import type { PfcSettings } from './settings';
+import type { PfcSettings, AiReasoningEffort } from './settings';
+import type { AiModelTestResult } from './ai';
 import type { ImportTaskDraft } from './data-import';
 import type { HubConnectionInfo, PairCodeResult } from './hub-onboarding';
 
@@ -37,4 +38,6 @@ export interface PfcSettingsHost {
   createPairingCode?(): Promise<PairCodeResult>;
   /** 读取当前 AI 接口（按已保存的接口地址与 Key）的可用模型列表（GET /models）。 */
   listAiModels?(): Promise<string[]>;
+  /** 设置页「发送 hi 测试」：用指定模型与推理强度发送 hi，返回简短回复。 */
+  testAiModel?(options: { model: string; reasoningEffort: AiReasoningEffort }): Promise<AiModelTestResult>;
 }

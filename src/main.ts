@@ -5,7 +5,8 @@ import { buildPlanContextPayload, buildRemindersPayload, pushHubPlanSync } from 
 import { buildProfileContextPayload, type HubProfileContextPayload } from './core/profile-context';
 import { loadUserProfileDocuments } from './core/user-profile';
 import { resetCloudData as resetHubCloudData } from './core/data-source';
-import { fetchAiModels as fetchAiModelsCore } from './core/ai';
+import { fetchAiModels as fetchAiModelsCore, testAiModel as testAiModelCore, type AiModelTestResult } from './core/ai';
+import type { AiReasoningEffort } from './core/settings';
 import {
   createPairingCode as createHubPairingCode,
   testHubConnection as testHubConnectionCore,
@@ -664,6 +665,17 @@ export default class PfcPlugin extends Plugin implements PfcSettingsHost {
   async listAiModels(): Promise<string[]> {
     const settings = this.services.preferences.getSettings();
     return fetchAiModelsCore({ baseUrl: settings.aiBaseUrl, apiKey: settings.aiApiKey });
+  }
+
+  /** 设置页「发送 hi 测试」：按当前保存的接口地址/Key，用指定模型与推理强度发送 hi。 */
+  async testAiModel(options: { model: string; reasoningEffort: AiReasoningEffort }): Promise<AiModelTestResult> {
+    const settings = this.services.preferences.getSettings();
+    return testAiModelCore({
+      baseUrl: settings.aiBaseUrl,
+      apiKey: settings.aiApiKey,
+      model: options.model,
+      reasoningEffort: options.reasoningEffort,
+    });
   }
 
   /** 设置页「重置云端数据」：调用 Hub /api/v1/admin/reset（不可撤销），成功后刷新打开的时间轴模块。 */

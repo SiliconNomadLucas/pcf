@@ -1486,6 +1486,63 @@ async function requestAiProposals(options) {
     if (timer) clearTimeout(timer);
   }
 }
+async function testAiModel(options) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i;
+  const endpoint = resolveChatEndpoint(options.baseUrl);
+  const model = String((_a = options.model) != null ? _a : "").trim();
+  if (!model) throw new Error("\u8BF7\u5148\u9009\u62E9\u6216\u586B\u5199\u6A21\u578B");
+  const effort = (_b = options.reasoningEffort) != null ? _b : "default";
+  const fetchFn = (_c = options.fetchFn) != null ? _c : globalThis.fetch;
+  if (typeof fetchFn !== "function") throw new Error("\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u7F51\u7EDC\u8BF7\u6C42");
+  const now = (_d = options.now) != null ? _d : (() => Date.now());
+  const started = now();
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timeoutMs = (_e = options.timeoutMs) != null ? _e : 3e4;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const headers = { "Content-Type": "application/json", Accept: "application/json" };
+    const apiKey = String((_f = options.apiKey) != null ? _f : "").trim();
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    let resp;
+    try {
+      resp = await fetchFn(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: "hi" }],
+          stream: false,
+          ...aiReasoningPayload(effort)
+        }),
+        signal: controller == null ? void 0 : controller.signal
+      });
+    } catch (err) {
+      if (err && typeof err === "object" && err.name === "AbortError") {
+        throw new Error("\u53D1\u9001 hi \u6D4B\u8BD5\u8D85\u65F6");
+      }
+      throw err;
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const detail = typeof (data == null ? void 0 : data.error) === "string" ? data.error : (_g = data == null ? void 0 : data.error) == null ? void 0 : _g.message;
+      throw new Error(detail || `AI \u8BF7\u6C42\u5931\u8D25\uFF08HTTP ${resp.status}\uFF09`);
+    }
+    const message = (_i = (_h = data == null ? void 0 : data.choices) == null ? void 0 : _h[0]) == null ? void 0 : _i.message;
+    const content = typeof (message == null ? void 0 : message.content) === "string" ? message.content.trim() : "";
+    const reasoning = typeof (message == null ? void 0 : message.reasoning_content) === "string" ? message.reasoning_content.trim() : "";
+    const reply = content || reasoning;
+    if (!reply) throw new Error("\u6A21\u578B\u8FD4\u56DE\u5185\u5BB9\u4E3A\u7A7A");
+    return {
+      ok: true,
+      model,
+      reasoningEffort: effort,
+      reply: sanitizeAiText(reply.replace(/\s+/g, " "), 80),
+      latencyMs: Math.max(0, Math.round(now() - started))
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 function localUsageDate(now = /* @__PURE__ */ new Date()) {
   return localDateStr2(now);
 }
@@ -4387,6 +4444,8 @@ var DEFAULT_SETTINGS = {
   aiApiKey: "",
   aiModelFast: "gpt-4o-mini",
   aiModelSmart: "gpt-4o",
+  aiReasoningEffortFast: "default",
+  aiReasoningEffortSmart: "default",
   aiReasoningEffort: "default",
   aiDailyBudget: 20,
   aiUsageDate: "",
@@ -4490,7 +4549,15 @@ function normalizeSettings(raw) {
     aiApiKey: typeof src.aiApiKey === "string" ? src.aiApiKey.trim() : DEFAULT_SETTINGS.aiApiKey,
     aiModelFast: typeof src.aiModelFast === "string" && src.aiModelFast.trim() ? src.aiModelFast.trim() : DEFAULT_SETTINGS.aiModelFast,
     aiModelSmart: typeof src.aiModelSmart === "string" && src.aiModelSmart.trim() ? src.aiModelSmart.trim() : DEFAULT_SETTINGS.aiModelSmart,
-    aiReasoningEffort: typeof src.aiReasoningEffort === "string" && AI_REASONING_EFFORT_VALUES.includes(src.aiReasoningEffort) ? src.aiReasoningEffort : DEFAULT_SETTINGS.aiReasoningEffort,
+    aiReasoningEffortFast: (() => {
+      const raw2 = typeof src.aiReasoningEffortFast === "string" && AI_REASONING_EFFORT_VALUES.includes(src.aiReasoningEffortFast) ? src.aiReasoningEffortFast : typeof src.aiReasoningEffort === "string" && AI_REASONING_EFFORT_VALUES.includes(src.aiReasoningEffort) ? src.aiReasoningEffort : DEFAULT_SETTINGS.aiReasoningEffortFast;
+      return raw2;
+    })(),
+    aiReasoningEffortSmart: (() => {
+      const raw2 = typeof src.aiReasoningEffortSmart === "string" && AI_REASONING_EFFORT_VALUES.includes(src.aiReasoningEffortSmart) ? src.aiReasoningEffortSmart : typeof src.aiReasoningEffort === "string" && AI_REASONING_EFFORT_VALUES.includes(src.aiReasoningEffort) ? src.aiReasoningEffort : DEFAULT_SETTINGS.aiReasoningEffortSmart;
+      return raw2;
+    })(),
+    aiReasoningEffort: typeof src.aiReasoningEffort === "string" && AI_REASONING_EFFORT_VALUES.includes(src.aiReasoningEffort) ? src.aiReasoningEffort : typeof src.aiReasoningEffortFast === "string" && AI_REASONING_EFFORT_VALUES.includes(src.aiReasoningEffortFast) ? src.aiReasoningEffortFast : DEFAULT_SETTINGS.aiReasoningEffort,
     aiDailyBudget: (() => {
       const n = typeof src.aiDailyBudget === "number" && Number.isFinite(src.aiDailyBudget) ? Math.round(src.aiDailyBudget) : DEFAULT_SETTINGS.aiDailyBudget;
       return Math.min(200, Math.max(1, n));
@@ -19078,6 +19145,8 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     this.aiModelsBusy = false;
     this.aiModelsNotice = null;
     this.aiModelsError = null;
+    this.aiTestBusy = { fast: false, smart: false };
+    this.aiTestResults = { fast: null, smart: null };
     this.activeSettingsTab = "general";
     this.settingsSearchQuery = "";
   }
@@ -19313,30 +19382,24 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
       this.createModelSelectField(doc, {
         key: "aiModelFast",
         label: "\u5FEB\u901F\u6A21\u578B",
-        description: "\u7528\u4E8E\u65E5\u7B80\u62A5\u4E0E\u8F7B\u91CF\u63D0\u6848\uFF1B\u53EF\u4ECE\u83B7\u53D6\u7684\u6A21\u578B\u5217\u8868\u9009\u62E9\uFF0C\u4E5F\u53EF\u9009\u300C\u81EA\u5B9A\u4E49\u6A21\u578B\u2026\u300D\u624B\u52A8\u586B\u5199\u3002",
+        description: "\u7528\u4E8E\u65E5\u7B80\u62A5\u4E0E\u5FEB\u901F\u5F55\u5165\uFF1B\u6BCF\u4E2A\u6A21\u578B\u53EF\u72EC\u7ACB\u9009\u62E9\u6A21\u578B\u4E0E\u63A8\u7406\u5F3A\u5EA6\u3002",
         value: settings.aiModelFast,
-        placeholder: "gpt-4o-mini"
+        placeholder: "gpt-4o-mini",
+        reasoningKey: "aiReasoningEffortFast",
+        reasoningValue: settings.aiReasoningEffortFast,
+        testKind: "fast"
       })
     );
     aiSection.appendChild(
       this.createModelSelectField(doc, {
         key: "aiModelSmart",
         label: "\u667A\u80FD\u6A21\u578B",
-        description: "\u7528\u4E8E\u8C03\u6574\u63D0\u6848\u3001\u590D\u6742\u56DE\u987E\u4E0E\u753B\u50CF\u8349\u6848\uFF1B\u53EF\u4ECE\u83B7\u53D6\u7684\u6A21\u578B\u5217\u8868\u9009\u62E9\uFF0C\u4E5F\u53EF\u9009\u300C\u81EA\u5B9A\u4E49\u6A21\u578B\u2026\u300D\u624B\u52A8\u586B\u5199\u3002",
+        description: "\u7528\u4E8E\u8C03\u6574\u63D0\u6848\u3001\u5468\u56DE\u987E\u4E0E\u753B\u50CF\u8349\u6848\uFF1B\u6BCF\u4E2A\u6A21\u578B\u53EF\u72EC\u7ACB\u9009\u62E9\u6A21\u578B\u4E0E\u63A8\u7406\u5F3A\u5EA6\u3002",
         value: settings.aiModelSmart,
-        placeholder: "gpt-4o"
-      })
-    );
-    aiSection.appendChild(
-      this.createSelectField(doc, {
-        key: "aiReasoningEffort",
-        label: "\u63A8\u7406\u5F3A\u5EA6",
-        description: "\u968F\u8BF7\u6C42\u53D1\u9001 reasoning_effort\uFF1B\u300C\u9ED8\u8BA4\u300D\u4E0D\u53D1\u9001\uFF0C\u7531\u670D\u52A1\u5546\u51B3\u5B9A\u3002DeepSeek\uFF1A\u5173\u95ED\u601D\u8003=none\uFF0C\u4F4E/\u9AD8/\u6700\u9AD8\u5BF9\u5E94 low/high/max\uFF1B\u5176\u4ED6 OpenAI \u517C\u5BB9\u6A21\u578B\u82E5\u652F\u6301\u4E5F\u53EF\u9009\u62E9\uFF0C\u4E0D\u652F\u6301\u65F6\u8BF7\u4FDD\u6301\u9ED8\u8BA4\u3002",
-        value: settings.aiReasoningEffort,
-        options: AI_REASONING_EFFORT_VALUES.map((value) => ({
-          value,
-          label: AI_REASONING_EFFORT_LABELS[value]
-        }))
+        placeholder: "gpt-4o",
+        reasoningKey: "aiReasoningEffortSmart",
+        reasoningValue: settings.aiReasoningEffortSmart,
+        testKind: "smart"
       })
     );
     aiSection.appendChild(
@@ -19876,12 +19939,30 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     wrap.appendChild(input);
     return this.createRow(doc, options.label, options.description, wrap);
   }
-  /** 模型字段：默认是下拉选择（含已获取列表与当前值），选「自定义模型…」时显示文本输入。 */
+  /** 模型字段：模型下拉（含已获取列表与当前值）+ 独立推理强度下拉 + 自定义输入 + 发送 hi 测试。 */
   createModelSelectField(doc, options) {
+    var _a;
     const wrap = make(doc, "div", "pfc-setting-control pfc-ai-model-control");
+    const fields = make(doc, "div", "pfc-ai-model-fields");
     const select = make(doc, "select", "pfc-setting-select pfc-ai-model-select");
     select.setAttribute("data-model-select", String(options.key));
     select.setAttribute("aria-label", options.label);
+    fields.appendChild(select);
+    if (options.reasoningKey) {
+      const reasoning = make(doc, "select", "pfc-setting-select pfc-ai-reasoning-select");
+      reasoning.setAttribute("data-setting", String(options.reasoningKey));
+      reasoning.setAttribute("aria-label", `${options.label}\u63A8\u7406\u5F3A\u5EA6`);
+      const currentReasoning = (_a = options.reasoningValue) != null ? _a : "default";
+      for (const value of AI_REASONING_EFFORT_VALUES) {
+        const opt = make(doc, "option", void 0, AI_REASONING_EFFORT_LABELS[value]);
+        opt.value = value;
+        if (value === currentReasoning) opt.selected = true;
+        reasoning.appendChild(opt);
+      }
+      reasoning.value = currentReasoning;
+      fields.appendChild(reasoning);
+    }
+    wrap.appendChild(fields);
     const custom = make(doc, "input", "pfc-setting-input pfc-ai-model-custom");
     custom.type = "text";
     custom.value = options.value;
@@ -19891,9 +19972,21 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     custom.setAttribute("aria-label", `${options.label}\uFF08\u81EA\u5B9A\u4E49\uFF09`);
     custom.setAttribute("autocomplete", "off");
     custom.setAttribute("spellcheck", "false");
-    wrap.appendChild(select);
     wrap.appendChild(custom);
     this.fillModelSelect(select, custom, options.value, false);
+    if (options.testKind) {
+      const testRow = make(doc, "div", "pfc-ai-test-row");
+      const testBtn = make(doc, "button", "pfc-btn pfc-ai-test-btn", "\u53D1\u9001 hi \u6D4B\u8BD5");
+      testBtn.type = "button";
+      testBtn.setAttribute("data-action", "ai-test-model");
+      testBtn.setAttribute("data-test-model", options.testKind);
+      const status = make(doc, "span", "pfc-ai-test-status", "");
+      status.setAttribute("data-role", `ai-test-status-${options.testKind}`);
+      status.setAttribute("role", "status");
+      testRow.appendChild(testBtn);
+      testRow.appendChild(status);
+      wrap.appendChild(testRow);
+    }
     return this.createRow(doc, options.label, options.description, wrap);
   }
   fillModelSelect(select, custom, current, showCustom) {
@@ -20310,6 +20403,9 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
         this.aiModelsError = null;
         this.updateAiModelsFeedback();
       }
+      if (key.startsWith("ai")) {
+        this.clearAiTestResults();
+      }
       this.setStatus("\u5DF2\u4FDD\u5B58\u5E76\u751F\u6548");
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -20365,6 +20461,10 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     }
     if (action === "ai-fetch-models") {
       await this.handleAiFetchModels();
+      return;
+    }
+    if (action === "ai-test-model") {
+      await this.handleAiTestModel(actionEl.dataset.testModel === "smart" ? "smart" : "fast");
       return;
     }
     if (action === "toggle-settings-section") {
@@ -20631,14 +20731,16 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     }
     try {
       await this.host.updateSettings({ [key]: value });
+      this.clearAiTestResults();
       this.setStatus("\u5DF2\u4FDD\u5B58\u5E76\u751F\u6548");
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.setStatus(`\u4FDD\u5B58\u5931\u8D25\uFF1A${message}`, true);
     }
   }
-  /** 把 AI 输入框里尚未失焦保存的地址/Key 同步到设置，确保点「获取模型列表」时用的是当前输入。 */
+  /** 把 AI 输入框里尚未失焦保存的地址/Key/模型/推理强度同步到设置，确保点按钮时用的是当前输入。 */
   async syncAiInputs() {
+    var _a;
     const urlInput = this.containerEl.querySelector('[data-setting="aiBaseUrl"]');
     const keyInput = this.containerEl.querySelector('[data-setting="aiApiKey"]');
     const current = this.host.getSettings();
@@ -20653,7 +20755,77 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
       const value = keyInput.value.trim();
       if (value !== current.aiApiKey) patch.aiApiKey = value;
     }
+    for (const kind of ["Fast", "Smart"]) {
+      const select = this.containerEl.querySelector(`[data-model-select="aiModel${kind}"]`);
+      const custom = this.containerEl.querySelector(
+        `[data-role="ai-model-custom"][data-setting="aiModel${kind}"]`
+      );
+      if (select) {
+        const model = select.value === AI_MODEL_CUSTOM_VALUE || !(custom == null ? void 0 : custom.hidden) ? String((_a = custom == null ? void 0 : custom.value) != null ? _a : "").trim() : select.value.trim();
+        if (!model) throw new Error(kind === "Fast" ? "\u8BF7\u5148\u586B\u5199\u5FEB\u901F\u6A21\u578B" : "\u8BF7\u5148\u586B\u5199\u667A\u80FD\u6A21\u578B");
+        const settingKey = kind === "Fast" ? "aiModelFast" : "aiModelSmart";
+        if (model !== current[settingKey]) patch[settingKey] = model;
+      }
+      const reasoning = this.containerEl.querySelector(`[data-setting="aiReasoningEffort${kind}"]`);
+      if (reasoning && AI_REASONING_EFFORT_VALUES.includes(reasoning.value)) {
+        const settingKey = kind === "Fast" ? "aiReasoningEffortFast" : "aiReasoningEffortSmart";
+        if (reasoning.value !== current[settingKey]) {
+          patch[settingKey] = reasoning.value;
+        }
+      }
+    }
     if (Object.keys(patch).length > 0) await this.host.updateSettings(patch);
+  }
+  clearAiTestResults() {
+    this.aiTestResults = { fast: null, smart: null };
+    this.updateAiTestFeedback();
+  }
+  updateAiTestFeedback(kind) {
+    const kinds = kind ? [kind] : ["fast", "smart"];
+    for (const k of kinds) {
+      const btn = this.containerEl.querySelector(`[data-action="ai-test-model"][data-test-model="${k}"]`);
+      const status = this.containerEl.querySelector(`[data-role="ai-test-status-${k}"]`);
+      if (btn) {
+        btn.disabled = this.aiTestBusy[k];
+        btn.textContent = this.aiTestBusy[k] ? "\u6D4B\u8BD5\u4E2D\u2026" : "\u53D1\u9001 hi \u6D4B\u8BD5";
+      }
+      if (!status) continue;
+      status.classList.remove("is-ok", "is-error");
+      if (this.aiTestBusy[k]) {
+        status.textContent = "\u6B63\u5728\u53D1\u9001 hi\u2026";
+      } else if (this.aiTestResults[k]) {
+        status.textContent = this.aiTestResults[k].text;
+        status.classList.add(this.aiTestResults[k].ok ? "is-ok" : "is-error");
+      } else {
+        status.textContent = "";
+      }
+    }
+  }
+  async handleAiTestModel(kind) {
+    var _a, _b;
+    if (this.aiTestBusy[kind]) return;
+    this.aiTestBusy[kind] = true;
+    this.aiTestResults[kind] = null;
+    this.updateAiTestFeedback(kind);
+    try {
+      await this.syncAiInputs();
+      if (!this.host.testAiModel) throw new Error("\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u53D1\u9001 hi \u6D4B\u8BD5");
+      const s = this.host.getSettings();
+      const model = (kind === "fast" ? s.aiModelFast : s.aiModelSmart).trim();
+      const reasoningEffort = kind === "fast" ? (_a = s.aiReasoningEffortFast) != null ? _a : "default" : (_b = s.aiReasoningEffortSmart) != null ? _b : "default";
+      const res = await this.host.testAiModel({ model, reasoningEffort });
+      const meta = reasoningEffort === "default" ? "" : ` \xB7 ${reasoningEffort}`;
+      this.aiTestResults[kind] = {
+        ok: true,
+        text: `hi \u2192 ${res.reply || "\uFF08\u7A7A\u56DE\u590D\uFF09"}\uFF08${res.model}${meta}\uFF0C${res.latencyMs}ms\uFF09`
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.aiTestResults[kind] = { ok: false, text: `\u6D4B\u8BD5\u5931\u8D25\uFF1A${message}` };
+    } finally {
+      this.aiTestBusy[kind] = false;
+      this.updateAiTestFeedback(kind);
+    }
   }
   async handleAiFetchModels() {
     if (this.aiModelsBusy) return;
@@ -20831,9 +21003,9 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
       }
       return { aiModelSmart: value };
     }
-    if (key === "aiReasoningEffort") {
+    if (key === "aiReasoningEffortFast" || key === "aiReasoningEffortSmart" || key === "aiReasoningEffort") {
       if (!AI_REASONING_EFFORT_VALUES.includes(target.value)) return null;
-      return { aiReasoningEffort: target.value };
+      return { [key]: target.value };
     }
     if (key === "aiDailyBudget") {
       const n = Number(target.value);
@@ -20874,7 +21046,8 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
     const aiApiKey = q("aiApiKey");
     const aiModelFast = q("aiModelFast");
     const aiModelSmart = q("aiModelSmart");
-    const aiReasoningEffort = q("aiReasoningEffort");
+    const aiReasoningEffortFast = q("aiReasoningEffortFast");
+    const aiReasoningEffortSmart = q("aiReasoningEffortSmart");
     const aiDailyBudget = q("aiDailyBudget");
     const profileKnowledgeFolders = q("profileKnowledgeFolders");
     const patch = {};
@@ -20943,8 +21116,11 @@ var PfcSettingTab = class extends import_obsidian.PluginSettingTab {
       if (!aiModelSmart.value.trim()) throw new Error("\u667A\u80FD\u6A21\u578B\u4E0D\u80FD\u4E3A\u7A7A");
       patch.aiModelSmart = aiModelSmart.value.trim();
     }
-    if (aiReasoningEffort && AI_REASONING_EFFORT_VALUES.includes(aiReasoningEffort.value)) {
-      patch.aiReasoningEffort = aiReasoningEffort.value;
+    if (aiReasoningEffortFast && AI_REASONING_EFFORT_VALUES.includes(aiReasoningEffortFast.value)) {
+      patch.aiReasoningEffortFast = aiReasoningEffortFast.value;
+    }
+    if (aiReasoningEffortSmart && AI_REASONING_EFFORT_VALUES.includes(aiReasoningEffortSmart.value)) {
+      patch.aiReasoningEffortSmart = aiReasoningEffortSmart.value;
     }
     if (aiDailyBudget) {
       const n = Number(aiDailyBudget.value);
@@ -23282,7 +23458,7 @@ var PfcTimelinePanel = class {
     }
   }
   async generateAi(force) {
-    var _a, _b, _c, _d, _e, _f;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i;
     const settings = this.settings();
     const tl = this.state.timeline;
     const kind = this.state.ai.requestKind;
@@ -23328,9 +23504,9 @@ var PfcTimelinePanel = class {
     const hash = aiContextHash(context);
     const fastKind = kind === "brief" || kind === "quick_capture";
     const model = fastKind ? settings.aiModelFast || settings.aiModelSmart || "gpt-4o-mini" : settings.aiModelSmart || settings.aiModelFast || "gpt-4o";
-    const reasoningEffort = (_d = settings.aiReasoningEffort) != null ? _d : "default";
+    const reasoningEffort = fastKind ? (_e = (_d = settings.aiReasoningEffortFast) != null ? _d : settings.aiReasoningEffort) != null ? _e : "default" : (_g = (_f = settings.aiReasoningEffortSmart) != null ? _f : settings.aiReasoningEffort) != null ? _g : "default";
     const cacheKey = `${hash}:${model}:${reasoningEffort}:${kind}`;
-    const contextText = kind === "quick_capture" ? `\u4EC5\u53D1\u9001\uFF1A\u8F93\u5165\u7684\u4E00\u53E5\u8BDD\uFF08\u2264500 \u5B57\uFF09+ ${context.tasks.length} \u4E2A\u4EFB\u52A1\u767D\u540D\u5355\u5B57\u6BB5\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : kind === "weekly_review" ? `\u4EC5\u53D1\u9001\uFF1A${((_e = context.period_days) != null ? _e : [tl.date]).length} \u5929\u6458\u8981 + ${context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : `\u4EC5\u53D1\u9001\uFF1A\u6458\u8981 + ${context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09`;
+    const contextText = kind === "quick_capture" ? `\u4EC5\u53D1\u9001\uFF1A\u8F93\u5165\u7684\u4E00\u53E5\u8BDD\uFF08\u2264500 \u5B57\uFF09+ ${context.tasks.length} \u4E2A\u4EFB\u52A1\u767D\u540D\u5355\u5B57\u6BB5\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : kind === "weekly_review" ? `\u4EC5\u53D1\u9001\uFF1A${((_h = context.period_days) != null ? _h : [tl.date]).length} \u5929\u6458\u8981 + ${context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : `\u4EC5\u53D1\u9001\uFF1A\u6458\u8981 + ${context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09`;
     const cached = this.aiCache.get(cacheKey);
     const usedNow = effectiveUsageCount(settings.aiUsageDate, settings.aiUsageCount, now);
     if (!force && cached && now.getTime() - cached.generatedAt < AI_PROPOSAL_TTL_MS) {
@@ -23397,7 +23573,7 @@ var PfcTimelinePanel = class {
         proposals: res.proposals,
         cacheHit: false,
         expiresAt: now.getTime() + AI_PROPOSAL_TTL_MS,
-        contextText: kind === "quick_capture" ? `\u4EC5\u53D1\u9001\uFF1A\u8F93\u5165\u7684\u4E00\u53E5\u8BDD\uFF08\u2264500 \u5B57\uFF09+ ${res.context.tasks.length} \u4E2A\u4EFB\u52A1\u767D\u540D\u5355\u5B57\u6BB5\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : kind === "weekly_review" ? `\u4EC5\u53D1\u9001\uFF1A${((_f = res.context.period_days) != null ? _f : [tl.date]).length} \u5929\u6458\u8981 + ${res.context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${res.context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : `\u4EC5\u53D1\u9001\uFF1A\u6458\u8981 + ${res.context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${res.context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09`,
+        contextText: kind === "quick_capture" ? `\u4EC5\u53D1\u9001\uFF1A\u8F93\u5165\u7684\u4E00\u53E5\u8BDD\uFF08\u2264500 \u5B57\uFF09+ ${res.context.tasks.length} \u4E2A\u4EFB\u52A1\u767D\u540D\u5355\u5B57\u6BB5\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : kind === "weekly_review" ? `\u4EC5\u53D1\u9001\uFF1A${((_i = res.context.period_days) != null ? _i : [tl.date]).length} \u5929\u6458\u8981 + ${res.context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${res.context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09` : `\u4EC5\u53D1\u9001\uFF1A\u6458\u8981 + ${res.context.timeline_items.length} \u6761\u975E\u5F55\u97F3\u4E8B\u4EF6 + ${res.context.tasks.length} \u4E2A\u4EFB\u52A1\uFF08\u4E0D\u542B\u5F55\u97F3/\u5907\u6CE8/\u9644\u4EF6\uFF09`,
         used: nextCount
       };
       this.renderAiPanel();
@@ -26294,7 +26470,7 @@ var PfcUserProfilePanel = class {
     }
   }
   async generateAiProfile() {
-    var _a;
+    var _a, _b;
     if (this.state.aiBusy) return;
     const s = this.settings();
     if (!s.aiEnabled) {
@@ -26362,7 +26538,7 @@ var PfcUserProfilePanel = class {
         docs,
         today,
         timeoutMs: 6e4,
-        reasoningEffort: (_a = s.aiReasoningEffort) != null ? _a : "default"
+        reasoningEffort: (_b = (_a = s.aiReasoningEffortSmart) != null ? _a : s.aiReasoningEffort) != null ? _b : "default"
       });
       const baseRawById = {};
       for (const doc of docs) baseRawById[doc.def.id] = doc.raw;
@@ -41015,6 +41191,16 @@ var PfcPlugin = class extends import_obsidian5.Plugin {
   async listAiModels() {
     const settings = this.services.preferences.getSettings();
     return fetchAiModels({ baseUrl: settings.aiBaseUrl, apiKey: settings.aiApiKey });
+  }
+  /** 设置页「发送 hi 测试」：按当前保存的接口地址/Key，用指定模型与推理强度发送 hi。 */
+  async testAiModel(options) {
+    const settings = this.services.preferences.getSettings();
+    return testAiModel({
+      baseUrl: settings.aiBaseUrl,
+      apiKey: settings.aiApiKey,
+      model: options.model,
+      reasoningEffort: options.reasoningEffort
+    });
   }
   /** 设置页「重置云端数据」：调用 Hub /api/v1/admin/reset（不可撤销），成功后刷新打开的时间轴模块。 */
   async resetCloudData(scope) {
